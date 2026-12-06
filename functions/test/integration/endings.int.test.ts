@@ -1,0 +1,163 @@
+import {
+  AdventureDocSchema,
+  EMULATOR_PROJECT_ID,
+  MAX_SAVES,
+  PACING,
+  TurnRecordSchema,
+  seedRng,
+  selectKeyScenes,
+  adventureStats,
+  RoomSchema,
+  CharacterSchema,
+  type AdventureDoc,
+  type Character,
+  type Orientation,
+  type Room,
+  type TurnRecord,
+} from '@adventure/shared'
+import type { CallableRequest } from 'firebase-functions/v2/https'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { createAdventure, deleteAdventure, renameAdventure } from '../../src/callables/adventures'
+import { craftItems } from '../../src/callables/crafting'
+import { playerAction, takeTurn } from '../../src/callables/turns'
+import { db } from '../../src/firebase'
+import { installDemoStoryteller } from '../../src/game/demoStoryteller'
+import { MockGemini, setGeminiProvider } from '../../src/gemini'
+
+/**
+ * M7 through the real callables against the Firestore emulator, played with the deterministic
+ * demo storyteller: adventures driven to each kind of ending, read-only afterwards, still counted
+ * toward the save limit until deleted. Fixed RNG seeds; a "near the end" world is reached by
+ * setting the pacing fields directly (the full-length path is covered by one real playthrough).
+ */
+
+const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST
+if (!firestoreHost) throw new Error('emulators not running: use `npm run test:integration` from the repo root.')
+
+const mock = new MockGemini()
+const PORTRAIT: Orientation = 'portrait'
+
+function req(data: unknown, uid: string): CallableRequest {
+  return { data, rawRequest: {} as CallableRequest['rawRequest'], acceptsStreaming: false, auth: { uid, token: { uid } as never, rawToken: 'test' } } as CallableRequest
+}
+
+const adventure = async (id: string): Promise<AdventureDoc> => AdventureDocSchema.parse((await db().doc(`adventures/${id}`).get()).data())
+const log = async (id: string): Promise<TurnRecord[]> => (await db().collection(`adventures/${id}/turns`).orderBy('n').get()).docs.map((d) => TurnRecordSchema.parse(d.data()))
+const savesOf = async (uid: string) => (await db().collection('adventures').where('ownerUid', '==', uid).count().get()).data().count
+
+async function create(uid: string, seed: string): Promise<string> {
+  const { adventureId } = await createAdventure.run(req({ preset: 'fantasy', orientation: PORTRAIT }, uid))
+  await db().doc(`adventures/${adventureId}`).update({ rng: seedRng(seed) })
+  return adventureId
+}
+const turn = async (uid: string, id: string, text: string) => takeTurn.run(req({ adventureId: id, text, orientation: PORTRAIT, expectedTurn: (await adventure(id)).turn }, uid))
+
+/** Test-only fast path: jump the pacing fields to late in act 3 (the guards still decide). */
+async function lateInActThree(id: string, turnNo = 30): Promise<void> {
+  await db().doc(`adventures/${id}`).update({ act: 3, turn: turnNo, actStartedTurn: turnNo - 6, tension: 70 })
+}
+
+beforeAll(async () => {
+  const res = await fetch(`http://${firestoreHost}/emulator/v1/projects/${EMULATOR_PROJECT_ID}/databases/(default)/documents`, { method: 'DELETE' })
+  if (!res.ok) throw new Error(`could not clear Firestore: ${res.status}`)
+  setGeminiProvider(mock)
+})
+afterAll(() => setGeminiProvider(null))
+beforeEach(() => {
+  installDemoStoryteller(mock.reset())
+})
+
+describe('endings (M7)', () => {
+  it('a full-length playthrough reaches its ending inside the window, and premature endings are refused', async () => {
+    const uid = 'm7-full'
+    const id = await create(uid, 'full-1')
+    // "finish" asks for the ending every turn; the guards turn it into act advances and rising
+    // tension until the ending is allowed.
+    for (let i = 0; i < 60 && (await adventure(id)).status === 'active'; i++) await turn(uid, id, 'finish the quest')
+    const adv = await adventure(id)
+    expect(adv).toMatchObject({ status: 'ended', act: 3, ending: { outcome: 'victory', turn: PACING.minTotalTurnsToEnd } })
+    expect(adv.turn).toBeLessThanOrEqual(PACING.softTurnLimit)
+    const records = await log(id)
+    const acts = records.flatMap((r) => r.events.filter((e) => e.type === 'act_advanced'))
+    expect(acts.map((e) => e.type === 'act_advanced' && e.to)).toEqual([2, 3])
+    const endEntry = records.at(-1)!
+    expect(endEntry.events.some((e) => e.type === 'adventure_ended' && e.outcome === 'victory')).toBe(true)
+    // The demo's epilogue narration closes the story.
+    expect(endEntry.narration).toContain('the story closes')
+    // Key scenes and stats come out of the stored data alone.
+    const rooms = Object.fromEntries((await db().collection(`adventures/${id}/rooms`).get()).docs.map((d) => [d.id, RoomSchema.parse(d.data())])) as Record<string, Room>
+    const characters = Object.fromEntries((await db().collection(`adventures/${id}/characters`).get()).docs.map((d) => [d.id, CharacterSchema.parse(d.data())])) as Record<string, Character>
+    const scenes = selectKeyScenes({ adventure: adv, turns: records, rooms, characters })
+    expect(scenes.map((s) => s.kind)).toEqual(['opening', 'act', 'act', 'ending'])
+    expect(scenes.every((s) => !s.approximate)).toBe(true)
+    expect(adventureStats(adv, records, rooms, characters)).toMatchObject({ turns: PACING.minTotalTurnsToEnd, rooms: 1, fights: 0, deaths: 0 })
+  })
+
+  it('each storyteller outcome: victory, bittersweet and tragedy', async () => {
+    const uid = 'm7-outcomes'
+    const cases = [
+      ['finish', 'victory'],
+      ['I sacrifice the lantern', 'bittersweet'],
+      ['we are too late', 'tragedy'],
+    ] as const
+    for (const [input, outcome] of cases) {
+      const id = await create(uid, `outcome-${outcome}`)
+      await lateInActThree(id)
+      // One turn early is still refused by the guards (act 3 needs 4 turns in it: give it 2).
+      await db().doc(`adventures/${id}`).update({ actStartedTurn: 29 })
+      await turn(uid, id, input)
+      expect((await adventure(id)).status).toBe('active')
+      await lateInActThree(id, 31)
+      await turn(uid, id, input)
+      const adv = await adventure(id)
+      expect(adv).toMatchObject({ status: 'ended', ending: { outcome, turn: 32 } })
+      expect(adv.ending!.summary.length).toBeGreaterThan(20)
+    }
+    // Defeat comes only from dying (M6's combat test covers the final death); the tool refuses it.
+    expect(cases.map((c) => c[1])).not.toContain('defeat')
+  })
+
+  it('a story still running at the force-end turn is closed (bittersweet) with an epilogue', async () => {
+    const uid = 'm7-forced'
+    const id = await create(uid, 'forced-1')
+    await lateInActThree(id, PACING.forceEndTurn - 1)
+    await turn(uid, id, 'I look around the square')
+    const adv = await adventure(id)
+    expect(adv).toMatchObject({ status: 'ended', turn: PACING.forceEndTurn, ending: { outcome: 'bittersweet' } })
+    expect((await log(id)).at(-1)!.narration).toContain('the story closes')
+  })
+
+  it('a finished adventure is read-only, still uses a save slot, and can be deleted', async () => {
+    const uid = 'm7-readonly'
+    const id = await create(uid, 'readonly-1')
+    await lateInActThree(id)
+    await turn(uid, id, 'finish')
+    const ended = await adventure(id)
+    expect(ended.status).toBe('ended')
+    const entries = (await log(id)).length
+
+    // No more story turns, actions or crafts.
+    await expect(turn(uid, id, 'go north')).rejects.toMatchObject({ code: 'failed-precondition', details: { reason: 'adventure_ended' } })
+    await expect(playerAction.run(req({ adventureId: id, action: { kind: 'combat_defend' }, orientation: PORTRAIT }, uid))).rejects.toMatchObject({ code: 'failed-precondition' })
+    const [a, b] = ended.player.hotbar.filter((it) => !!it)
+    await expect(craftItems.run(req({ adventureId: id, itemIdA: a!.id, itemIdB: b!.id, orientation: PORTRAIT }, uid))).rejects.toMatchObject({ code: 'failed-precondition' })
+    expect((await log(id)).length).toBe(entries)
+    expect((await adventure(id)).turn).toBe(ended.turn)
+    // Renaming a finished save is still allowed (it is the player's shelf).
+    await renameAdventure.run(req({ adventureId: id, title: 'The Lantern, Lit' }, uid))
+    expect((await adventure(id)).title).toBe('The Lantern, Lit')
+
+    // It still counts toward the limit: four more fill the slots and a sixth is refused.
+    for (let i = 0; i < MAX_SAVES - 1; i++) await create(uid, `fill-${i}`)
+    expect(await savesOf(uid)).toBe(MAX_SAVES)
+    await expect(createAdventure.run(req({ preset: 'noir', orientation: PORTRAIT }, uid))).rejects.toMatchObject({ details: { reason: 'saves_full' } })
+
+    // Deleting the finished one frees its slot (and removes its story).
+    await deleteAdventure.run(req({ adventureId: id }, uid))
+    expect((await db().doc(`adventures/${id}`).get()).exists).toBe(false)
+    expect((await db().collection(`adventures/${id}/turns`).get()).size).toBe(0)
+    expect(await savesOf(uid)).toBe(MAX_SAVES - 1)
+    await createAdventure.run(req({ preset: 'noir', orientation: PORTRAIT }, uid))
+    expect(await savesOf(uid)).toBe(MAX_SAVES)
+  })
+})
