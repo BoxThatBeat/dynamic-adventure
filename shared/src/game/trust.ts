@@ -73,3 +73,63 @@ export function applyTrustDelta(current: number, requested: number): { after: nu
   const after = clampTrust(current + cappedDelta)
   return { after, applied: after - current, cappedDelta }
 }
+
+/**
+ * Plain-words summary of a trust change (for the log and the narrator: no raw numbers).
+ * e.g. "Mira warms to you (you returned her ring); Mira is now friendly."
+ */
+export function trustChangeSummary(name: string, before: number, after: number, reason: string, tierAfter: TrustTier = trustTier(after)): string {
+  const diff = after - before
+  const verb =
+    diff === 0 ? 'feels the same about you' : diff > 0 ? (diff >= 10 ? 'warms to you a lot' : 'warms to you') : diff <= -10 ? 'trusts you much less' : 'trusts you less'
+  const tierBefore = trustTier(before)
+  const shift = tierAfter !== tierBefore ? `; ${name} is now ${ATTITUDE_WORD[tierAfter].toLowerCase()}` : ''
+  return `${name} ${verb} (${reason})${shift}.`
+}
+
+/** One-word attitude shown to the player (never the raw score). */
+export const ATTITUDE_WORD: Record<TrustTier, string> = {
+  hostile: 'Hostile',
+  distrustful: 'Wary',
+  neutral: 'Neutral',
+  friendly: 'Friendly',
+  devoted: 'Devoted',
+}
+
+const WILLINGNESS_PHRASE: Record<Willingness, string> = {
+  refuses: "Won't help you",
+  reluctant: 'Needs convincing to help',
+  willing: 'Glad to help',
+  eager: 'Eager to help',
+}
+
+export interface Attitude {
+  tier: TrustTier
+  /** One word: Hostile, Wary, Neutral, Friendly, Devoted. */
+  word: string
+  /** How willing they are to help, in words. */
+  help: string
+  /** Merchants only: how their prices feel to the player; null for others. */
+  prices: string | null
+  /** 0..4, for a five-step meter (hostile .. devoted). */
+  level: number
+  mood: 'bad' | 'neutral' | 'good'
+}
+
+/** Light-touch disposition for the UI, derived from trustEffects (no numbers exposed). */
+export function attitudeOf(c: { trust: number; hostile: boolean; role: string }): Attitude {
+  const fx = trustEffects(c.trust, c.hostile)
+  const level = TRUST_TIERS.indexOf(fx.tier)
+  let prices: string | null = null
+  if (c.role === 'merchant') {
+    prices = fx.priceModifier <= 0.9 ? 'Gives you a discount' : fx.priceModifier >= 1.1 ? 'Charges you extra' : 'Fair prices'
+  }
+  return {
+    tier: fx.tier,
+    word: ATTITUDE_WORD[fx.tier],
+    help: WILLINGNESS_PHRASE[fx.willingness],
+    prices,
+    level,
+    mood: level <= 1 ? 'bad' : level >= 3 ? 'good' : 'neutral',
+  }
+}

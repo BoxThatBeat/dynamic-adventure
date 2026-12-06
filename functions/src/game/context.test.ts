@@ -7,7 +7,7 @@ const recent: TurnRecord[] = [
   {
     n: 0,
     storyTurn: 0,
-    input: { kind: 'system', text: 'New adventure', ref: null },
+    input: { kind: 'system', text: 'New adventure', ref: null, to: null },
     orientation: 'portrait',
     narration: 'You stand at the gate.',
     events: [],
@@ -68,7 +68,7 @@ describe('turn context builder', () => {
     const started = startTurn(world, { orientation: 'portrait' })
     const ctx = buildTurnContext({ world: started.world, recent: [], startEvents: started.events, input: 'hit him' })
     expect(ctx).toMatch(new RegExp(`- ${guard.id} "Grim Guard": enemy, HOSTILE, HP \\d+/8`))
-    expect(ctx).toMatch(/trust -?\d+ \(hostile\): refuses to help/)
+    expect(ctx).toMatch(/trust -?\d+ \(hostile\); tone: cold and threatening[^\n]*help: refuses/)
     expect(started.world.adventure.combat).not.toBeNull()
     expect(ctx).toContain('## Combat in progress')
     expect(ctx).not.toContain('Turn 1 (act 1)') // turn_started is not repeated as a note

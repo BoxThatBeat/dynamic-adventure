@@ -28,7 +28,12 @@ describe('per-orientation backgrounds', () => {
     expect(bg.map((q) => q.target.ownerId).sort()).toEqual([lane.id, w.adventure.currentRoomId].sort())
     expect(bg.every((q) => q.aspectRatio === '9:16' && q.target.orientation === 'portrait')).toBe(true)
     expect(lane.background.variants).toMatchObject({ portrait: { assetId: null }, landscape: null })
-    expect(lane.hotspots[0]).toMatchObject({ portrait: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, landscape: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } })
+    // Proposed for portrait (the client's orientation); landscape gets a remapped estimate.
+    const spot = lane.hotspots[0]!
+    expect(spot.portrait).toEqual({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 })
+    expect(spot.landscape.x).toBeCloseTo(0.056, 2)
+    expect(spot.landscape.y).toBeCloseTo(0.216, 2)
+    expect(spot.landscape.h).toBeGreaterThan(spot.portrait.h)
     expect(lane.slots[0]!.portrait).not.toEqual(lane.slots[0]!.landscape)
   })
 

@@ -48,7 +48,7 @@ export const createAdventure = onCall<unknown, Promise<CreateAdventureResponse>>
 
     const day = await db().runTransaction((tx) => consumeQuotaTx(tx, uid, nowMs))
     try {
-      const { setup, opening } = await generateSetup(storyteller(), input.preset, input.premise)
+      const { setup, opening } = await generateSetup(storyteller(), input.preset, input.premise, input.orientation)
       const created = buildAdventure(setup, {
         ownerUid: uid,
         preset: input.preset,
@@ -68,7 +68,7 @@ export const createAdventure = onCall<unknown, Promise<CreateAdventureResponse>>
         const record: TurnRecord = {
           n: 0,
           storyTurn: 0,
-          input: { kind: 'system', text: input.premise ? `New adventure: ${input.premise}` : 'New adventure', ref: null },
+          input: { kind: 'system', text: input.premise ? `New adventure: ${input.premise}` : 'New adventure', ref: null, to: null },
           orientation: input.orientation,
           narration: opening || startRoom.description || `You arrive at ${startRoom.name}.`,
           events: created.events,

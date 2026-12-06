@@ -69,3 +69,48 @@ export function spriteBox(layout: CoverLayout, slot: SlotPosition, orientation: 
   const width = height * spriteAspect
   return { left: feet.x - width / 2, top: feet.y - height, width, height, head: { x: feet.x, y: feet.y - height }, feet }
 }
+
+/** Smallest comfortable touch target (px). */
+export const MIN_TAP = 44
+
+/**
+ * Tap area for a (possibly tiny) visible box: grown around its centre to at least `min` px on
+ * each side, then kept inside the scene box. The visible outline still uses the real box.
+ */
+export function hitBox(layout: CoverLayout, box: Box, min = MIN_TAP): Box {
+  const width = Math.min(Math.max(box.width, min), layout.container.width)
+  const height = Math.min(Math.max(box.height, min), layout.container.height)
+  const cx = box.left + box.width / 2
+  const cy = box.top + box.height / 2
+  const left = Math.min(Math.max(cx - width / 2, 0), layout.container.width - width)
+  const top = Math.min(Math.max(cy - height / 2, 0), layout.container.height - height)
+  return { left, top, width, height }
+}
+
+/** A screen rectangle (getBoundingClientRect shape). */
+export interface ScreenRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/**
+ * How much of the scene's top and bottom is covered by overlays (the translucent header and the
+ * story sheet on phones). Overlays beside the scene (the desktop story column) do not count:
+ * only overlays spanning at least half the scene's width.
+ */
+export function obscuredInsets(scene: ScreenRect, overlays: readonly (ScreenRect | null)[]): { top: number; bottom: number } {
+  const sceneW = scene.right - scene.left
+  let top = 0
+  let bottom = 0
+  for (const o of overlays) {
+    if (!o || sceneW <= 0) continue
+    const overlap = Math.min(o.right, scene.right) - Math.max(o.left, scene.left)
+    if (overlap < sceneW / 2 || o.bottom <= scene.top || o.top >= scene.bottom) continue
+    if (o.top <= scene.top + 1) top = Math.max(top, o.bottom - scene.top)
+    else if (o.bottom >= scene.bottom - 1) bottom = Math.max(bottom, scene.bottom - o.top)
+  }
+  const h = scene.bottom - scene.top
+  return { top: Math.max(0, Math.min(top, h)), bottom: Math.max(0, Math.min(bottom, h)) }
+}

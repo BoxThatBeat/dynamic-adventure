@@ -50,7 +50,7 @@ import type { CallOutcome, RejectionCode, ResolvedEvent } from './events'
 import { checkEnd, turnsInAct } from './pacing'
 import { PLAYER_ID, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
 import { ItemProposalSchema, parseToolCall, type ItemProposal, type ToolArgs, type ToolCall, type ToolName } from './tools'
-import { applyTrustDelta, priceFor, trustEffects, trustTier } from './trust'
+import { applyTrustDelta, priceFor, trustChangeSummary, trustEffects, trustTier } from './trust'
 import { clampInt, slugify } from './util'
 import {
   buildRoom,
@@ -296,6 +296,7 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
       slotId: slot.id,
       inventory: inv.slice(0, MAX_ITEMS_PER_PROPOSAL).map((p, i) => itemFromProposal(ctx, p, 'character', `inventory[${i}].`)),
       memory: '',
+      notes: [],
       sprite: { prompt: text(ctx, args.spritePrompt || args.description, TEXT_LIMITS.prompt, 'spritePrompt'), assetId: null, variants: [], activeVariant: null },
       voice: { ttsVoice: null, style: text(ctx, args.voiceStyle ?? '', 120, 'voiceStyle') },
       themeSongUrl: null,
@@ -326,24 +327,35 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     departCharacter(ctx, c, text(ctx, reason, TEXT_LIMITS.reason, 'reason'))
   },
 
-  speak(ctx, { characterId, line, emotion }) {
+  speak(ctx, { characterId, line, emotion, toCharacterId }) {
     const c = requirePresent(ctx, characterId)
     const fx = trustEffects(c.trust, c.hostile)
-    const said = text(ctx, line, TEXT_LIMITS.line, 'line')
+    const said = text(ctx, line, TEXT_LIMITS.line, 'line').trim()
+    if (!said) reject('invalid_args', 'the line is empty')
+    let to: Character | null = null
+    if (toCharacterId && toCharacterId !== PLAYER_ID) {
+      const target = ctx.world.characters[toCharacterId]
+      if (target && target.id !== c.id && target.status === 'active' && target.roomId === ctx.adv.currentRoomId) to = target
+      else ctx.clamp('toCharacterId', toCharacterId, PLAYER_ID, 'not a present character; spoken to the player')
+    }
     ctx.emit({
       type: 'character_spoke',
-      summary: `${c.name}${emotion ? ` (${emotion})` : ''}: "${said}"`,
+      summary: `${c.name}${to ? ` (to ${to.name})` : ''}${emotion ? ` (${emotion})` : ''}: "${said}"`,
       characterId: c.id,
       name: c.name,
       line: said,
       emotion: emotion ? emotion.slice(0, 40) : null,
       toneHint: fx.toneHint,
+      to: to ? to.id : PLAYER_ID,
+      toName: to ? to.name : null,
     })
   },
 
   update_character_memory(ctx, { characterId, summary }) {
     const c = requireCharacter(ctx, characterId)
-    c.memory = text(ctx, summary, TEXT_LIMITS.memory, 'summary')
+    c.memory = text(ctx, summary, TEXT_LIMITS.memory, 'summary').trim()
+    // The new summary supersedes the encounter notes it was written from.
+    c.notes = []
     ctx.emit({ type: 'memory_updated', summary: `${c.name} will remember this.`, characterId: c.id })
   },
 
@@ -543,7 +555,7 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     const why = text(ctx, reason, TEXT_LIMITS.reason, 'reason')
     ctx.emit({
       type: 'trust_changed',
-      summary: `${c.name}'s trust ${before} → ${after} (${why}).`,
+      summary: trustChangeSummary(c.name, before, after, why),
       characterId: c.id,
       before,
       after,

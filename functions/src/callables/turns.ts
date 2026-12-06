@@ -20,6 +20,7 @@ import { LLM_CALLABLE_TIMEOUT_SECONDS, RECENT_TURNS_IN_CONTEXT, TURN_LOCK_TTL_MS
 import { GEMINI_SECRETS } from '../config/secrets'
 import { db } from '../firebase'
 import { prepareImageRequests } from '../game/images'
+import type { ResolvedVia } from '../game/context'
 import { actionNarration, runStoryTurn } from '../game/pipeline'
 import { storyteller } from '../game/provider'
 import { consumeQuotaTx, loadOwnedWorld, loadRecentTurns, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
@@ -63,7 +64,7 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
     try {
       const { world } = await loadOwnedWorld(input.adventureId, uid)
       const recent = await loadRecentTurns(input.adventureId, RECENT_TURNS_IN_CONTEXT)
-      const result = await runStoryTurn(storyteller(), { world, input: input.text, recent, orientation: input.orientation })
+      const result = await runStoryTurn(storyteller(), { world, input: input.text, recent, orientation: input.orientation, via: input.via ?? null })
       const final = result.resolution
       const nowMs = Date.now()
 
@@ -78,7 +79,7 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
         const record: TurnRecord = {
           n: doc.logSeq,
           storyTurn: prepared.world.adventure.turn,
-          input: { kind: 'text', text: input.text, ref: null },
+          input: turnInputOf(input.text, result.via),
           orientation: input.orientation,
           narration: result.narration,
           events: final.events,
@@ -108,6 +109,20 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
     }
   },
 )
+
+/** Log input for a story turn: typed (possibly addressed to a character) or a scene tap. */
+export function turnInputOf(text: string, via: ResolvedVia | null): TurnRecord['input'] {
+  switch (via?.kind) {
+    case 'reply':
+      return { kind: 'text', text, ref: null, to: via.character.id }
+    case 'examine':
+      return { kind: 'hotspot', text, ref: via.character.id, to: null }
+    case 'hotspot':
+      return { kind: 'hotspot', text, ref: via.hotspot.id, to: null }
+    default:
+      return { kind: 'text', text, ref: null, to: null }
+  }
+}
 
 async function releaseTurn(adventureId: string, token: string, lastError: { message: string; input: string; atMs: number }): Promise<void> {
   try {
@@ -170,7 +185,7 @@ export const playerAction = onCall<unknown, Promise<PlayerActionResponse>>(async
     const record: TurnRecord = {
       n: doc.logSeq,
       storyTurn: prepared.world.adventure.turn,
-      input: { kind: 'action', text: describeAction(action, world), ref: action.kind },
+      input: { kind: 'action', text: describeAction(action, world), ref: action.kind, to: null },
       orientation: input.orientation,
       narration,
       events: res.events,

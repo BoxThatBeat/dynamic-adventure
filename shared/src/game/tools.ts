@@ -62,13 +62,13 @@ const ExitProposalSchema = z.object({
 
 const HotspotProposalSchema = z.object({
   id: z.string().min(1).max(40),
-  label: text(80, 'Short label shown on hover'),
+  label: text(80, 'Short name of the thing, e.g. "rusty lever" (shown when the player finds it)'),
   kind: z.enum(['exit', 'item', 'feature']),
-  targetId: z.string().max(80).optional().describe('Exit id for exit hotspots'),
-  x: z.number().describe('Left edge, 0-1 of scene width'),
-  y: z.number().describe('Top edge, 0-1 of scene height'),
-  w: z.number().describe('Width, 0-1'),
-  h: z.number().describe('Height, 0-1'),
+  targetId: z.string().max(80).optional().describe('Exit id for exit hotspots; ground item name or id for item hotspots'),
+  x: z.number().describe('Left edge, 0-1 of the background width, for the screen orientation named in the context'),
+  y: z.number().describe('Top edge, 0-1 of the background height (portrait: keep the whole rect above 0.6)'),
+  w: z.number().describe('Width, 0-1 (about 0.08-0.3)'),
+  h: z.number().describe('Height, 0-1 (about 0.05-0.25)'),
 })
 
 export const TOOL_SCHEMAS = {
@@ -81,7 +81,11 @@ export const TOOL_SCHEMAS = {
     description: text(1000, 'What the room is like'),
     backgroundPrompt: text(1000, 'Visual description for the background painting, no characters'),
     exits: z.array(ExitProposalSchema).max(10).describe('Further exits (the way back is added automatically)'),
-    hotspots: z.array(HotspotProposalSchema).max(16).optional(),
+    hotspots: z
+      .array(HotspotProposalSchema)
+      .max(16)
+      .optional()
+      .describe('2-4 interactable things painted in the background (hidden until the player looks), positioned for the current screen orientation'),
     groundItems: z.array(ItemProposalSchema).max(8).optional(),
     returnExitId: z.string().max(40).optional().describe('Id of the exit leading back; default is the opposite direction or "back"'),
     returnExitLabel: text(80, 'Label of the way back').optional(),
@@ -107,12 +111,13 @@ export const TOOL_SCHEMAS = {
   }),
   speak: z.object({
     characterId: id('Speaking character, present in the current room'),
-    line: text(400, 'What they say, in their voice'),
+    line: text(400, 'What they say, in their voice: one or two short sentences (shown in a speech bubble)'),
     emotion: text(40, 'e.g. angry, amused, afraid').optional(),
+    toCharacterId: z.string().max(80).optional().describe('Another present character being addressed; omit when speaking to the player'),
   }),
   update_character_memory: z.object({
     characterId: id('Character whose memory to replace'),
-    summary: text(1500, 'Complete updated summary of what they remember about the player'),
+    summary: text(600, 'Complete updated summary of what they remember about the player, at most about 600 characters'),
   }),
   give_item: z.object({
     itemId: z.string().max(80).optional().describe('Existing item: on the ground here, or in fromCharacterId\'s inventory'),
@@ -204,8 +209,10 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   spawn_character:
     'Put a new character into a room slot. Stats are clamped to the current act budget. Hostile characters fight when combat starts.',
   dismiss_character: 'A character present in the current room leaves the story.',
-  speak: 'A character present in the current room says a line to the player.',
-  update_character_memory: 'Replace a character\'s memory summary of the player after a meaningful encounter.',
+  speak:
+    'A character present in the current room says a line (to the player unless toCharacterId is given). The line is shown in a speech bubble over them; call once per character per turn.',
+  update_character_memory:
+    'Replace a character\'s memory of the player right away. Rarely needed: memories are summarised automatically after each encounter; use it only for something pivotal (a vow, a betrayal) that must stick immediately.',
   give_item:
     'The player receives an item: a ground item here, an item from a present character (optionally for a price), or a new item. Goes to the first free hotbar slot; if full it lands on the ground.',
   take_item: 'Remove an item from the player\'s hotbar (stolen, handed over, sold, used up by the story).',
@@ -221,7 +228,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   scar_room: 'Permanently change how the current room looks (fire damage, broken door, blood). Edits its background image.',
   alter_character_appearance:
     'Visibly change a present character (wounded, armoured, aged, disguised). Edits their sprite as a variant.',
-  adjust_trust: 'Change a character\'s trust in the player by at most 20 per call.',
+  adjust_trust:
+    'Change a character\'s trust in the player by at most 20 per call when the player\'s words or deeds would really change how they feel (small talk ±0-5, help or insults ±5-15, life-changing ±15-20).',
   adjust_tension: 'Nudge story tension up or down by at most 10 for dramatic beats.',
   advance_act: 'Move the story to the next act when the current act\'s goal is reached. Rejected if too early.',
   end_adventure: 'End the story in act 3 once its goal is resolved. Rejected if too early.',

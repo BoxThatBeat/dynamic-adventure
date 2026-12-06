@@ -25,7 +25,8 @@ export const TEXT_LIMITS = {
   roomDescription: 1000,
   prompt: 600,
   line: 400,
-  memory: 1500,
+  /** Character memory summary (the schema allows 1500 for older saves; new writes are clamped here). */
+  memory: 600,
   reason: 300,
   summary: 1000,
 } as const
@@ -152,6 +153,40 @@ export const TRUST = {
   attackedTrustMax: -60,
   /** Tier thresholds (lower bound, inclusive). */
   tiers: { devoted: 60, friendly: 20, neutral: -19, distrustful: -59 },
+} as const
+
+/**
+ * Character memory (M4). Each turn a character is involved in (spoke, was addressed, trust or
+ * items changed, was attacked) adds one short note. Notes are folded into `memory` by one cheap
+ * text-model call when the player leaves the character (or they pile up), so a whole encounter
+ * costs at most one summary call per character.
+ */
+export const MEMORY = {
+  /** Longest memory summary kept (characters). */
+  maxChars: 600,
+  /** Longest single encounter note. */
+  noteMaxChars: 220,
+  /** Pending notes kept per character; older ones are dropped if summaries keep failing. */
+  maxNotes: 8,
+  /** Summarise while the player is still with the character once this many notes pile up. */
+  summariseAfterNotes: 6,
+  /** Summary calls one turn may make (the rest wait for a later turn). */
+  maxSummariesPerTurn: 2,
+} as const
+
+/**
+ * Hotspot placement per orientation (M4). Portrait art keeps the lower half as plain floor
+ * because the story sheet covers it on phones, so portrait hotspots live in the upper band.
+ * The other orientation's rectangle is remapped between these bands (an approximation: both
+ * pictures come from the same prompt but are composed independently; see remapRect).
+ */
+export const HOTSPOT_BANDS = {
+  /** Vertical range (0–1 of the image) where tappable features sit. */
+  /** Portrait top skips the phone header (about the top 9% of the screen). */
+  portrait: { top: 0.1, bottom: 0.6 },
+  landscape: { top: 0.04, bottom: 0.92 },
+  /** Portrait art shows a narrower slice of the scene: x is pulled toward the centre by this factor. */
+  portraitXSpread: 0.9,
 } as const
 
 export const SKILL_DCS = { trivial: 5, easy: 8, medium: 12, hard: 15, very_hard: 18 } as const

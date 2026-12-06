@@ -1,0 +1,126 @@
+import { attitudeOf, truncate, type Character } from '@adventure/shared'
+import { useEffect, useRef } from 'react'
+import { BUBBLE_MARGIN, placeBubbles } from '../../lib/bubbleLayout'
+import { useMeasuredHeights } from './useMeasuredHeights'
+import { useSceneGeometry } from './sceneGeometry'
+
+interface Props {
+  character: Character
+  slotId: string
+  insets: { top: number; bottom: number }
+  /** Turn in flight: Examine is unavailable (Talk only prepares the input). */
+  busy: boolean
+  onTalk: () => void
+  onExamine: () => void
+  onClose: () => void
+}
+
+const MOOD_COLOURS = { bad: 'bg-red-400', neutral: 'bg-slate-300', good: 'bg-emerald-400' } as const
+
+/**
+ * Shown when the player taps a character sprite (M4): name, a short description and a
+ * light-touch attitude (a word, a five-step meter and what it means for help and prices; the
+ * raw trust score is never shown), with Talk (address them) and Examine (a story turn).
+ */
+export function CharacterCard({ character, slotId, insets, busy, onTalk, onExamine, onClose }: Props) {
+  const geometry = useSceneGeometry()
+  const { heights, ref } = useMeasuredHeights()
+  const cardRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const onDown = (e: PointerEvent) => {
+      const t = e.target
+      if (!(t instanceof Element)) return
+      // Taps on this card or on a sprite (which switches the card) are handled elsewhere.
+      if (cardRef.current?.contains(t) || t.closest('[data-character-id]')) return
+      onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onDown)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onDown)
+    }
+  }, [onClose])
+
+  const box = geometry?.slotBox(slotId)
+  if (!geometry || !box) return null
+  const { width: W, height: H } = geometry.layout.container
+  const width = Math.min(300, W - 2 * BUBBLE_MARGIN)
+  const [p] = placeBubbles([{ id: 'card', anchor: box.head, width, height: heights.card ?? 0 }], { width: W, height: H, top: insets.top, bottom: insets.bottom })
+  const a = attitudeOf(character)
+  const hurt = character.stats.hp < character.stats.maxHp
+
+  return (
+    <section
+      ref={(el) => {
+        cardRef.current = el
+        ref('card')(el)
+      }}
+      role="dialog"
+      aria-label={character.name}
+      data-testid="character-card"
+      className="absolute z-30 rounded-2xl bg-slate-900/95 p-3 text-slate-100 shadow-[0_8px_28px_rgba(0,0,0,0.55)] ring-1 ring-slate-600 backdrop-blur"
+      style={{ left: p!.left, top: p!.top, width: p!.width, visibility: heights.card === undefined ? 'hidden' : 'visible' }}
+    >
+      <header className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-base font-bold text-amber-200">{character.name}</h3>
+          <p className="text-xs capitalize text-slate-400">
+            {[character.attributes.species, character.role === 'npc' ? null : character.role].filter(Boolean).join(' · ')}
+            {(hurt || character.hostile) && (
+              <span className={character.hostile ? 'text-red-300' : ''}>
+                {' '}
+                · {character.stats.hp}/{character.stats.maxHp} HP
+              </span>
+            )}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="-mr-1.5 -mt-1.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl text-slate-400 hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+          aria-label="Close"
+        >
+          ×
+        </button>
+      </header>
+      {character.description && <p className="mt-1 line-clamp-3 text-sm leading-snug text-slate-200">{truncate(character.description, 220)}</p>}
+      <div className="mt-2 rounded-lg bg-slate-800/80 px-2.5 py-2" data-testid="attitude">
+        <div className="flex items-center gap-2">
+          <span className="text-sm font-semibold">{a.word}</span>
+          <span className="flex gap-0.5" aria-hidden="true">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <span key={i} className={`h-1.5 w-4 rounded-full ${i <= a.level ? MOOD_COLOURS[a.mood] : 'bg-slate-600'}`} />
+            ))}
+          </span>
+        </div>
+        <p className="text-xs text-slate-300">
+          {a.help}
+          {a.prices ? ` · ${a.prices}` : ''}
+        </p>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={onTalk}
+          className="inline-flex min-h-11 items-center justify-center rounded-lg bg-amber-500 px-3 font-semibold text-slate-950 hover:bg-amber-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-200"
+        >
+          Talk
+        </button>
+        <button
+          type="button"
+          onClick={onExamine}
+          disabled={busy}
+          className="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-600 px-3 text-slate-100 hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 disabled:opacity-50"
+        >
+          Examine
+        </button>
+      </div>
+      {p!.tailX !== null && (
+        <span aria-hidden="true" className="absolute top-full h-0 w-0 border-x-[9px] border-t-[11px] border-x-transparent border-t-slate-900/95" style={{ left: p!.tailX - 9 }} />
+      )}
+    </section>
+  )
+}

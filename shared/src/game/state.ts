@@ -187,8 +187,13 @@ export const CharacterSchema = z.object({
   /** Slot in that room's `slots` (null if not shown). */
   slotId: z.string().nullable(),
   inventory: z.array(ItemSchema).max(8),
-  /** Running summary of what this character remembers about the player (M4). */
+  /** Running summary of what this character remembers about the player (M4; bounded by MEMORY.maxChars). */
   memory: z.string().max(1500),
+  /**
+   * Encounter notes not yet folded into `memory` (one short line per turn they were involved in;
+   * see memory.ts). Summarised by a cheap model call when the player leaves them or enough pile up.
+   */
+  notes: z.array(z.string().max(300)).max(12).default([]),
   sprite: CharacterSpriteSchema,
   voice: VoiceSchema,
   themeSongUrl: z.string().max(500).nullable(),

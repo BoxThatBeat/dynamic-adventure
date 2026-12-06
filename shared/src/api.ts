@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { PlayerActionSchema } from './game/engine'
-import { OrientationSchema, PresetSchema } from './game/state'
+import { IdSchema, OrientationSchema, PresetSchema } from './game/state'
 
 /**
  * Callable contract between client and functions. Every callable gets:
@@ -67,6 +67,20 @@ export type CreateAdventureRequest = z.infer<typeof CreateAdventureRequestSchema
 export const CreateAdventureResponseSchema = z.object({ adventureId: z.string().min(1) })
 export type CreateAdventureResponse = z.infer<typeof CreateAdventureResponseSchema>
 
+/**
+ * Where a turn's text came from (M4), so the orchestrator knows what it is about:
+ *  - reply:   typed text addressed to a present character (speech bubble Reply / character Talk);
+ *  - hotspot: the player tapped a scene hotspot (text = hotspotActionText);
+ *  - examine: the player tapped a character's Examine (text = examineCharacterText).
+ * A target that is no longer present when the turn runs is ignored (the text still plays).
+ */
+export const TurnViaSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('reply'), characterId: IdSchema }).strict(),
+  z.object({ kind: z.literal('hotspot'), hotspotId: z.string().min(1).max(40) }).strict(),
+  z.object({ kind: z.literal('examine'), characterId: IdSchema }).strict(),
+])
+export type TurnVia = z.infer<typeof TurnViaSchema>
+
 export const TakeTurnRequestSchema = z
   .object({
     adventureId: AdventureIdSchema,
@@ -74,6 +88,7 @@ export const TakeTurnRequestSchema = z
     orientation: OrientationSchema,
     /** `adventure.turn` the client saw; a mismatch means another tab moved on (rejected). */
     expectedTurn: z.int().min(0).optional(),
+    via: TurnViaSchema.optional(),
   })
   .strict()
 export type TakeTurnRequest = z.infer<typeof TakeTurnRequestSchema>

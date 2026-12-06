@@ -9,6 +9,15 @@ import { StoryLog } from './StoryLog'
 import { TurnInput } from './TurnInput'
 
 describe('TurnInput', () => {
+  it('shows who the line is addressed to and can stop addressing them', async () => {
+    const onClear = vi.fn<(arg?: unknown) => void>()
+    render(<TurnInput value="" onChange={() => {}} onSubmit={() => {}} disabled={false} pending={false} addressee={{ name: 'Mira' }} onClearAddressee={onClear} />)
+    expect(screen.getByTestId('addressee')).toHaveTextContent('Talking to Mira')
+    expect(screen.getByPlaceholderText('Say something to Mira…')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Stop talking to Mira' }))
+    expect(onClear).toHaveBeenCalled()
+  })
+
   it('sends trimmed text on Enter and keeps it (parent clears on success)', async () => {
     const onSubmit = vi.fn<(text: string) => void>()
     const onChange = vi.fn<(v: string) => void>()
@@ -26,11 +35,31 @@ describe('TurnInput', () => {
   })
 })
 
+describe('StoryLog dialogue (M4)', () => {
+  it('shows spoken lines with the speaker, replies with the addressee, and taps', () => {
+    const spoke = { type: 'character_spoke' as const, summary: 'Mira: "Hi."', characterId: 'char-1', name: 'Mira', line: 'Hi.', emotion: null, toneHint: '', to: 'player', toName: null }
+    render(
+      <StoryLog
+        turns={[
+          turnRecord(1, { input: { kind: 'text', text: 'hello', ref: null, to: 'char-1' }, narration: 'She looks up.', events: [spoke] }),
+          turnRecord(2, { input: { kind: 'hotspot', text: 'I examine the rusty lever', ref: 'lever', to: null }, narration: 'It is stuck.' }),
+        ]}
+        pending={null}
+        expanded
+      />,
+    )
+    expect(screen.getByText('To Mira:')).toBeInTheDocument()
+    expect(screen.getByTestId('log-speech')).toHaveTextContent('Mira: “Hi.”')
+    expect(screen.getByText('I examine the rusty lever')).toBeInTheDocument()
+    expect(screen.queryByText('Mira: "Hi."')).toBeNull() // not repeated under "What happened"
+  })
+})
+
 describe('StoryLog', () => {
   const turns = [
-    turnRecord(0, { input: { kind: 'system', text: 'New adventure', ref: null }, narration: 'You arrive.' }),
-    turnRecord(1, { input: { kind: 'text', text: 'look around', ref: null }, narration: 'You see a well.' }),
-    turnRecord(2, { input: { kind: 'action', text: 'Drop Torch', ref: 'drop' }, narration: 'Traveller drops Torch.' }),
+    turnRecord(0, { input: { kind: 'system', text: 'New adventure', ref: null, to: null }, narration: 'You arrive.' }),
+    turnRecord(1, { input: { kind: 'text', text: 'look around', ref: null, to: null }, narration: 'You see a well.' }),
+    turnRecord(2, { input: { kind: 'action', text: 'Drop Torch', ref: 'drop', to: null }, narration: 'Traveller drops Torch.' }),
   ]
 
   it('shows inputs and narration in order, plus the pending input', () => {

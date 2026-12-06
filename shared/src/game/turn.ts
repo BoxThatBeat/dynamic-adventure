@@ -13,11 +13,14 @@ export const TurnRecordSchema = z.object({
   n: z.int().min(0),
   storyTurn: z.int().min(0),
   input: z.object({
+    /** text: typed (possibly addressed, see `to`); hotspot: tapped a scene hotspot or a character's Examine. */
     kind: z.enum(['text', 'hotspot', 'action', 'system']),
     /** What the player typed, or the text equivalent of a click/action. */
     text: z.string().max(2000),
-    /** Hotspot id or action kind, if any. */
+    /** Hotspot id, examined character id (kind 'hotspot') or action kind, if any. */
     ref: z.string().nullable(),
+    /** Character the player addressed directly (Reply / Talk in the UI), if any (M4). */
+    to: z.string().nullable().default(null),
   }),
   orientation: OrientationSchema,
   narration: z.string().max(8000),

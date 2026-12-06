@@ -14,7 +14,7 @@ import {
   spendUse,
 } from './effects'
 import { PLAYER_ID, type Character, type Item } from './state'
-import { trustTier } from './trust'
+import { trustChangeSummary, trustTier } from './trust'
 import { characterDefense, charactersInRoom, playerDefense } from './world'
 
 /**
@@ -145,7 +145,7 @@ export function makeHostile(ctx: Ctx, c: Character, reason: string): void {
     c.trust = TRUST.attackedTrustMax
     ctx.emit({
       type: 'trust_changed',
-      summary: `${c.name}'s trust falls ${before} → ${c.trust} (${reason}).`,
+      summary: trustChangeSummary(c.name, before, c.trust, reason, 'hostile'),
       characterId: c.id,
       before,
       after: c.trust,

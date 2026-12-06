@@ -1,5 +1,6 @@
 import type { TurnRecord } from '@adventure/shared'
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
+import { characterNames, speechOf } from '../../lib/dialogue'
 import { Spinner } from '../Spinner'
 
 interface Props {
@@ -12,21 +13,41 @@ interface Props {
 
 /** Engine summaries worth listing under "What happened" (image bookkeeping is not story). */
 function details(t: TurnRecord): string[] {
-  return t.events.filter((e) => e.type !== 'image_requested' && e.type !== 'turn_started' && e.type !== 'tension_changed').map((e) => e.summary)
+  return t.events
+    .filter((e) => e.type !== 'image_requested' && e.type !== 'turn_started' && e.type !== 'tension_changed' && e.type !== 'character_spoke')
+    .map((e) => e.summary)
 }
 
-function Entry({ t }: { t: TurnRecord }) {
+function Entry({ t, names }: { t: TurnRecord; names: Record<string, string> }) {
   const lines = details(t)
+  const speech = speechOf(t)
+  const to = t.input.to ? (names[t.input.to] ?? 'them') : null
   return (
     <li className="flex flex-col gap-1.5" data-testid="log-entry">
       {t.input.kind === 'text' && (
         <p className="self-end rounded-2xl rounded-br-sm bg-amber-500/15 px-3 py-1.5 text-amber-100">
           <span className="sr-only">You: </span>
+          {to && <span className="mr-1 text-xs font-semibold text-amber-300">To {to}:</span>}
+          {t.input.text}
+        </p>
+      )}
+      {t.input.kind === 'hotspot' && (
+        <p className="self-end rounded-2xl rounded-br-sm border border-dashed border-amber-400/40 px-3 py-1.5 text-sm italic text-amber-100/90">
+          <span className="sr-only">You tapped: </span>
           {t.input.text}
         </p>
       )}
       {t.input.kind === 'action' && <p className="self-end text-sm italic text-slate-400">{t.input.text}</p>}
       <p className="whitespace-pre-line leading-relaxed text-slate-100">{t.narration}</p>
+      {speech.map((l) => (
+        <p key={l.key} className="border-l-2 border-amber-400/60 pl-3 leading-relaxed text-slate-100" data-testid="log-speech">
+          <span className="font-semibold text-amber-200">
+            {l.name}
+            {l.toName ? ` → ${l.toName}` : ''}:
+          </span>{' '}
+          “{l.text}”
+        </p>
+      ))}
       {lines.length > 0 && t.input.kind !== 'system' && (
         <details className="text-xs text-slate-500">
           <summary className="cursor-pointer select-none py-1">What happened</summary>
@@ -45,13 +66,14 @@ export function StoryLog({ turns, pending, expanded }: Props) {
   const endRef = useRef<HTMLLIElement>(null)
   const shown = expanded ? turns : turns.slice(-1)
   const last = turns.at(-1)?.n
+  const names = useMemo(() => characterNames(turns), [turns])
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' })
   }, [last, pending, expanded])
   return (
     <ol className="flex flex-col gap-4" aria-label="Story log" aria-live="polite">
       {shown.map((t) => (
-        <Entry key={t.n} t={t} />
+        <Entry key={t.n} t={t} names={names} />
       ))}
       {pending && (
         <li className="flex flex-col gap-1.5" data-testid="log-pending">

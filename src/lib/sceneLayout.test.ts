@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clipToContainer, coverLayout, rectToScreen, spriteBox, toScreen } from './sceneLayout'
+import { clipToContainer, coverLayout, hitBox, obscuredInsets, rectToScreen, spriteBox, toScreen } from './sceneLayout'
 
 describe('cover layout (object-fit: cover maths)', () => {
   it('portrait 9:16 image on a 390×844 phone: height fits, sides are cropped equally', () => {
@@ -45,5 +45,44 @@ describe('cover layout (object-fit: cover maths)', () => {
     expect(b.head).toEqual({ x: b.feet.x, y: b.top })
     const big = spriteBox(coverLayout(1920, 1080, 16 / 9), { x: 0.3, y: 0.9, scale: 1 }, 'landscape', 0.5)
     expect(big.height).toBeCloseTo(0.45 * 1080)
+  })
+})
+
+describe('hotspot tap areas and covered screen parts (M4)', () => {
+  it('maps a hotspot through the cover crop in portrait and landscape and clips what is cropped off', async () => {
+    const { remapRect } = await import('@adventure/shared')
+    const portraitRect = { x: 0.62, y: 0.12, w: 0.3, h: 0.14 }
+    // Phone portrait: 9:16 image on 390×844 → 474.75 px wide, 42.4 px cropped each side.
+    const phone = coverLayout(390, 844, 9 / 16)
+    const box = rectToScreen(phone, portraitRect)
+    expect(box.left).toBeCloseTo(-42.375 + 0.62 * 474.75)
+    expect(box.top).toBeCloseTo(0.12 * 844)
+    const clipped = clipToContainer(phone, box)!
+    expect(clipped.left + clipped.width).toBe(390) // the right part is cropped off-screen
+    // Desktop landscape column (1440×1023): 16:9 image is 1818.7 px wide, centred.
+    const desk = coverLayout(1440, 1023, 16 / 9)
+    const land = remapRect(portraitRect, 'portrait', 'landscape')
+    const dBox = rectToScreen(desk, land)
+    expect(dBox.left).toBeCloseTo(desk.image.left + land.x * desk.image.width)
+    expect(dBox.top).toBeCloseTo(land.y * 1023)
+    expect(clipToContainer(desk, dBox)).not.toBeNull()
+    // A hotspot entirely in the cropped margin is not tappable.
+    expect(clipToContainer(phone, rectToScreen(phone, { x: 0, y: 0.3, w: 0.05, h: 0.1 }))).toBeNull()
+  })
+
+  it('grows small tap areas to 44 px around the centre, inside the scene', () => {
+    const l = coverLayout(390, 844, 9 / 16)
+    expect(hitBox(l, { left: 100, top: 200, width: 20, height: 10 })).toEqual({ left: 88, top: 183, width: 44, height: 44 })
+    expect(hitBox(l, { left: 0, top: 0, width: 10, height: 10 })).toEqual({ left: 0, top: 0, width: 44, height: 44 })
+    expect(hitBox(l, { left: 380, top: 830, width: 10, height: 14 })).toEqual({ left: 346, top: 800, width: 44, height: 44 })
+    expect(hitBox(l, { left: 10, top: 10, width: 100, height: 80 })).toEqual({ left: 10, top: 10, width: 100, height: 80 })
+  })
+
+  it('counts the phone header and story sheet as covered, not the desktop story column', () => {
+    const scene = { left: 0, top: 0, right: 390, bottom: 844 }
+    expect(obscuredInsets(scene, [{ left: 0, top: 0, right: 390, bottom: 78 }, { left: 0, top: 371, right: 390, bottom: 844 }])).toEqual({ top: 78, bottom: 473 })
+    const desk = { left: 0, top: 57, right: 1440, bottom: 1080 }
+    expect(obscuredInsets(desk, [{ left: 0, top: 0, right: 1920, bottom: 57 }, { left: 1440, top: 57, right: 1920, bottom: 1080 }])).toEqual({ top: 0, bottom: 0 })
+    expect(obscuredInsets(scene, [null])).toEqual({ top: 0, bottom: 0 })
   })
 })

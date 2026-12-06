@@ -1,5 +1,5 @@
-import { PRESET_INFO, type ClientPlayerAction } from '@adventure/shared'
-import { useEffect, useState } from 'react'
+import { PRESET_INFO, examineCharacterText, hotspotActionText, type ClientPlayerAction, type Hotspot, type TurnVia } from '@adventure/shared'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ensureOrientation, playerAction, takeTurn } from '../api'
 import { Spinner } from '../components/Spinner'
 import { CombatPanel } from '../components/game/CombatPanel'
@@ -7,9 +7,14 @@ import { PlayerPanel } from '../components/game/PlayerPanel'
 import { SavedIndicator } from '../components/game/SavedIndicator'
 import { StoryLog } from '../components/game/StoryLog'
 import { TurnInput } from '../components/game/TurnInput'
+import { CharacterCard } from '../components/scene/CharacterCard'
+import { HotspotLayer } from '../components/scene/HotspotLayer'
 import { Scene } from '../components/scene/Scene'
+import { SpeechBubbles } from '../components/scene/SpeechBubbles'
+import { useObscuredInsets } from '../components/scene/useObscuredInsets'
 import { btn } from '../components/ui'
 import { useAdventureLive } from '../hooks/useAdventureLive'
+import { currentSpeech } from '../lib/dialogue'
 import { toCallError, type CallError } from '../lib/errors'
 import { useOrientation } from '../lib/orientation'
 import { useNow } from '../lib/time'
@@ -35,6 +40,23 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
   const { adventure, room, characters, turns } = live
   const now = useNow(5000)
 
+  // M4 scene interactions: who the next line is addressed to, whose card is open, the Look
+  // toggle for hidden hotspots, and speech bubbles the player closed.
+  const [addresseeId, setAddresseeId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [lookMode, setLookMode] = useState(false)
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set())
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
+  const sceneRef = useRef<HTMLDivElement>(null)
+  const sheetRef = useRef<HTMLElement>(null)
+  const insets = useObscuredInsets(sceneRef, [headerRef, sheetRef], live.status === 'ready' && !!live.adventure)
+  const addressee = characters.find((c) => c.id === addresseeId) ?? null
+  const selected = characters.find((c) => c.id === selectedId) ?? null
+  const slotOf = useMemo(() => Object.fromEntries((room?.slots ?? []).flatMap((s) => (s.characterId ? [[s.characterId, s.id]] : []))) as Record<string, string>, [room])
+  const speech = useMemo(() => currentSpeech(turns).filter((l) => !dismissed.has(l.key) && l.characterId !== selectedId), [turns, dismissed, selectedId])
+  const closeCard = useCallback(() => setSelectedId(null), [])
+
   useEffect(() => localStorage.setItem(LOG_PREF_KEY, String(logOpen)), [logOpen])
 
   // A room opened in an orientation it has no background for yet (rotated device, other
@@ -51,21 +73,38 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
     ensureOrientation({ adventureId, orientation }).catch((err) => console.warn('ensureOrientation failed', err))
   }, [adventureId, orientation, needsImages, room?.id, adventure?.status])
 
-  async function submitTurn(input: string) {
+  async function submitTurn(input: string, via?: TurnVia) {
     if (!adventure) return
     setPending({ kind: 'turn', label: input })
     setFailure(null)
     setNotice(null)
     try {
-      await takeTurn({ adventureId, text: input, orientation, expectedTurn: adventure.turn })
-      setText((current) => (current.trim() === input ? '' : current))
+      await takeTurn({ adventureId, text: input, orientation, expectedTurn: adventure.turn, ...(via ? { via } : {}) })
+      if (via?.kind !== 'hotspot' && via?.kind !== 'examine') setText((current) => (current.trim() === input ? '' : current))
+      if (via?.kind === 'reply') setAddresseeId((cur) => (cur === via.characterId ? null : cur))
       setSavedAt(clock())
     } catch (err) {
       const error = toCallError(err)
-      setFailure({ error, retry: error.retryable ? () => void submitTurn(input) : null })
+      setFailure({ error, retry: error.retryable ? () => void submitTurn(input, via) : null })
     } finally {
       setPending(null)
     }
+  }
+
+  /** Typed text: addressed to a character if one was picked (bubble Reply / card Talk). */
+  function submitTyped(input: string) {
+    void submitTurn(input, addressee ? { kind: 'reply', characterId: addressee.id } : undefined)
+  }
+
+  function talkTo(characterId: string) {
+    setAddresseeId(characterId)
+    setSelectedId(null)
+    inputRef.current?.focus()
+  }
+
+  function tapHotspot(h: Hotspot) {
+    setLookMode(false)
+    void submitTurn(hotspotActionText(h), { kind: 'hotspot', hotspotId: h.id })
   }
 
   async function submitAction(action: ClientPlayerAction) {
@@ -111,7 +150,7 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
     // Phone (portrait): the scene fills the whole screen behind a translucent header and a
     // bottom story sheet. Wide screens (desktop, phone in landscape): scene left, story right.
     <div className="relative h-dvh overflow-hidden bg-slate-950 wide:grid wide:grid-cols-[minmax(0,1fr)_minmax(20rem,30rem)] wide:grid-rows-[auto_minmax(0,1fr)]">
-      <header className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-slate-950/95 via-slate-950/70 to-transparent px-2 pb-5 pt-[max(0.375rem,env(safe-area-inset-top))] wide:static wide:col-span-2 wide:border-b wide:border-slate-800 wide:bg-none wide:bg-slate-950 wide:px-4 wide:pb-1.5">
+      <header ref={headerRef} className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-slate-950/95 via-slate-950/70 to-transparent px-2 pb-5 pt-[max(0.375rem,env(safe-area-inset-top))] wide:static wide:col-span-2 wide:border-b wide:border-slate-800 wide:bg-none wide:bg-slate-950 wide:px-4 wide:pb-1.5">
         <a href="#/" className={btn.ghost} aria-label="Back to your adventures">
           ←<span className="hidden sm:inline">Saves</span>
         </a>
@@ -124,16 +163,66 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
             <SavedIndicator flashAt={savedAt} updatedAtMs={adventure.updatedAtMs} />
           </p>
         </div>
+        {!ended && room && room.hotspots.length > 0 && (
+          // Reveals the room's hidden hotspots (touch screens have no hover).
+          <button
+            type="button"
+            aria-pressed={lookMode}
+            aria-label={lookMode ? 'Stop looking' : 'Look for things to examine'}
+            onClick={() => setLookMode((v) => !v)}
+            className={`${btn.ghost} ${lookMode ? 'bg-amber-400 text-slate-950 hover:bg-amber-300' : ''}`}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <span className="hidden sm:inline">Look</span>
+          </button>
+        )}
         <button type="button" className={btn.ghost} aria-pressed={logOpen} onClick={() => setLogOpen((v) => !v)}>
           {logOpen ? 'Hide log' : 'Show log'}
         </button>
       </header>
 
-      <div className="absolute inset-0 z-0 [--scene-top-inset:calc(max(0.375rem,env(safe-area-inset-top))+3.75rem)] wide:relative wide:inset-auto wide:min-h-0 wide:[--scene-top-inset:0.75rem]">
-        <Scene room={room} characters={characters} orientation={orientation} preset={adventure.preset} />
+      <div
+        ref={sceneRef}
+        className="absolute inset-0 z-0 [--scene-top-inset:calc(max(0.375rem,env(safe-area-inset-top))+3.75rem)] wide:relative wide:inset-auto wide:min-h-0 wide:[--scene-top-inset:0.75rem]"
+      >
+        <Scene
+          room={room}
+          characters={characters}
+          orientation={orientation}
+          preset={adventure.preset}
+          selectedCharacterId={selectedId}
+          onCharacterSelect={ended ? undefined : (c) => setSelectedId((cur) => (cur === c.id ? null : c.id))}
+          below={!ended && room ? <HotspotLayer hotspots={room.hotspots} revealed={lookMode} disabled={busy} onActivate={tapHotspot} topInset={insets.top} /> : null}
+        >
+          <SpeechBubbles
+            lines={speech}
+            slotOf={slotOf}
+            insets={insets}
+            onReply={talkTo}
+            onDismiss={(key) => setDismissed((d) => new Set(d).add(key))}
+          />
+          {selected && slotOf[selected.id] && (
+            <CharacterCard
+              character={selected}
+              slotId={slotOf[selected.id]!}
+              insets={insets}
+              busy={busy}
+              onClose={closeCard}
+              onTalk={() => talkTo(selected.id)}
+              onExamine={() => {
+                setSelectedId(null)
+                void submitTurn(examineCharacterText(selected.name), { kind: 'examine', characterId: selected.id })
+              }}
+            />
+          )}
+        </Scene>
       </div>
 
       <section
+        ref={sheetRef}
         className={`absolute inset-x-0 bottom-0 z-10 flex flex-col rounded-t-2xl border-t border-slate-700/60 bg-slate-950/85 shadow-[0_-8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md ${logOpen ? 'h-[56dvh]' : 'max-h-[56dvh]'} wide:static wide:h-auto wide:max-h-none wide:min-h-0 wide:rounded-none wide:border-l wide:border-t-0 wide:border-slate-800 wide:bg-slate-950 wide:shadow-none wide:backdrop-blur-none`}
         aria-label="Story"
       >
@@ -197,7 +286,18 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
               </>
             )}
           </div>
-          {!ended && <TurnInput value={text} onChange={setText} onSubmit={(t) => void submitTurn(t)} disabled={otherTabBusy} pending={!!pending} />}
+          {!ended && (
+            <TurnInput
+              value={text}
+              onChange={setText}
+              onSubmit={submitTyped}
+              disabled={otherTabBusy}
+              pending={!!pending}
+              addressee={addressee}
+              onClearAddressee={() => setAddresseeId(null)}
+              inputRef={inputRef}
+            />
+          )}
         </div>
       </section>
     </div>

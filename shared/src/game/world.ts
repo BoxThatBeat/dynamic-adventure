@@ -3,6 +3,7 @@ import {
   COMBAT,
   DEFAULT_SLOTS,
   HOTBAR_SIZE,
+  HOTSPOT_BANDS,
   MAX_EXITS_PER_ROOM,
   MAX_GROUND_ITEMS,
   MAX_HOTSPOTS_PER_ROOM,
@@ -25,6 +26,7 @@ import {
   type Item,
   type Orientation,
   type Preset,
+  type Rect,
   type Room,
   type RoomScar,
   type World,
@@ -286,6 +288,45 @@ export function exitKeyId(roomId: string, exitId: string): string {
   return `key-${roomId}-${exitId}`
 }
 
+// ---------------------------------------------------------------- hotspot coordinates
+
+const MIN_HOTSPOT_SIZE = 0.04
+
+function fitAxis(start: number, size: number, lo: number, hi: number): [number, number] {
+  const s = Math.min(Math.max(size, MIN_HOTSPOT_SIZE), hi - lo)
+  return [clamp(start, lo, hi - s), s]
+}
+
+/** Keep a rect inside the orientation's tappable band (portrait: above the phone story sheet). */
+export function fitHotspotRect(rect: Rect, orientation: Orientation): Rect {
+  const band = HOTSPOT_BANDS[orientation]
+  const [x, w] = fitAxis(rect.x, rect.w, 0, 1)
+  const [y, h] = fitAxis(rect.y, rect.h, band.top, band.bottom)
+  return { x, y, w, h }
+}
+
+/**
+ * Best guess of where a hotspot sits on the other orientation's picture. Both backgrounds come
+ * from the same prompt but are composed independently, so this is an approximation: the
+ * vertical position is mapped between the two tappable bands (portrait art keeps its lower half
+ * as floor for the phone story sheet), and portrait art, being narrow, is assumed to show the
+ * scene slightly pulled toward the centre. Sizes scale with the bands.
+ */
+export function remapRect(rect: Rect, from: Orientation, to: Orientation): Rect {
+  if (from === to) return { ...rect }
+  const a = HOTSPOT_BANDS[from]
+  const b = HOTSPOT_BANDS[to]
+  const sy = (b.bottom - b.top) / (a.bottom - a.top)
+  const sx = to === 'portrait' ? HOTSPOT_BANDS.portraitXSpread : 1 / HOTSPOT_BANDS.portraitXSpread
+  const cx = 0.5 + (rect.x + rect.w / 2 - 0.5) * sx
+  const cy = b.top + (clamp(rect.y + rect.h / 2, a.top, a.bottom) - a.top) * sy
+  const w = rect.w * sx
+  const h = rect.h * sy
+  return fitHotspotRect({ x: cx - w / 2, y: cy - h / 2, w, h }, to)
+}
+
+const round3 = (r: Rect): Rect => ({ x: Math.round(r.x * 1000) / 1000, y: Math.round(r.y * 1000) / 1000, w: Math.round(r.w * 1000) / 1000, h: Math.round(r.h * 1000) / 1000 })
+
 export type RoomProposal = Omit<ToolArgs<'create_room'>, 'fromExitId' | 'returnExitId' | 'returnExitLabel'>
 
 export interface BuildRoomOptions {
@@ -354,9 +395,13 @@ export function buildRoom(p: RoomProposal, opts: BuildRoomOptions, sink: ClampSi
     if (hotspots.some((x) => x.id === id)) continue
     const x = clamp(h.x, 0, 0.98)
     const y = clamp(h.y, 0, 0.98)
-    const rect = { x, y, w: clamp(h.w, 0.02, 1 - x), h: clamp(h.h, 0.02, 1 - y) }
-    if (rect.x !== h.x || rect.y !== h.y || rect.w !== h.w || rect.h !== h.h) {
+    const raw = { x, y, w: clamp(h.w, 0.02, 1 - x), h: clamp(h.h, 0.02, 1 - y) }
+    if (raw.x !== h.x || raw.y !== h.y || raw.w !== h.w || raw.h !== h.h) {
       sink(`hotspots.${id}`, 'out of bounds', 'clamped to scene', 'coordinates are 0-1')
+    }
+    const rect = round3(fitHotspotRect(raw, opts.orientation))
+    if (Math.abs(rect.y - raw.y) > 0.002 || Math.abs(rect.h - raw.h) > 0.002) {
+      sink(`hotspots.${id}.y`, raw.y, rect.y, `kept inside the tappable band of the ${opts.orientation} picture`)
     }
     let kind: Hotspot['kind'] = h.kind
     let targetId: string | null = null
@@ -372,16 +417,16 @@ export function buildRoom(p: RoomProposal, opts: BuildRoomOptions, sink: ClampSi
       const match = items.find((it) => it.id === h.targetId || slugify(it.name, 40) === key)
       targetId = match ? match.id : null
     }
-    // Proposed coordinates refer to the orientation in use; the other gets the same rectangle as a
-    // starting point (both images come from the same prompt) until a later milestone refines it.
+    // Proposed coordinates refer to the orientation in use; the other orientation gets a remapped
+    // estimate (see remapRect) because its picture is only drawn if that screen shape is used.
     const other: Orientation = opts.orientation === 'portrait' ? 'landscape' : 'portrait'
     hotspots.push({
       id,
-      label: clampText(h.label, 80, `hotspots.${id}.label`, sink),
+      label: clampText(h.label, 80, `hotspots.${id}.label`, sink) || id,
       kind,
       targetId,
       [opts.orientation]: rect,
-      [other]: { ...rect },
+      [other]: round3(remapRect(rect, opts.orientation, other)),
     } as Hotspot)
   }
 

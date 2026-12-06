@@ -116,3 +116,36 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
 - Raw model output is kept privately at `asset-sources/{id}` (needed as edit input); only the processed WebP files under
   `assets/` are public. Image files are immutable with one-year cache headers; there is no cleanup of unused assets yet.
 - `npm run test:integration` now starts the Storage emulator as well (`--only firestore,storage`).
+
+## M4 — characters, dialogue, hotspots
+
+- **Speech bubbles and the narrator**: what characters say appears in a speech bubble over them and as a quoted line in the
+  story log. The narrator is told not to repeat those lines word for word (it describes how they are said instead). If you
+  prefer the old style (lines quoted inside the narration), change the narrator prompt in `functions/src/game/prompts.ts` and
+  stop rendering speech lines in `StoryLog`.
+- **Memory costs at most one cheap call per encounter**: each turn a character takes part in leaves a short note. When you walk
+  away from them (or after 6 noted turns together), one call to the cheap text model (`gemini-3.5-flash-lite`) folds the notes
+  into a summary of at most 600 characters. It runs alongside the narrator, so turns don't get slower. Most turns make no
+  extra call. Limits live in `MEMORY` in `shared/src/game/balance.ts`.
+- **No raw trust numbers in the UI**: tapping a character shows a word (Hostile, Wary, Neutral, Friendly, Devoted), a
+  five-step meter, how willing they are to help and, for merchants, whether prices feel cheap or steep. Trust changes in the
+  log are also in words ("Mira warms to you a lot"). Numbers stay in the data and the model's context.
+- **Hidden hotspots, touch first**: hotspots are invisible until found. On a phone the first tap on one reveals it ("Tap
+  again: Examine rusty lever") and the second tap plays it as a turn. The eye button in the header ("Look") shows them all. On
+  desktop, hovering reveals them. If you want them always faintly visible, change `HotspotLayer`.
+- **Hotspot positions on the other orientation are an estimate**: the model places hotspots for the screen shape you are
+  using (portrait hotspots are kept in the upper part, above the story panel). The other orientation gets a computed guess
+  (`remapRect` in `shared/src/game/world.ts`), not a second model call. The two pictures are drawn separately, so after
+  rotating, a hotspot may sit a little off the painted object. A cheap re-ask when the other orientation is first drawn
+  would fix that at the cost of one call per room. That is not done.
+- **Up to 2 speech bubbles open on phones (3 on desktop)**: further speakers show as name chips you can tap. Long lines show 2–3
+  lines with "More". Bubbles are dismissable for the current turn only; the next story turn brings new ones.
+- **Talking to someone**: Reply on a bubble or Talk on a character card addresses your next typed line to them ("Talking to
+  Mira ×" above the input). The server tells the model who you addressed. If they have left by then, the line plays as normal
+  text.
+- **Not verified live**: no real Gemini call was made. All dialogue, trust changes, memory summaries and hotspot placements in
+  tests and the emulator come from the scripted mock and the demo storyteller. Real model output may need prompt tuning,
+  especially hotspot coordinates (the model cannot see the picture it is describing positions for) and memory summary
+  quality.
+- Emulator play: "hello" (everyone friendly answers), "trade" / "buy" (a merchant), "thank you" or "you fool" when replying
+  (trust up or down), tapping hotspots and Examine; leave a room and come back and the traveller remembers you.

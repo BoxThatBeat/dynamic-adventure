@@ -75,7 +75,7 @@ describe('serialisation', () => {
       const record = {
         n: r.world.adventure.turn,
         storyTurn: r.world.adventure.turn,
-        input: { kind: 'text', text: 'attack', ref: null },
+        input: { kind: 'text', text: 'attack', ref: null, to: null },
         orientation: 'landscape',
         narration: 'Steel rings.',
         events: r.events,

@@ -1,6 +1,10 @@
 import {
   AdventureSetupSchema,
+  MEMORY,
   applyToolCalls,
+  attitudeOf,
+  memoryDue,
+  noteEncounters,
   mergeResolutions,
   outcomeToFunctionResponse,
   simplifyJsonSchema,
@@ -9,18 +13,21 @@ import {
   truncate,
   type AdventureSetup,
   type CallOutcome,
+  type Character,
   type Orientation,
   type Preset,
   type RawToolCall,
   type Resolution,
   type TurnRecord,
+  type TurnVia,
   type World,
 } from '@adventure/shared'
 import { z } from 'zod'
 import { MAX_NARRATION_CHARS, MAX_TOOL_CALLS_PER_TURN, MAX_TOOL_ROUNDS } from '../config/limits'
+import { MODELS } from '../config/models'
 import type { GeminiProvider, Message, Part, TextRequest, TextResponse } from '../gemini'
-import { buildNarratorContext, buildTurnContext, fallbackNarration } from './context'
-import { narratorSystemPrompt, orchestratorSystemPrompt, setupSystemPrompt, setupUserPrompt } from './prompts'
+import { buildNarratorContext, buildTurnContext, fallbackNarration, resolveVia, type ResolvedVia } from './context'
+import { memorySystemPrompt, memoryUserPrompt, narratorSystemPrompt, orchestratorSystemPrompt, setupSystemPrompt, setupUserPrompt } from './prompts'
 
 /**
  * The LLM side of a story turn, with no Firestore: given a loaded world, run the orchestrator
@@ -32,7 +39,7 @@ import { narratorSystemPrompt, orchestratorSystemPrompt, setupSystemPrompt, setu
  */
 
 /** Mock routing tags (MockGemini and the demo storyteller look at `request.tag`). */
-export const TAGS = { setup: 'setup', orchestrate: 'orchestrate', narrate: 'narrate' } as const
+export const TAGS = { setup: 'setup', orchestrate: 'orchestrate', narrate: 'narrate', memory: 'memory' } as const
 
 /** The model call itself failed (network, quota, blocked, unusable output). Nothing was saved. */
 export class StorytellerError extends Error {
@@ -56,6 +63,8 @@ export interface StoryTurnInput {
   /** Recent log entries, oldest first. */
   recent: readonly TurnRecord[]
   orientation: Orientation
+  /** Where the input came from (reply / hotspot / examine), as sent by the client. */
+  via?: TurnVia | null
 }
 
 export interface StoryTurnResult {
@@ -67,6 +76,11 @@ export interface StoryTurnResult {
   /** Proposed calls beyond MAX_TOOL_CALLS_PER_TURN, answered as rejected and not applied. */
   droppedCalls: number
   narratorFailed: boolean
+  /** The client's `via`, checked against the world (null if absent or no longer present). */
+  via: ResolvedVia | null
+  /** Memory summary calls made this turn (cheap model), and the characters whose memory was updated. */
+  memoryCalls: number
+  memoryUpdated: string[]
 }
 
 /** Rejection codes that are story-relevant (the narrator describes them in-world). */
@@ -92,11 +106,11 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
   const started = startTurn(original, opts)
   let acc = started
   let current = started.world
+  const via = resolveVia(current, turn.via)
   const tools = toolDeclarations()
   const system = orchestratorSystemPrompt(preset)
-  const messages: Message[] = [
-    { role: 'user', parts: [{ text: buildTurnContext({ world: current, recent: turn.recent, startEvents: started.events, input: turn.input }) }] },
-  ]
+  const context = buildTurnContext({ world: current, recent: turn.recent, startEvents: started.events, input: turn.input, orientation: turn.orientation, via })
+  const messages: Message[] = [{ role: 'user', parts: [{ text: context }] }]
   let budget = MAX_TOOL_CALLS_PER_TURN
   let rounds = 0
   let droppedCalls = 0
@@ -125,8 +139,97 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     messages.push({ role: 'model', parts: res.modelParts }, { role: 'user', parts: responses })
   }
 
-  const { narration, failed } = await narrate(gemini, current, turn.input, acc)
-  return { resolution: acc, narration, rounds, droppedCalls, narratorFailed: failed }
+  // Character memory: note who took part this turn, then fold notes into memory for characters
+  // the player has left (or with many notes). The summaries run on the cheap model in parallel
+  // with the narrator, so they add no latency; a failed summary keeps the notes for next time.
+  const noted = noteEncounters(current, {
+    turn: current.adventure.turn,
+    input: turn.input,
+    to: via?.kind === 'reply' ? via.character.id : null,
+    examined: via?.kind === 'examine' ? via.character.id : null,
+    events: acc.events,
+  })
+  if (noted.world !== current) {
+    acc = mergeResolutions(acc, emptyResolution(noted.world), original)
+    current = noted.world
+  }
+  const due = memoryDue(current)
+  const [told, summaries] = await Promise.all([narrate(gemini, current, turn.input, acc, via), summariseMemories(gemini, due)])
+  if (summaries.length) {
+    const r = applyToolCalls(
+      current,
+      summaries.map((m) => ({ name: 'update_character_memory', args: { characterId: m.characterId, summary: m.summary } })),
+      opts,
+    )
+    acc = mergeResolutions(acc, r, original)
+  }
+  return {
+    resolution: acc,
+    narration: told.narration,
+    rounds,
+    droppedCalls,
+    narratorFailed: told.failed,
+    via,
+    memoryCalls: due.length,
+    memoryUpdated: summaries.map((m) => m.characterId),
+  }
+}
+
+function emptyResolution(world: World): Resolution {
+  return { world, events: [], rolls: [], outcomes: [], rejections: [], changed: { adventure: false, rooms: [], characters: [] } }
+}
+
+/** Cut a summary to the memory bound, at a sentence end when possible. */
+export function boundMemory(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  if (clean.length <= MEMORY.maxChars) return clean
+  const cut = clean.slice(0, MEMORY.maxChars)
+  const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '))
+  return end > MEMORY.maxChars / 2 ? cut.slice(0, end + 1) : `${cut.slice(0, MEMORY.maxChars - 1)}…`
+}
+
+/**
+ * One cheap text call per character: previous memory + encounter notes → new bounded memory.
+ * Never throws; characters whose call failed keep their notes and are retried on a later turn.
+ */
+export async function summariseMemories(gemini: GeminiProvider, characters: readonly Character[]): Promise<{ characterId: string; summary: string }[]> {
+  const results = await Promise.all(
+    characters.map(async (c) => {
+      try {
+        const res = await gemini.generateText({
+          model: MODELS.textLite,
+          system: memorySystemPrompt(),
+          messages: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: memoryUserPrompt({
+                    name: c.name,
+                    personality: c.attributes.personality,
+                    goal: c.attributes.goal,
+                    attitude: attitudeOf(c).word,
+                    memory: c.memory,
+                    notes: c.notes,
+                  }),
+                },
+              ],
+            },
+          ],
+          toolMode: 'none',
+          temperature: 0.3,
+          maxOutputTokens: 400,
+          tag: TAGS.memory,
+        })
+        const summary = boundMemory(res.text)
+        return summary ? { characterId: c.id, summary } : null
+      } catch (err) {
+        console.warn('memory summary failed; notes kept for a later turn', c.id, err)
+        return null
+      }
+    }),
+  )
+  return results.filter((r): r is { characterId: string; summary: string } => !!r)
 }
 
 /** Narrator call; never throws (falls back to event summaries). */
@@ -135,12 +238,13 @@ export async function narrate(
   world: World,
   input: string,
   resolution: Pick<Resolution, 'events' | 'outcomes'>,
+  via: ResolvedVia | null = null,
 ): Promise<{ narration: string; failed: boolean }> {
   const refusals = storyRefusals(resolution.outcomes)
   try {
     const res = await gemini.generateText({
       system: narratorSystemPrompt(world.adventure.preset),
-      messages: [{ role: 'user', parts: [{ text: buildNarratorContext({ world, input, events: resolution.events, refusals }) }] }],
+      messages: [{ role: 'user', parts: [{ text: buildNarratorContext({ world, input, events: resolution.events, refusals, via }) }] }],
       toolMode: 'none',
       temperature: 0.9,
       maxOutputTokens: 600,
@@ -191,8 +295,13 @@ function parseSetupJson(text: string): { ok: true; value: SetupReply } | { ok: f
  * Ask the model for a new adventure's outline, first room and opening. One retry with the
  * validation error fed back; throws StorytellerError if both attempts are unusable.
  */
-export async function generateSetup(gemini: GeminiProvider, preset: Preset, premise: string | undefined): Promise<{ setup: AdventureSetup; opening: string }> {
-  const system = setupSystemPrompt(preset)
+export async function generateSetup(
+  gemini: GeminiProvider,
+  preset: Preset,
+  premise: string | undefined,
+  orientation: Orientation = 'landscape',
+): Promise<{ setup: AdventureSetup; opening: string }> {
+  const system = setupSystemPrompt(preset, orientation)
   const messages: Message[] = [{ role: 'user', parts: [{ text: setupUserPrompt(premise) }] }]
   let lastError = 'no reply'
   for (let attempt = 0; attempt < 2; attempt++) {

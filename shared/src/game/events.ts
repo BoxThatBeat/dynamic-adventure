@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { DiceRollSchema } from './dice'
-import { ActSchema, CharacterRoleSchema, EndingOutcomeSchema, ItemSchema, OrientationSchema, StatNameSchema } from './state'
+import { ActSchema, CharacterRoleSchema, EndingOutcomeSchema, ItemSchema, OrientationSchema, PLAYER_ID, StatNameSchema } from './state'
 
 /**
  * Resolved events: what actually happened after the engine applied the rules. They are
@@ -82,6 +82,10 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
     emotion: nullableId,
     /** From trust tier, for TTS style and the narrator. */
     toneHint: z.string(),
+    /** Who is addressed: 'player' or a present character's id (M4; older records default to the player). */
+    to: z.string().default(PLAYER_ID),
+    /** Addressed character's name (null when speaking to the player). */
+    toName: z.string().nullable().default(null),
   }),
   ev('memory_updated', { characterId: z.string() }),
   ev('trust_changed', {

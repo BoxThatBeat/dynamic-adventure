@@ -1,5 +1,6 @@
 import {
   MAX_DEATHS,
+  PLAYER_ID,
   budgetFor,
   charactersInRoom,
   currentRoom,
@@ -7,12 +8,15 @@ import {
   trustEffects,
   truncate,
   type Character,
+  type Hotspot,
   type Item,
+  type Orientation,
   type ResolvedEvent,
   type TurnRecord,
+  type TurnVia,
   type World,
 } from '@adventure/shared'
-import { pacingGuidance, wrapPlayerInput } from './prompts'
+import { hotspotGuidance, pacingGuidance, wrapPlayerInput } from './prompts'
 
 /**
  * Builds the compact text context the orchestrator sees each turn. Ids are always shown so
@@ -38,17 +42,60 @@ export function describeItem(it: Item): string {
   return `${it.id} "${it.name}" — ${bits.join('; ')}`
 }
 
+const HELP: Record<string, string> = {
+  refuses: 'refuses (no help without leverage or a successful persuasion check)',
+  reluctant: 'reluctant (helps only for payment, a favour or a good argument)',
+  willing: 'willing (helps with reasonable requests)',
+  eager: 'eager (volunteers help and information)',
+}
+
 export function describeCharacter(c: Character): string {
   const t = trustEffects(c.trust, c.hostile)
   const s = c.stats
   const lines = [
     `- ${c.id} "${c.name}": ${c.role}${c.hostile ? ', HOSTILE' : ''}, HP ${s.hp}/${s.maxHp}, might ${s.might} agility ${s.agility} wits ${s.wits} armour ${s.armor}, damage ${dice(s.damage)}`,
-    `  ${c.attributes.species}; personality: ${c.attributes.personality}; goal: ${c.attributes.goal}`,
-    `  trust ${t.trust} (${t.tier}): ${t.willingness} to help, prices x${t.priceModifier}, tone: ${t.toneHint}`,
+    `  ${c.attributes.species}; personality: ${c.attributes.personality}; goal: ${c.attributes.goal}${c.voice.style ? `; voice: ${c.voice.style}` : ''}`,
+    `  trust ${t.trust} (${t.tier}); tone: ${t.toneHint}; help: ${HELP[t.willingness] ?? t.willingness}; prices: x${t.priceModifier} of list`,
+    `  remembers: ${c.memory ? truncate(c.memory, 700) : 'nothing yet (first meeting)'}`,
   ]
-  if (c.memory) lines.push(`  remembers: ${truncate(c.memory, 400)}`)
-  if (c.inventory.length) lines.push(`  carries: ${c.inventory.map((it) => `${it.id} "${it.name}"`).join(', ')}`)
+  if (c.notes.length) lines.push(`  recent encounters (not yet in memory): ${c.notes.map((n) => truncate(n, 240)).join(' / ')}`)
+  if (c.inventory.length) lines.push(`  carries: ${c.inventory.map((it) => `${it.id} "${it.name}" (list price ${it.attributes.value})`).join(', ')}`)
   return lines.join('\n')
+}
+
+export function describeHotspot(h: Hotspot): string {
+  const target = h.targetId ? (h.kind === 'exit' ? `, exit ${h.targetId}` : `, ${h.targetId}`) : ''
+  return `${h.id} "${h.label}" (${h.kind}${target})`
+}
+
+/** A tap/reply target the server confirmed is still present (see resolveVia). */
+export type ResolvedVia =
+  | { kind: 'reply'; character: Character }
+  | { kind: 'examine'; character: Character }
+  | { kind: 'hotspot'; hotspot: Hotspot }
+
+/** Check a client's `via` against the world; targets that are gone are dropped (the text still plays). */
+export function resolveVia(world: World, via: TurnVia | undefined | null): ResolvedVia | null {
+  if (!via) return null
+  if (via.kind === 'hotspot') {
+    const hotspot = currentRoom(world).hotspots.find((h) => h.id === via.hotspotId)
+    return hotspot ? { kind: 'hotspot', hotspot } : null
+  }
+  const character = charactersInRoom(world).find((c) => c.id === via.characterId)
+  return character ? { kind: via.kind, character } : null
+}
+
+/** One line telling the model where the input came from (stable format; the demo storyteller parses it). */
+export function viaLine(via: ResolvedVia | null): string | null {
+  if (!via) return null
+  switch (via.kind) {
+    case 'reply':
+      return `Addressed to: ${via.character.id} "${via.character.name}" (the player speaks directly to them; they should answer).`
+    case 'examine':
+      return `Examining: ${via.character.id} "${via.character.name}" (the player tapped them to take a closer look).`
+    case 'hotspot':
+      return `Tapped hotspot: ${describeHotspot(via.hotspot)} (the player found and tapped it in the scene).`
+  }
 }
 
 /** Events worth telling the model about at turn start (forced act changes etc.). */
@@ -72,9 +119,13 @@ export interface TurnContextInput {
   /** Events produced by startTurn (forced act advance, etc.). */
   startEvents?: readonly ResolvedEvent[]
   input: string
+  /** Client screen orientation (hotspot coordinates for new rooms refer to it). */
+  orientation?: Orientation
+  /** Where the input came from (reply to a character, tapped hotspot, examine). */
+  via?: ResolvedVia | null
 }
 
-export function buildTurnContext({ world, recent, startEvents = [], input }: TurnContextInput): string {
+export function buildTurnContext({ world, recent, startEvents = [], input, orientation = 'landscape', via = null }: TurnContextInput): string {
   const adv = world.adventure
   const pacing = getPacing(adv)
   const act = adv.outline.acts[adv.act - 1]
@@ -130,7 +181,7 @@ export function buildTurnContext({ world, recent, startEvents = [], input }: Tur
     out.push('On the ground:')
     for (const it of room.groundItems) out.push(`- ${describeItem(it)}`)
   }
-  if (room.hotspots.length) out.push(`Notable features: ${room.hotspots.map((h) => `${h.id} "${h.label}"`).join(', ')}`)
+  if (room.hotspots.length) out.push(`Hotspots (hidden until found): ${room.hotspots.map(describeHotspot).join(', ')}`)
   if (room.background.scars.length) out.push(`Lasting changes: ${room.background.scars.map((s) => s.description).join('; ')}`)
 
   out.push('', '## Characters here')
@@ -151,18 +202,39 @@ export function buildTurnContext({ world, recent, startEvents = [], input }: Tur
   const away = Object.values(world.characters).filter((c) => c.status === 'active' && c.roomId !== room.id)
   if (away.length) out.push(`Characters elsewhere: ${away.map((c) => `${c.id} "${c.name}" in ${c.roomId}`).join(', ')}`)
 
+  out.push('', '## Screen')
+  out.push(hotspotGuidance(orientation))
+
   const notes = startNotes(startEvents)
   if (notes.length) out.push('', '## Already happened this turn', ...notes)
 
   if (recent.length) out.push('', '## Recent history (oldest first)', ...recentLines(recent))
 
-  out.push('', '## Player input', wrapPlayerInput(input))
+  out.push('', '## Player input')
+  const line = viaLine(via)
+  if (line) out.push(line)
+  out.push(wrapPlayerInput(input))
   return out.join('\n')
 }
 
-/** Events the narrator should describe (image bookkeeping and the turn counter are not story). */
+/**
+ * Events the narrator should describe (image bookkeeping and the turn counter are not story).
+ * Speech is excluded: the client shows spoken lines in speech bubbles and the log, and the
+ * narrator gets them separately (see buildNarratorContext) so it does not repeat them.
+ */
 export function narratableEvents(events: readonly ResolvedEvent[]): ResolvedEvent[] {
-  return events.filter((e) => e.type !== 'image_requested' && e.type !== 'turn_started' && e.type !== 'checkpoint_taken')
+  return events.filter(
+    (e) => e.type !== 'image_requested' && e.type !== 'turn_started' && e.type !== 'checkpoint_taken' && e.type !== 'character_spoke' && e.type !== 'memory_updated',
+  )
+}
+
+/** "Mira (to Joss, angry): "Get out."" lines for the narrator. */
+export function dialogueLines(events: readonly ResolvedEvent[]): string[] {
+  return events.flatMap((e) => {
+    if (e.type !== 'character_spoke') return []
+    const bits = [e.to && e.to !== PLAYER_ID ? `to ${e.toName ?? e.to}` : 'to the player', e.emotion].filter(Boolean).join(', ')
+    return [`- ${e.name} (${bits}): "${e.line}"`]
+  })
 }
 
 export interface NarratorContextInput {
@@ -171,9 +243,10 @@ export interface NarratorContextInput {
   events: readonly ResolvedEvent[]
   /** Rule refusals worth describing in-story. */
   refusals: readonly string[]
+  via?: ResolvedVia | null
 }
 
-export function buildNarratorContext({ world, input, events, refusals }: NarratorContextInput): string {
+export function buildNarratorContext({ world, input, events, refusals, via = null }: NarratorContextInput): string {
   const room = currentRoom(world)
   const present = charactersInRoom(world)
   const p = world.adventure.player
@@ -181,9 +254,19 @@ export function buildNarratorContext({ world, input, events, refusals }: Narrato
   out.push(`Setting: ${world.adventure.title}. The player (${p.name}) is in ${room.name}: ${truncate(room.description, 300)}`)
   if (present.length) out.push(`Present: ${present.map((c) => `${c.name} (${c.hostile ? 'hostile' : c.role})`).join(', ')}.`)
   out.push(`Player health: ${p.stats.hp}/${p.stats.maxHp}.`)
-  out.push('', 'The player wrote:', wrapPlayerInput(input))
+  const lead =
+    via?.kind === 'reply'
+      ? `The player said to ${via.character.name}:`
+      : via?.kind === 'hotspot'
+        ? `The player tapped "${via.hotspot.label}" in the scene:`
+        : via?.kind === 'examine'
+          ? `The player looked closely at ${via.character.name}:`
+          : 'The player wrote:'
+  out.push('', lead, wrapPlayerInput(input))
   const lines = narratableEvents(events).map((e) => `- ${e.summary}`)
-  out.push('', 'What actually happened (in order):', ...(lines.length ? lines : ['- Nothing changed.']))
+  const spoken = dialogueLines(events)
+  out.push('', 'What actually happened (in order):', ...(lines.length || spoken.length ? lines : ['- Nothing changed.']))
+  if (spoken.length) out.push('', 'Spoken this turn (already shown to the player in speech bubbles; do not repeat word for word):', ...spoken)
   if (refusals.length) out.push('', 'Attempts the rules refused (describe in-story):', ...refusals.map((r) => `- ${r}`))
   if (world.adventure.status === 'ended') out.push('', 'This is the final turn: the adventure has ended. Close the story.')
   return out.join('\n')
@@ -194,6 +277,8 @@ export function fallbackNarration(events: readonly ResolvedEvent[], refusals: re
   const lines = narratableEvents(events)
     .filter((e) => e.type !== 'tension_changed')
     .map((e) => e.summary)
+  const speakers = [...new Set(events.flatMap((e) => (e.type === 'character_spoke' ? [e.name] : [])))]
   const all = [...lines, ...refusals.map((r) => `That didn't work: ${r}.`)]
+  if (!all.length && speakers.length) return `${speakers.join(' and ')} ${speakers.length > 1 ? 'speak' : 'speaks'}.`
   return all.length ? all.join(' ') : 'Nothing much happens.'
 }

@@ -26,8 +26,14 @@ interface Props {
   /** Client orientation class (which background variant to show). */
   orientation: Orientation
   preset: Preset
-  /** Overlays positioned with useSceneGeometry() (M4 speech bubbles, hotspots…). */
+  /** Overlays positioned with useSceneGeometry() (M4 speech bubbles, cards…), drawn above the sprites. */
   children?: ReactNode
+  /** Layer drawn between the background and the sprites (M4 hotspots), with the same geometry. */
+  below?: ReactNode
+  /** Makes sprites tappable (M4: character card with Talk / Examine). */
+  onCharacterSelect?: (character: Character) => void
+  /** Sprite to highlight (its card is open). */
+  selectedCharacterId?: string | null
 }
 
 /** Asset ids of a room's background chain for one orientation: base, then each scar edit. */
@@ -68,7 +74,7 @@ function problemOf(views: AssetView[]): Problem {
  * the room's slots, shimmer placeholders while images are generated and a failed/limit state
  * with retry. The box never changes size when images arrive (geometry uses the known aspect).
  */
-export function Scene({ room, characters, orientation, preset, children }: Props) {
+export function Scene({ room, characters, orientation, preset, children, below, onCharacterSelect, selectedCharacterId = null }: Props) {
   const boxRef = useRef<HTMLDivElement>(null)
   const size = useElementSize(boxRef)
   const other: Orientation = orientation === 'portrait' ? 'landscape' : 'portrait'
@@ -132,6 +138,8 @@ export function Scene({ room, characters, orientation, preset, children }: Props
     <div ref={boxRef} data-testid="scene" data-orientation={shownOrientation} className={`relative h-full w-full overflow-hidden bg-gradient-to-br ${SCENE_TINTS[preset]}`}>
       <BackgroundLayer url={file?.url ?? null} pending={!shown && !problem} />
 
+      {size.width > 0 && below && <SceneGeometryContext.Provider value={geometry}>{below}</SceneGeometryContext.Provider>}
+
       {size.width > 0 &&
         occupied
           .map(({ slot, character }, i) => ({ slot, character, i, pos: slot[shownOrientation] }))
@@ -141,7 +149,17 @@ export function Scene({ room, characters, orientation, preset, children }: Props
             const view = variant.status === 'ready' ? variant : base.status === 'ready' ? base : variant.status !== 'none' ? variant : base
             const spriteFile = view.status === 'ready' ? view.doc!.file : null
             const box = spriteBox(layout, pos, shownOrientation, spriteFile ? spriteFile.width / spriteFile.height : SPRITE_PLACEHOLDER_ASPECT)
-            return <Sprite key={character.id} slotId={slot.id} character={character} view={view} box={box} />
+            return (
+              <Sprite
+                key={character.id}
+                slotId={slot.id}
+                character={character}
+                view={view}
+                box={box}
+                selected={selectedCharacterId === character.id}
+                onSelect={onCharacterSelect ? () => onCharacterSelect(character) : undefined}
+              />
+            )
           })}
 
       <div className="pointer-events-none absolute left-3 top-[var(--scene-top-inset,0.75rem)] flex max-w-[80%] flex-col items-start gap-1.5">
@@ -199,7 +217,16 @@ function BackgroundLayer({ url, pending }: { url: string | null; pending: boolea
   )
 }
 
-function Sprite({ slotId, character, view, box }: { slotId: string; character: Character; view: AssetView; box: ReturnType<typeof spriteBox> }) {
+interface SpriteProps {
+  slotId: string
+  character: Character
+  view: AssetView
+  box: ReturnType<typeof spriteBox>
+  selected: boolean
+  onSelect?: () => void
+}
+
+function Sprite({ slotId, character, view, box, selected, onSelect }: SpriteProps) {
   const [loaded, setLoaded] = useState<string | null>(null)
   const url = view.status === 'ready' ? view.doc!.file!.url : null
   const failed = view.status === 'failed' || view.status === 'deferred' || view.status === 'missing'
@@ -226,7 +253,18 @@ function Sprite({ slotId, character, view, box }: { slotId: string; character: C
           decoding="async"
           draggable={false}
           onLoad={() => setLoaded(url)}
-          className={`absolute inset-0 h-full w-full object-contain object-bottom drop-shadow-[0_6px_10px_rgba(0,0,0,0.45)] transition-opacity duration-300 ${loaded === url ? 'opacity-100' : 'opacity-0'}`}
+          className={`absolute inset-0 h-full w-full object-contain object-bottom transition-opacity duration-300 ${selected ? 'drop-shadow-[0_0_10px_rgba(251,191,36,0.85)]' : 'drop-shadow-[0_6px_10px_rgba(0,0,0,0.45)]'} ${loaded === url ? 'opacity-100' : 'opacity-0'}`}
+        />
+      )}
+      {onSelect && (
+        // Tap target over the sprite (at least 44 px wide even for slim sprites).
+        <button
+          type="button"
+          onClick={onSelect}
+          aria-label={`${character.name}: talk or examine`}
+          aria-expanded={selected}
+          className="absolute inset-y-0 left-1/2 min-w-11 -translate-x-1/2 cursor-pointer rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+          style={{ width: '100%' }}
         />
       )}
       {/* Name plate: over the feet on phones (the story sheet covers what is below), under them on wide screens. */}

@@ -1,0 +1,124 @@
+import { DEFAULT_SLOTS, type Character, type ResolvedEvent, type Room } from '@adventure/shared'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { assetDoc } from '../test/assetFixtures'
+import { adventureDoc, turnRecord } from '../test/fixtures'
+import { firestoreMock } from '../test/firestoreMock'
+
+vi.mock('firebase/firestore', () => firestoreMock.module)
+vi.mock('../firebase', () => ({ db: {} }))
+vi.mock('../lib/orientation', () => ({ useOrientation: () => 'portrait' }))
+const takeTurn = vi.fn<(req: unknown) => Promise<{ n: number; turn: number; narration: string; status: 'active' }>>(async () => ({ n: 9, turn: 4, narration: 'ok', status: 'active' }))
+vi.mock('../api', () => ({
+  takeTurn: (req: unknown) => takeTurn(req),
+  playerAction: vi.fn<() => Promise<never>>(),
+  ensureOrientation: vi.fn<() => Promise<{ changed: boolean }>>(async () => ({ changed: false })),
+  retryAsset: vi.fn<() => Promise<never>>(),
+}))
+
+const room: Room = {
+  id: 'room-1-square',
+  name: 'Square',
+  description: '',
+  exits: [],
+  hotspots: [{ id: 'lever', label: 'rusty lever', kind: 'feature', targetId: null, portrait: { x: 0.45, y: 0.3, w: 0.1, h: 0.08 }, landscape: { x: 0.45, y: 0.3, w: 0.1, h: 0.1 } }],
+  slots: DEFAULT_SLOTS.map((s, i) => ({ id: s.id, characterId: i === 0 ? 'char-1-mira' : null, portrait: { ...s.portrait }, landscape: { ...s.landscape } })),
+  groundItems: [],
+  background: { prompt: 'square', scars: [], variants: { portrait: { assetId: 'bg-portrait', scars: [] }, landscape: null } },
+  createdTurn: 0,
+  createdAct: 1,
+  visits: 1,
+}
+const mira = {
+  id: 'char-1-mira',
+  name: 'Mira',
+  description: 'A lamplighter.',
+  role: 'npc',
+  attributes: { species: 'human', personality: '', goal: '' },
+  trust: 30,
+  hostile: false,
+  stats: { hp: 8, maxHp: 8 },
+  sprite: { prompt: 'm', assetId: 'sprite-mira', variants: [], activeVariant: null },
+} as unknown as Character
+const spoke: ResolvedEvent = { type: 'character_spoke', summary: '', characterId: mira.id, name: 'Mira', line: 'Lost, are we?', emotion: null, toneHint: '', to: 'player', toName: null }
+const live = {
+  status: 'ready' as const,
+  error: null,
+  adventure: adventureDoc(),
+  room,
+  characters: [mira],
+  turns: [turnRecord(3, { events: [spoke] })],
+}
+vi.mock('../hooks/useAdventureLive', () => ({ useAdventureLive: () => live }))
+
+const { GameScreen } = await import('./GameScreen')
+
+const rect = HTMLElement.prototype.getBoundingClientRect
+beforeAll(() => {
+  HTMLElement.prototype.getBoundingClientRect = () => ({ width: 390, height: 844, x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, toJSON: () => ({}) })
+})
+afterAll(() => {
+  HTMLElement.prototype.getBoundingClientRect = rect
+})
+beforeEach(() => {
+  firestoreMock.reset()
+  takeTurn.mockClear()
+  localStorage.clear()
+})
+
+async function open() {
+  render(<GameScreen adventureId="adv-1" />)
+  act(() => {
+    firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait'))
+    firestoreMock.emit('assets/sprite-mira', assetDoc('sprite-mira', {}, 'sprite'))
+  })
+  await act(async () => {})
+}
+
+describe('GameScreen scene interactions (M4)', () => {
+  it('Reply on a speech bubble addresses the next typed line to that character', async () => {
+    await open()
+    expect(screen.getByTestId('speech-bubble')).toHaveTextContent('Lost, are we?')
+    await userEvent.click(screen.getByRole('button', { name: 'Reply to Mira' }))
+    const input = screen.getByLabelText('Say something to Mira')
+    expect(input).toHaveFocus()
+    expect(screen.getByTestId('addressee')).toHaveTextContent('Talking to Mira')
+    await userEvent.type(input, 'Not at all.{Enter}')
+    await waitFor(() => expect(takeTurn).toHaveBeenCalled())
+    expect(takeTurn.mock.calls[0]![0]).toEqual({ adventureId: 'adv-1', text: 'Not at all.', orientation: 'portrait', expectedTurn: 3, via: { kind: 'reply', characterId: mira.id } })
+    await waitFor(() => expect(screen.queryByTestId('addressee')).toBeNull()) // cleared after the turn
+
+    // Without an addressee, typed text is a plain turn.
+    await userEvent.type(screen.getByLabelText('Your action'), 'look{Enter}')
+    await waitFor(() => expect(takeTurn).toHaveBeenCalledTimes(2))
+    expect(takeTurn.mock.calls[1]![0]).not.toHaveProperty('via')
+  })
+
+  it('a hotspot tap and a character Examine are submitted as turns marked with their source', async () => {
+    await open()
+    await userEvent.click(screen.getByRole('button', { name: 'Look for things to examine' }))
+    fireEvent.click(screen.getByRole('button', { name: 'I examine the rusty lever' }), { detail: 1 })
+    await waitFor(() => expect(takeTurn).toHaveBeenCalledTimes(1))
+    expect(takeTurn.mock.calls[0]![0]).toMatchObject({ text: 'I examine the rusty lever', via: { kind: 'hotspot', hotspotId: 'lever' } })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Mira: talk or examine' }))
+    expect(screen.getByRole('dialog', { name: 'Mira' })).toHaveTextContent('Friendly')
+    await userEvent.click(screen.getByRole('button', { name: 'Examine' }))
+    await waitFor(() => expect(takeTurn).toHaveBeenCalledTimes(2))
+    expect(takeTurn.mock.calls[1]![0]).toMatchObject({ text: 'I take a closer look at Mira', via: { kind: 'examine', characterId: mira.id } })
+
+    // Talk from the card prepares an addressed reply.
+    await userEvent.click(screen.getByRole('button', { name: 'Mira: talk or examine' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Talk' }))
+    expect(screen.getByLabelText('Say something to Mira')).toHaveFocus()
+    await userEvent.click(screen.getByRole('button', { name: 'Stop talking to Mira' }))
+    expect(screen.getByLabelText('Your action')).toBeInTheDocument()
+  })
+
+  it('a dismissed bubble stays closed', async () => {
+    await open()
+    await userEvent.click(screen.getByRole('button', { name: "Dismiss Mira's words" }))
+    expect(screen.queryByTestId('speech-bubble')).toBeNull()
+  })
+})
