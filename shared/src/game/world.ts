@@ -4,6 +4,10 @@ import {
   DEFAULT_SLOTS,
   HOTBAR_SIZE,
   HOTSPOT_BANDS,
+  MAX_DRAWN_SCARS_PER_ADVENTURE,
+  MAX_DRAWN_SCARS_PER_ROOM,
+  MAX_DRAWN_VARIANTS_PER_ADVENTURE,
+  MAX_DRAWN_VARIANTS_PER_CHARACTER,
   MAX_EXITS_PER_ROOM,
   MAX_GROUND_ITEMS,
   MAX_HOTSPOTS_PER_ROOM,
@@ -75,6 +79,34 @@ export function playerDefense(world: World): number {
 
 export function characterDefense(c: Character): number {
   return COMBAT.baseDefense + c.stats.armor + c.stats.agility
+}
+
+// ---------------------------------------------------------------- paid image edits (M6)
+
+/** Drawn (paid) scars in one room, and across the whole adventure. */
+export function drawnScarCounts(world: World, roomId: string): { room: number; adventure: number } {
+  let adventure = 0
+  for (const r of Object.values(world.rooms)) adventure += r.background.scars.filter((s) => s.drawn).length
+  return { room: world.rooms[roomId]?.background.scars.filter((s) => s.drawn).length ?? 0, adventure }
+}
+
+/** Drawn (paid) appearance variants of one character, and across the whole adventure. */
+export function drawnVariantCounts(world: World, characterId: string): { character: number; adventure: number } {
+  let adventure = 0
+  for (const c of Object.values(world.characters)) adventure += c.sprite.variants.filter((v) => v.drawn).length
+  return { character: world.characters[characterId]?.sprite.variants.filter((v) => v.drawn).length ?? 0, adventure }
+}
+
+/** How many more scars can still be drawn in a room (0 = only text-only changes). */
+export function scarEditsLeft(world: World, roomId: string): number {
+  const n = drawnScarCounts(world, roomId)
+  return Math.max(0, Math.min(MAX_DRAWN_SCARS_PER_ROOM - n.room, MAX_DRAWN_SCARS_PER_ADVENTURE - n.adventure))
+}
+
+/** How many more appearance changes can still be drawn for a character. */
+export function variantEditsLeft(world: World, characterId: string): number {
+  const n = drawnVariantCounts(world, characterId)
+  return Math.max(0, Math.min(MAX_DRAWN_VARIANTS_PER_CHARACTER - n.character, MAX_DRAWN_VARIANTS_PER_ADVENTURE - n.adventure))
 }
 
 // ---------------------------------------------------------------- assets
@@ -167,7 +199,8 @@ export function scarRequest(room: Room, scar: RoomScar, orientation: Orientation
  */
 export function initBackgroundVariant(room: Room, orientation: Orientation, artStyle: string): ImageRequest[] {
   if (room.background.variants[orientation]) return []
-  room.background.variants[orientation] = { assetId: null, scars: room.background.scars.map((s) => ({ scarId: s.id, assetId: null })) }
+  const drawn = room.background.scars.filter((s) => s.drawn)
+  room.background.variants[orientation] = { assetId: null, scars: drawn.map((s) => ({ scarId: s.id, assetId: null })) }
   const requests: ImageRequest[] = [
     {
       kind: 'background',
@@ -180,7 +213,7 @@ export function initBackgroundVariant(room: Room, orientation: Orientation, artS
     },
   ]
   let parent: AssetTarget = requests[0]!.target
-  for (const scar of room.background.scars) {
+  for (const scar of drawn) {
     const req = scarRequest(room, scar, orientation, artStyle, parent)
     requests.push(req)
     parent = req.target
@@ -525,6 +558,7 @@ export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOpti
     status: 'active',
     ending: null,
     rng: seedRng(opts.seed),
+    checkSucceededTurn: null,
     seq,
     createdAtMs: opts.nowMs,
     updatedAtMs: opts.nowMs,

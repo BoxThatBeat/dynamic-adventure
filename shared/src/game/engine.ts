@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  BASE_VARIANT_KEY,
   BOSS_MIN_ACT,
   HOTBAR_SIZE,
   MAX_CHARACTER_INVENTORY,
@@ -19,6 +20,8 @@ import {
   applyCombatAction,
   joinCombat,
   makeHostile,
+  makePeace,
+  passCombatTurn,
   playerAttacks,
   playerCombatTurn,
   playerWeapon,
@@ -32,6 +35,7 @@ import { rollD20, type DiceRoll } from './dice'
 import {
   addVariant,
   advanceAct,
+  restoreBaseSprite,
   damageCharacter,
   damagePlayer,
   departCharacter,
@@ -59,6 +63,7 @@ import {
   firstFreeSlot,
   initBackgroundVariant,
   oppositeExitId,
+  scarEditsLeft,
   scarRequest,
   spriteRequest,
 } from './world'
@@ -184,6 +189,7 @@ function skillCheck(ctx: Ctx, input: CheckInput): { success: boolean; margin: nu
   })
   const success = roll.success === true
   const margin = roll.total - dc
+  if (success) ctx.adv.checkSucceededTurn = ctx.adv.turn
   ctx.emit({
     type: 'skill_check',
     summary: `${ctx.adv.player.name} tries to ${input.intent}${input.item ? ` with ${input.item.name}` : ''}: ${roll.dice[0]}${modifier >= 0 ? '+' : ''}${modifier} = ${roll.total} vs DC ${dc} (${input.difficulty}) — ${success ? 'success' : 'failure'}${roll.critical ? ` (natural ${roll.dice[0]})` : ''}.`,
@@ -523,16 +529,22 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
   scar_room(ctx, { description, editPrompt }) {
     const room = currentRoom(ctx.world)
     if (room.background.scars.length >= MAX_SCARS_PER_ROOM) reject('capacity', `${room.name} already has ${MAX_SCARS_PER_ROOM} lasting changes`)
+    // Paid-edit caps (M6): past them the change is still recorded (the story sees it in the
+    // room's context) but the picture is not edited.
+    const drawn = scarEditsLeft(ctx.world, room.id) > 0
+    if (!drawn) ctx.clamp('drawn', true, false, 'picture edit limit reached: the change is kept in the story but not drawn')
     const scar = {
       id: `scar-${room.background.scars.length + 1}`,
       description: text(ctx, description, 300, 'description'),
       editPrompt: text(ctx, editPrompt, TEXT_LIMITS.prompt, 'editPrompt'),
       createdTurn: ctx.adv.turn,
+      drawn,
     }
     // Capture each generated orientation's current image before appending: the scar edits it.
     const parents = (['portrait', 'landscape'] as const).map((o) => [o, currentBackgroundTarget(room, o)] as const)
     room.background.scars.push(scar)
-    ctx.emit({ type: 'room_scarred', summary: `${room.name} changes: ${scar.description}.`, roomId: room.id, scarId: scar.id, description: scar.description })
+    ctx.emit({ type: 'room_scarred', summary: `${room.name} changes: ${scar.description}.`, roomId: room.id, scarId: scar.id, description: scar.description, drawn })
+    if (!drawn) return
     for (const [o, parent] of parents) {
       if (!parent) continue // not generated yet; replayed when that orientation is first shown
       room.background.variants[o]!.scars.push({ scarId: scar.id, assetId: null })
@@ -542,7 +554,25 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
 
   alter_character_appearance(ctx, { characterId, variantKey, description, editPrompt }) {
     const c = requirePresent(ctx, characterId)
-    addVariant(ctx, c, slugify(variantKey, 40), text(ctx, description, 300, 'description'), text(ctx, editPrompt, TEXT_LIMITS.prompt, 'editPrompt'))
+    const key = slugify(variantKey, 40)
+    const what = text(ctx, description, 300, 'description')
+    if (key === BASE_VARIANT_KEY) {
+      restoreBaseSprite(ctx, c, what)
+      return
+    }
+    addVariant(ctx, c, key, what, text(ctx, editPrompt, TEXT_LIMITS.prompt, 'editPrompt'))
+  },
+
+  make_peace(ctx, { characterId, reason }) {
+    makePeace(ctx, requirePresent(ctx, characterId), text(ctx, reason, TEXT_LIMITS.reason, 'reason'))
+  },
+
+  defend(ctx) {
+    applyCombatAction(ctx, { kind: 'defend' })
+  },
+
+  flee(ctx) {
+    applyCombatAction(ctx, { kind: 'flee' })
   },
 
   adjust_trust(ctx, { characterId, delta, reason }) {
@@ -746,6 +776,16 @@ export function applyToolCalls(world: World, calls: readonly RawToolCall[], opts
     return runOne(ctx, index, call.name, () => (HANDLERS[call.name] as Handler<typeof call.name>)(ctx, call.args as never), pre)
   })
   return finish(world, ctx, outcomes)
+}
+
+/**
+ * Pass the player's combat turn (M6): the pipeline calls this when a story turn during a fight
+ * made no combat action, so the enemies still act. A no-op resolution outside the player's turn.
+ */
+export function applyCombatPass(world: World, opts: EngineOptions): Resolution {
+  const ctx = new Ctx(world, opts.orientation)
+  const outcome = runOne(ctx, 0, 'combat_pass', () => passCombatTurn(ctx))
+  return finish(world, ctx, [outcome])
 }
 
 /** Apply one direct player action (drop, pick up, swap, consume, craft, combat choice). */

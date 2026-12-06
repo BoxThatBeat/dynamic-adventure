@@ -150,6 +150,11 @@ export const SpriteVariantSchema = z.object({
   parentKey: z.string().nullable(),
   assetId: AssetRefFieldSchema,
   createdTurn: z.int().min(0),
+  /**
+   * False when the paid-edit caps were used up: the change is recorded for the story (context)
+   * but has no image and never becomes the active variant (M6; older saves default to true).
+   */
+  drawn: z.boolean().default(true),
 })
 export type SpriteVariant = z.infer<typeof SpriteVariantSchema>
 
@@ -269,6 +274,11 @@ export const RoomScarSchema = z.object({
   description: z.string().max(300),
   editPrompt: z.string().max(600),
   createdTurn: z.int().min(0),
+  /**
+   * False when the paid-edit caps were used up: the change stays in the room's text context but
+   * is not drawn or replayed onto any background (M6; older saves default to true).
+   */
+  drawn: z.boolean().default(true),
 })
 export type RoomScar = z.infer<typeof RoomScarSchema>
 
@@ -386,6 +396,11 @@ export const AdventureSchema = z.object({
     })
     .nullable(),
   rng: RngStateSchema,
+  /**
+   * Story turn of the last successful skill check (skill_check / use_item roll). make_peace needs
+   * one in the same turn, so a hostile character is only talked down after the dice agree (M6).
+   */
+  checkSucceededTurn: z.int().min(0).nullable().default(null),
   /** Counter for engine-generated ids. */
   seq: z.int().min(0),
   createdAtMs: z.number(),

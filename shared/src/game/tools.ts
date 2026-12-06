@@ -159,6 +159,16 @@ export const TOOL_SCHEMAS = {
     targetId: id('"player" or a character id'),
     itemId: z.string().max(80).optional().describe('Player\'s weapon from the hotbar'),
   }),
+  defend: z.object({
+    how: text(200, 'How the player guards (optional flavour)').optional(),
+  }),
+  flee: z.object({
+    how: text(200, 'How the player tries to get away (optional flavour)').optional(),
+  }),
+  make_peace: z.object({
+    characterId: id('Hostile character present here who stands down'),
+    reason: text(300, 'Why they stop fighting, e.g. "persuaded that the player means no harm"'),
+  }),
   damage: z.object({
     targetId: id('"player" or a character id present here'),
     amount: num('Hit points lost'),
@@ -175,7 +185,7 @@ export const TOOL_SCHEMAS = {
   }),
   alter_character_appearance: z.object({
     characterId: id('Character present here'),
-    variantKey: z.string().min(1).max(40).describe('Slug naming the change, e.g. "armoured", "scarred"'),
+    variantKey: z.string().min(1).max(40).describe('Slug naming the change, e.g. "armoured", "scarred"; "base" switches back to their original look'),
     description: text(300, 'What changed'),
     editPrompt: text(600, 'Edit instruction for the sprite; keep pose and identity'),
   }),
@@ -222,12 +232,17 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   craft_item:
     'Combine two hotbar items into one new item. Both inputs are consumed; the result is clamped to the act budget.',
   attack:
-    'Start or continue a fight. Player attacking a character (with an optional hotbar weapon), or a character ambushing the player outside combat. During combat the engine runs enemy turns itself.',
+    'Start or continue a fight: the player attacks a character (with an optional hotbar weapon), or a character ambushes the player outside combat. This is the only way a fight starts. During combat the engine rolls everything and runs the enemies\' turns itself.',
+  defend: 'During combat: the player takes a defensive stance this round (+2 defence). Counts as their combat action.',
+  flee: 'During combat: the player tries to escape (agility roll against the fastest enemy); success leads back to the previous room. Counts as their combat action.',
+  make_peace:
+    'A hostile character stands down (talked down, intimidated, bribed, surrendering). Only after a successful skill_check or use_item roll this turn that earned it; bosses never stand down. Ends the fight if nobody else is fighting.',
   damage: 'Environmental or narrative harm (trap, fall, poison) to the player or a present character. Clamped to the act budget.',
   heal: 'Restore HP to the player or a present character (rest, healer, potion from someone else). Clamped.',
-  scar_room: 'Permanently change how the current room looks (fire damage, broken door, blood). Edits its background image.',
+  scar_room:
+    'Permanently and visibly change the current room (burned tavern, collapsed bridge, flooded cellar). Edits its background picture, which is costly and limited: only for big lasting changes, never for small or temporary ones. Past the limit the change is kept in the story without a new picture.',
   alter_character_appearance:
-    'Visibly change a present character (wounded, armoured, aged, disguised). Edits their sprite as a variant.',
+    'Visibly and lastingly change a present character (new armour, a disguise, ageing, a scar). Edits their sprite on top of earlier changes; limited and costly, so only for changes that matter. Wounds at half health are drawn automatically. variantKey "base" restores their original look for free.',
   adjust_trust:
     'Change a character\'s trust in the player by at most 20 per call when the player\'s words or deeds would really change how they feel (small talk ±0-5, help or insults ±5-15, life-changing ±15-20).',
   adjust_tension: 'Nudge story tension up or down by at most 10 for dramatic beats.',

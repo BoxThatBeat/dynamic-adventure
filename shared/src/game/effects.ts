@@ -1,6 +1,7 @@
 import {
   ACT_ADVANCE_MAX_HP_GAIN,
   AUTO_WOUNDED_VARIANT,
+  BASE_VARIANT_KEY,
   HOTBAR_SIZE,
   MAX_DEATHS,
   MAX_GROUND_ITEMS,
@@ -11,7 +12,7 @@ import { reject, type Ctx } from './context'
 import type { CallOutcome } from './events'
 import { checkAdvanceAct } from './pacing'
 import { PLAYER_ID, type Act, type Character, type EndingOutcome, type Item } from './state'
-import { currentRoom, currentSpriteTarget, firstFreeSlot, hotbarIndexOf, itemIconRequest } from './world'
+import { currentRoom, currentSpriteTarget, firstFreeSlot, hotbarIndexOf, itemIconRequest, variantEditsLeft } from './world'
 
 /**
  * State transitions shared by tool handlers, combat and direct player actions. All take the
@@ -187,7 +188,18 @@ export function damageCharacter(ctx: Ctx, c: Character, amount: number, cause: s
   }
 }
 
-/** Add a sprite-edit variant stacked on the current sprite. Quietly skips duplicates when `auto`. */
+/**
+ * Add an appearance change for a character (M6 rules):
+ *  - A drawn change is a sprite edit **stacked on the current sprite** (base or active variant),
+ *    so earlier changes stay visible (wounds under new armour). The request's parent is that
+ *    sprite, so every variant chains back to the base asset and identical edits of the same
+ *    picture share one cached image. Trade-off: each edit can drift a little from the original
+ *    look; MAX_DRAWN_VARIANTS_PER_CHARACTER (3) bounds both cost and drift.
+ *  - Past the paid caps (per character and per adventure) the change is recorded text-only
+ *    (`drawn: false`): the story context still lists it, the picture stays as it is.
+ *  - `auto` (the engine's wounded variant) never rejects: duplicates or a full cap are skipped.
+ * Returns the variant key, or null if skipped.
+ */
 export function addVariant(ctx: Ctx, c: Character, key: string, description: string, editPrompt: string, auto = false): string | null {
   let finalKey = key
   if (c.sprite.variants.some((v) => v.key === key)) {
@@ -200,17 +212,24 @@ export function addVariant(ctx: Ctx, c: Character, key: string, description: str
     if (auto) return null
     reject('capacity', `${c.name} already has ${MAX_VARIANTS_PER_CHARACTER} appearance changes`)
   }
+  const drawn = variantEditsLeft(ctx.world, c.id) > 0
+  if (!drawn) {
+    if (auto) return null
+    ctx.clamp('drawn', true, false, 'picture edit limit reached: the change is kept in the story but not drawn')
+  }
   const parent = currentSpriteTarget(c)
   c.sprite.variants.push({
     key: finalKey,
     description,
     editPrompt,
-    parentKey: c.sprite.activeVariant,
+    parentKey: drawn ? c.sprite.activeVariant : null,
     assetId: null,
     createdTurn: ctx.adv.turn,
+    drawn,
   })
-  c.sprite.activeVariant = finalKey
-  ctx.emit({ type: 'appearance_altered', summary: `${c.name}: ${description}.`, characterId: c.id, variantKey: finalKey, description })
+  if (drawn) c.sprite.activeVariant = finalKey
+  ctx.emit({ type: 'appearance_altered', summary: `${c.name}: ${description}.`, characterId: c.id, variantKey: finalKey, description, drawn })
+  if (!drawn) return finalKey
   ctx.emit({
     type: 'image_requested',
     summary: `Edit sprite of ${c.name} (${finalKey}).`,
@@ -227,11 +246,24 @@ export function addVariant(ctx: Ctx, c: Character, key: string, description: str
   return finalKey
 }
 
-function freeSlot(ctx: Ctx, c: Character): void {
+/** Switch a character back to their original sprite (free: the base image already exists). */
+export function restoreBaseSprite(ctx: Ctx, c: Character, description: string): void {
+  if (c.sprite.activeVariant === null) reject('not_allowed', `${c.name} already looks like their original self`)
+  c.sprite.activeVariant = null
+  const text = description || 'looks like their old self again'
+  ctx.emit({ type: 'appearance_altered', summary: `${c.name}: ${text}.`, characterId: c.id, variantKey: BASE_VARIANT_KEY, description: text, drawn: false })
+}
+
+/**
+ * Free the room slot a character occupied. `keepPlace` (defeat) leaves `c.slotId` pointing at
+ * where they fell, so the client can draw the fallen body there until someone else takes the
+ * slot (M6: a CSS treatment, no extra image).
+ */
+function freeSlot(ctx: Ctx, c: Character, keepPlace = false): void {
   if (!c.roomId) return
   const room = ctx.world.rooms[c.roomId]
   for (const s of room?.slots ?? []) if (s.characterId === c.id) s.characterId = null
-  c.slotId = null
+  if (!keepPlace) c.slotId = null
 }
 
 export function defeatCharacter(ctx: Ctx, c: Character): void {
@@ -248,7 +280,7 @@ export function defeatCharacter(ctx: Ctx, c: Character): void {
     }
   }
   const lootWithoutIcon = room ? room.groundItems.filter((it) => dropped.includes(it.id) && it.sprite.assetId === null) : []
-  freeSlot(ctx, c)
+  freeSlot(ctx, c, true)
   ctx.emit({
     type: 'character_defeated',
     summary: `${c.name} is defeated${dropped.length ? ` and drops ${dropped.length} item(s)` : ''}.`,

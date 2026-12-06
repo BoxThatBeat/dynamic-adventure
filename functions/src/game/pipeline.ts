@@ -2,6 +2,8 @@ import {
   AdventureSetupSchema,
   ItemProposalSchema,
   MEMORY,
+  PLAYER_ID,
+  applyCombatPass,
   applyToolCalls,
   attitudeOf,
   memoryDue,
@@ -21,6 +23,7 @@ import {
   type Preset,
   type RawToolCall,
   type Recipe,
+  type ResolvedEvent,
   type Resolution,
   type TurnRecord,
   type TurnVia,
@@ -164,6 +167,16 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     messages.push({ role: 'model', parts: res.modelParts }, { role: 'user', parts: responses })
   }
 
+  // A story turn during a fight is the player's combat action. If the orchestrator made none
+  // (pure talk, a narrative heal, nothing), the turn passes and the enemies act anyway (M6).
+  if (original.adventure.combat && current.adventure.combat && current.adventure.status === 'active' && !acc.events.some(isPlayerCombatAction)) {
+    const passed = applyCombatPass(current, opts)
+    if (!passed.rejections.length) {
+      acc = mergeResolutions(acc, passed, original)
+      current = passed.world
+    }
+  }
+
   // Character memory: note who took part this turn, then fold notes into memory for characters
   // the player has left (or with many notes). The summaries run on the cheap model in parallel
   // with the narrator, so they add no latency; a failed summary keeps the notes for next time.
@@ -198,6 +211,22 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     memoryCalls: due.length,
     memoryUpdated: summaries.map((m) => m.characterId),
     newRecipes: crafting.newRecipes(),
+  }
+}
+
+/** Events that only a player combat action produces (the player's turn in a fight was used). */
+export function isPlayerCombatAction(e: ResolvedEvent): boolean {
+  switch (e.type) {
+    case 'attack':
+      return e.attackerId === PLAYER_ID
+    case 'defended':
+    case 'flee_attempt':
+    case 'combat_passed':
+    case 'item_used':
+    case 'skill_check':
+      return true
+    default:
+      return false
   }
 }
 

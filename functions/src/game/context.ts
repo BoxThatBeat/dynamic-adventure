@@ -5,8 +5,10 @@ import {
   charactersInRoom,
   currentRoom,
   getPacing,
+  scarEditsLeft,
   trustEffects,
   truncate,
+  variantEditsLeft,
   type Character,
   type Hotspot,
   type Item,
@@ -50,7 +52,14 @@ const HELP: Record<string, string> = {
   eager: 'eager (volunteers help and information)',
 }
 
-export function describeCharacter(c: Character): string {
+/** "looks: armoured (dons plate armour); disguised (a grey cloak)" — every recorded change, oldest first. */
+function appearanceLine(c: Character): string | null {
+  if (!c.sprite.variants.length) return null
+  const shown = c.sprite.activeVariant
+  return `  looks: ${c.sprite.variants.map((v) => `${v.key} (${truncate(v.description, 80)}${v.key === shown ? ', shown now' : ''})`).join('; ')}`
+}
+
+export function describeCharacter(c: Character, world?: World): string {
   const t = trustEffects(c.trust, c.hostile)
   const s = c.stats
   const lines = [
@@ -59,6 +68,9 @@ export function describeCharacter(c: Character): string {
     `  trust ${t.trust} (${t.tier}); tone: ${t.toneHint}; help: ${HELP[t.willingness] ?? t.willingness}; prices: x${t.priceModifier} of list`,
     `  remembers: ${c.memory ? truncate(c.memory, 700) : 'nothing yet (first meeting)'}`,
   ]
+  const looks = appearanceLine(c)
+  if (looks) lines.push(looks)
+  if (world) lines.push(`  appearance picture edits left: ${variantEditsLeft(world, c.id)}`)
   if (c.notes.length) lines.push(`  recent encounters (not yet in memory): ${c.notes.map((n) => truncate(n, 240)).join(' / ')}`)
   if (c.inventory.length) lines.push(`  carries: ${c.inventory.map((it) => `${it.id} "${it.name}" (list price ${it.attributes.value})`).join(', ')}`)
   return lines.join('\n')
@@ -209,15 +221,25 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
   }
   if (room.hotspots.length) out.push(`Hotspots (hidden until found): ${room.hotspots.map(describeHotspot).join(', ')}`)
   if (room.background.scars.length) out.push(`Lasting changes: ${room.background.scars.map((s) => s.description).join('; ')}`)
+  out.push(`Room picture edits left (scar_room): ${scarEditsLeft(world, room.id)}`)
+  const fallen = Object.values(world.characters).filter((c) => c.status === 'defeated' && c.roomId === room.id)
+  if (fallen.length) out.push(`Fallen here: ${fallen.map((c) => `"${c.name}"`).join(', ')}`)
 
   out.push('', '## Characters here')
-  if (present.length) for (const c of present) out.push(describeCharacter(c))
+  if (present.length) for (const c of present) out.push(describeCharacter(c, world))
   else out.push('- nobody')
 
   if (adv.combat) {
     const c = adv.combat
+    const foes = c.enemyIds
+      .map((id) => world.characters[id])
+      .filter((e): e is Character => !!e && e.status === 'active' && e.hostile)
+      .map((e) => `${e.id} "${e.name}" HP ${e.stats.hp}/${e.stats.maxHp}`)
     out.push('', '## Combat in progress')
-    out.push(`Round ${c.round}. Order: ${c.order.map((o) => o.id).join(' → ')}. Enemies: ${c.enemyIds.join(', ')}. The player acts next.`)
+    out.push(`Round ${c.round}. Order: ${c.order.map((o) => o.id).join(' → ')}. Enemies: ${foes.join(', ') || 'none left'}.${c.playerDefending ? ' The player is defending.' : ''}`)
+    out.push(
+      "The player acts next. This input is their one combat action: resolve it with attack, defend, flee, use_item or a skill_check for a creative move. With no combat call the turn passes and the enemies attack anyway.",
+    )
   }
 
   const elsewhere = Object.values(world.rooms).filter((r) => r.id !== room.id)

@@ -20,6 +20,12 @@ import { PRESET_STYLES } from './prompts'
  * "spare" makes a friendly character hand over a bandage; "combine A and B" proposes craft_item;
  * the crafting call (tag craft) returns a deterministic recipe (demoRecipe; keys and two misc
  * items are refused).
+ * Combat and scars (M6): "attack" spawns a weak Shadow Lurker and strikes (winnable); "challenge"
+ * spawns a Pit Champion at the act-1 caps who ambushes (loseable); in a fight "defend", "flee",
+ * "attack" and "parley" / "talk them down" (persuasion check, then make_peace on success) work as
+ * typed combat actions, and anything else passes the turn. "armour" / "disguise" alters a present
+ * character's look ("unmask" restores it); "burn" / "smash" / "flood" scar the room with a
+ * different lasting change each time.
  */
 export function demoTextHandler(req: TextRequest): MockTextReply {
   if (req.tag === TAGS.setup) {
@@ -143,6 +149,10 @@ interface Parsed {
   using: { itemId: string; target: { kind: 'hotspot' | 'character'; id: string } | null } | null
   hotbar: { id: string; name: string; cls: string; tags: string[] }[]
   ground: { id: string; name: string }[]
+  /** M6: a fight is going on ("## Combat in progress"). */
+  inCombat: boolean
+  /** M6: lasting changes already recorded in the current room. */
+  scars: string[]
   roomCount: number
   canAdvance: boolean
   canEnd: boolean
@@ -198,6 +208,7 @@ export function parseContext(text: string): Parsed {
     tags: m[4] ? m[4].split(',') : [],
   }))
   const known = section(text, 'Known places')
+  const scarLine = /^Lasting changes: (.*)$/m.exec(room)?.[1] ?? ''
   return {
     input,
     orientation: /screen is PORTRAIT/.test(text) ? 'portrait' : 'landscape',
@@ -208,6 +219,8 @@ export function parseContext(text: string): Parsed {
     using,
     hotbar,
     ground,
+    inCombat: text.includes('## Combat in progress'),
+    scars: scarLine ? scarLine.split('; ') : [],
     roomCount: 1 + (known.match(/room-/g)?.length ?? 0),
     canAdvance: text.includes('advance_act: allowed'),
     canEnd: text.includes('end_adventure: allowed'),
@@ -253,8 +266,18 @@ function followUp(ctx: Parsed, prev: NonNullable<ReturnType<typeof previousRound
       if (found && Array.isArray(events) && events.some((e) => /— success/.test(String(e)))) out.push(call('give_item', { newItem: found }))
     }
     if (c.name === 'create_room') out.push(call('move', { exitId: String(c.args.fromExitId) }))
+    if (c.name === 'skill_check' && typeof c.args.intent === 'string' && c.args.intent.startsWith(PARLEY_INTENT)) {
+      const events = (res as { events?: unknown }).events
+      const foe = ctx.characters.find((h) => h.hostile)
+      if (foe && Array.isArray(events) && events.some((e) => /— success/.test(String(e)))) {
+        out.push(call('make_peace', { characterId: foe.id, reason: 'talked down by the player' }))
+        out.push(call('speak', { characterId: foe.id, line: 'Fine. Fine! I yield. Keep your blade away from me.', emotion: 'afraid' }))
+      }
+    }
     if (c.name === 'spawn_character' && res.characterId) {
-      if (c.args.hostile) out.push(call('attack', { attackerId: 'player', targetId: res.characterId, ...weaponArg(ctx) }))
+      // The champion ambushes the player; other foes are attacked by the player.
+      if (c.args.hostile && c.args.name === CHAMPION.name) out.push(call('attack', { attackerId: res.characterId, targetId: 'player' }))
+      else if (c.args.hostile) out.push(call('attack', { attackerId: 'player', targetId: res.characterId, ...weaponArg(ctx) }))
       else if (c.args.role === 'merchant') out.push(call('speak', { characterId: res.characterId, line: MERCHANT_PITCH, emotion: 'eager' }))
       else out.push(call('speak', { characterId: res.characterId, line: `Well met, traveller. ${greeting(ctx.input)}` }))
     }
@@ -319,6 +342,19 @@ function firstRound(ctx: Parsed) {
     if (spot?.kind === 'feature') return [call('skill_check', { intent: `examine the ${spot.label}`, stat: 'wits', difficulty: 'easy' })]
   }
 
+  // A fight is on (M6): typed combat actions. Anything else falls through (and passes the turn).
+  if (ctx.inCombat) {
+    const foe = ctx.characters.find((c) => c.hostile)
+    if (has(input, 'defend', 'block', 'guard', 'parry')) return [call('defend', { how: 'raises a guard' })]
+    if (has(input, 'flee', 'run', 'escape', 'retreat')) return [call('flee', { how: 'turns and runs' })]
+    if (foe && has(input, 'parley', 'surrender', 'calm', 'talk', 'reason', 'yield', 'persuade')) {
+      return [call('skill_check', { intent: `${PARLEY_INTENT} ${foe.name}`, stat: 'wits', difficulty: 'medium' })]
+    }
+    if (foe && has(input, 'attack', 'fight', 'hit', 'strike', 'stab', 'shoot', 'punch', 'kill', 'swing')) {
+      return [call('attack', { attackerId: 'player', targetId: foe.id, ...weaponArg(ctx) })]
+    }
+  }
+
   if (has(input, 'finish', 'the end') && ctx.canEnd) return [call('end_adventure', { outcome: 'victory', summary: 'The hero prevails.' })]
   if (has(input, 'onward') && ctx.canAdvance) return [call('advance_act', { reason: 'the player pushes the story onward' })]
 
@@ -341,6 +377,25 @@ function firstRound(ctx: Parsed) {
         hotspots: demoHotspots(ctx.orientation, ctx.roomCount % 2 === 0 ? ['loose stone', 'faded mural'] : ['cracked statue', 'iron grate']),
       }),
     ]
+  }
+
+  if (has(input, 'challenge', 'champion', 'provoke')) return [call('spawn_character', CHAMPION)]
+
+  if (has(input, 'armour', 'armor', 'disguise', 'unmask')) {
+    const who = ctx.characters.find((c) => !c.hostile) ?? ctx.characters[0]
+    if (who) {
+      if (has(input, 'unmask')) return [call('alter_character_appearance', { characterId: who.id, variantKey: 'base', description: 'looks like their old self again', editPrompt: '' })]
+      const disguise = has(input, 'disguise')
+      return [
+        call('alter_character_appearance', {
+          characterId: who.id,
+          variantKey: disguise ? 'disguised' : 'armoured',
+          description: disguise ? 'wears a hooded grey cloak as a disguise' : 'now wears a dented steel breastplate',
+          editPrompt: disguise ? 'dress them in a hooded grey travelling cloak; keep face, pose and framing identical' : 'add a dented steel breastplate over their clothes; keep face, pose and framing identical',
+        }),
+        call('speak', { characterId: who.id, line: disguise ? 'Nobody will know me like this.' : 'Heavy, but I feel safer already.' }),
+      ]
+    }
   }
 
   if (has(input, 'attack', 'fight', 'hit', 'strike', 'stab', 'shoot', 'punch', 'kill')) {
@@ -436,8 +491,11 @@ function firstRound(ctx: Parsed) {
   }
 
   if (has(input, 'rest', 'sleep')) return [call('heal', { targetId: 'player', amount: 3, source: 'a short rest' })]
-  if (has(input, 'burn', 'smash', 'break')) {
-    return [call('scar_room', { description: 'Something here is now broken and scorched.', editPrompt: 'add scorch marks and broken debris; keep everything else identical' })]
+  if (has(input, 'burn', 'smash', 'break', 'collapse', 'flood')) {
+    const wanted = has(input, 'flood') ? 'flood' : has(input, 'burn') ? 'fire' : 'collapse'
+    const order = [wanted, ...SCARS.map((x) => x.kind).filter((k) => k !== wanted)]
+    const fresh = order.map((k) => SCARS.find((x) => x.kind === k)!).find((x) => !ctx.scars.includes(x.description)) ?? SCARS[0]!
+    return [call('scar_room', { description: fresh.description, editPrompt: fresh.editPrompt })]
   }
   // The find comes in round 2, and only if the search succeeded (see followUp).
   if (has(input, 'search', 'rummage')) return [call('skill_check', { intent: SEARCH_INTENT, stat: 'wits', difficulty: 'easy' })]
@@ -446,6 +504,32 @@ function firstRound(ctx: Parsed) {
   }
   return []
 }
+
+// ---------------------------------------------------------------- combat and scars (M6)
+
+const PARLEY_INTENT = 'talk down'
+
+/** At the act-1 caps (the engine clamps anyway): a real threat for a 20 HP player. */
+const CHAMPION = {
+  name: 'Pit Champion',
+  description: 'A scarred brawler who fights for coin and enjoys it.',
+  spritePrompt: 'a hulking scarred pit fighter with a spiked club and leather straps',
+  role: 'enemy',
+  hostile: true,
+  species: 'human',
+  personality: 'cruel, proud',
+  goal: 'prove nobody can beat him',
+  stats: { maxHp: 12, might: 2, agility: 1, wits: 0, armor: 1, damage: { count: 1, sides: 8 } },
+  inventory: [{ name: 'Spiked Club', description: 'Heavy oak studded with nails.', class: 'weapon', tags: ['blunt', 'heavy', 'wood'], spritePrompt: 'a spiked wooden club', damage: { count: 1, sides: 8 }, value: 8 }],
+}
+
+/** Lasting changes the demo can make, each once per room (the description doubles as the key). */
+const SCARS = [
+  { kind: 'fire', description: 'The walls are scorched black by fire', editPrompt: 'add black scorch marks and soot over the walls and ground; keep everything else identical' },
+  { kind: 'collapse', description: 'Part of the structure has collapsed into rubble', editPrompt: 'add a collapsed section with heaped rubble and broken beams; keep everything else identical' },
+  { kind: 'flood', description: 'Dark water floods the ground ankle-deep', editPrompt: 'flood the ground with still dark water reflecting the scene; keep everything else identical' },
+  { kind: 'vines', description: 'Thorny vines have overgrown everything', editPrompt: 'cover the surfaces with thick thorny vines; keep everything else identical' },
+] as const
 
 // ---------------------------------------------------------------- items (M5)
 

@@ -75,6 +75,10 @@ function resolveAttack(
   weapon: Weapon,
 ): { hit: boolean; damage: number } {
   const stat = weapon.ranged ? attacker.agility : attacker.might
+  const modifiers = [
+    { source: weapon.ranged ? 'agility' : 'might', value: stat },
+    { source: weapon.name, value: weapon.attackBonus },
+  ].filter((m) => m.value !== 0)
   const roll: DiceRoll = rollD20(ctx.rng, {
     purpose: 'attack',
     actorId: attacker.id,
@@ -104,6 +108,7 @@ function resolveAttack(
     weapon: weapon.name,
     itemId: weapon.itemId,
     roll,
+    modifiers,
     defense: target.defense,
     hit,
     critical,
@@ -293,6 +298,58 @@ export function applyCombatAction(ctx: Ctx, action: CombatAction): void {
       playerCombatTurn(ctx, () => applyHealingItem(ctx, item, slot))
       return
     }
+  }
+}
+
+/**
+ * A story turn during combat that used no combat action (talk, a narrative heal, nothing): the
+ * player's turn passes and the enemies act, so typing cannot stall a fight (M6).
+ */
+export function passCombatTurn(ctx: Ctx): void {
+  playerCombatTurn(ctx, () => {
+    ctx.emit({ type: 'combat_passed', summary: `${ctx.adv.player.name} hesitates, and the enemies press on.` })
+  })
+}
+
+/**
+ * A hostile character stands down (M6 make_peace). Needs a successful skill check this story
+ * turn (persuade, intimidate, bribe…: the dice decide, not the storyteller); bosses never yield.
+ * They leave the fight (which ends in a truce if nobody is left) and their trust rises to wary.
+ */
+export function makePeace(ctx: Ctx, c: Character, reason: string): void {
+  if (!c.hostile) reject('not_allowed', `${c.name} is not hostile`)
+  if (c.role === 'boss') reject('not_allowed', `${c.name} will not stand down; this fight must be won`)
+  if (ctx.adv.checkSucceededTurn !== ctx.adv.turn) {
+    reject('not_allowed', 'standing down needs a successful skill_check or use_item this turn first (persuade, intimidate, bribe…)')
+  }
+  c.hostile = false
+  if (c.trust < TRUST.peaceTrustMin) {
+    const before = c.trust
+    c.trust = TRUST.peaceTrustMin
+    ctx.emit({
+      type: 'trust_changed',
+      summary: trustChangeSummary(c.name, before, c.trust, reason, trustTier(c.trust)),
+      characterId: c.id,
+      before,
+      after: c.trust,
+      requested: c.trust - before,
+      tierBefore: trustTier(before),
+      tierAfter: trustTier(c.trust),
+      reason,
+    })
+  }
+  ctx.emit({ type: 'peace_made', summary: `${c.name} stands down: ${reason}.`, characterId: c.id, name: c.name, reason })
+  const combat = ctx.adv.combat
+  if (!combat) return
+  combat.enemyIds = combat.enemyIds.filter((id) => id !== c.id)
+  const at = combat.order.findIndex((o) => o.id === c.id)
+  if (at >= 0) {
+    combat.order.splice(at, 1)
+    if (at < combat.turnIndex) combat.turnIndex -= 1
+  }
+  if (activeEnemyIds(ctx).length === 0) {
+    ctx.adv.combat = null
+    ctx.emit({ type: 'combat_ended', summary: 'The fight ends in a truce.', outcome: 'truce', enemyIds: [...combat.enemyIds, c.id] })
   }
 }
 

@@ -147,6 +147,8 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
     weapon: z.string(),
     itemId: nullableId,
     roll: DiceRollSchema,
+    /** What makes up roll.modifier (stat, weapon bonus), for the dice log (M6; older records: []). */
+    modifiers: z.array(Modifier).default([]),
     defense: z.int(),
     hit: z.boolean(),
     critical: z.boolean(),
@@ -167,11 +169,18 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
   ev('defended', { bonus: z.int() }),
   ev('flee_attempt', { roll: DiceRollSchema, success: z.boolean(), toRoomId: nullableId }),
   ev('character_defeated', { characterId: z.string(), name: z.string(), droppedItemIds: z.array(z.string()) }),
-  ev('combat_ended', { outcome: z.enum(['victory', 'fled', 'player_defeated']), enemyIds: z.array(z.string()) }),
+  /** truce: the last enemy stood down (make_peace, M6). */
+  ev('combat_ended', { outcome: z.enum(['victory', 'fled', 'player_defeated', 'truce']), enemyIds: z.array(z.string()) }),
+  /** A story turn during combat had no combat action: the player's turn passes and the enemies act (M6). */
+  ev('combat_passed', {}),
+  /** A hostile character stood down after a successful check (make_peace, M6). */
+  ev('peace_made', { characterId: z.string(), name: z.string(), reason: z.string() }),
   ev('player_died', { deaths: z.int(), livesLeft: z.int(), cause: z.string() }),
   ev('checkpoint_restored', { roomId: z.string(), hp: z.int() }),
-  ev('room_scarred', { roomId: z.string(), scarId: z.string(), description: z.string() }),
-  ev('appearance_altered', { characterId: z.string(), variantKey: z.string(), description: z.string() }),
+  /** drawn: false when the paid-edit caps were used up (text only, no picture edit). */
+  ev('room_scarred', { roomId: z.string(), scarId: z.string(), description: z.string(), drawn: z.boolean().default(true) }),
+  /** drawn: a new sprite edit was requested (false: text only, or a free switch back to the base sprite). */
+  ev('appearance_altered', { characterId: z.string(), variantKey: z.string(), description: z.string(), drawn: z.boolean().default(true) }),
   ev('tension_changed', { before: z.int(), after: z.int(), reason: z.string() }),
   ev('act_advanced', { from: ActSchema, to: ActSchema, forced: z.boolean(), reason: z.string(), maxHpGain: z.int() }),
   ev('adventure_ended', { outcome: EndingOutcomeSchema, epilogue: z.string(), turn: z.int() }),

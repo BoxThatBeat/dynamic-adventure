@@ -11,8 +11,24 @@ export const MAX_HOTSPOTS_PER_ROOM = 10
 export const MAX_GROUND_ITEMS = 12
 export const MAX_ITEMS_PER_PROPOSAL = 4
 export const MAX_CHARACTER_INVENTORY = 8
+/** Lasting changes recorded per room (drawn or text-only); the story sees every one. */
 export const MAX_SCARS_PER_ROOM = 6
+/** Appearance changes recorded per character (drawn or text-only). */
 export const MAX_VARIANTS_PER_CHARACTER = 6
+
+/**
+ * Paid image edits (M6). Every drawn scar is one background edit per generated orientation, and
+ * every drawn appearance change is one sprite edit. Beyond these caps a change is still recorded
+ * as text (the story stays consistent) but no picture is edited.
+ */
+export const MAX_DRAWN_SCARS_PER_ROOM = 3
+export const MAX_DRAWN_SCARS_PER_ADVENTURE = 8
+/** Includes the automatic "wounded" variant. Also bounds a sprite's edit chain depth. */
+export const MAX_DRAWN_VARIANTS_PER_CHARACTER = 3
+export const MAX_DRAWN_VARIANTS_PER_ADVENTURE = 12
+/** alter_character_appearance with this key restores the original sprite (free: no new image). */
+export const BASE_VARIANT_KEY = 'base'
+
 export const MAX_ENEMIES_IN_COMBAT = 3
 /** On this many deaths the adventure ends in defeat instead of restoring the checkpoint. */
 export const MAX_DEATHS = 3
@@ -151,6 +167,8 @@ export const TRUST = {
   hostileStartMax: -60,
   /** Attacking someone drops their trust to at most this. */
   attackedTrustMax: -60,
+  /** make_peace lifts a hostile character's trust to at least this (wary, no longer hostile). */
+  peaceTrustMin: -40,
   /** Tier thresholds (lower bound, inclusive). */
   tiers: { devoted: 60, friendly: 20, neutral: -19, distrustful: -59 },
 } as const
