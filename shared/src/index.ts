@@ -4,3 +4,4 @@
 export * from './config'
 export * from './firestore'
 export * from './api'
+export * from './game'

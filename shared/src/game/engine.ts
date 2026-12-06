@@ -1,0 +1,816 @@
+import { z } from 'zod'
+import {
+  BOSS_MIN_ACT,
+  HOTBAR_SIZE,
+  MAX_CHARACTER_INVENTORY,
+  MAX_ENEMIES_IN_COMBAT,
+  MAX_GROUND_ITEMS,
+  MAX_ITEMS_PER_PROPOSAL,
+  MAX_ROOMS,
+  MAX_SCARS_PER_ROOM,
+  PACING,
+  SKILL,
+  SKILL_DCS,
+  TEXT_LIMITS,
+  TRUST,
+} from './balance'
+import { budgetFor, clampItem, clampStats, clampText } from './budgets'
+import {
+  applyCombatAction,
+  joinCombat,
+  makeHostile,
+  playerAttacks,
+  playerCombatTurn,
+  playerWeapon,
+  startCombat,
+  applyHealingItem,
+  type CombatAction,
+} from './combat'
+import { Ctx, RuleRejection, reject } from './context'
+import { recipePairKey } from './crafting'
+import { rollD20, type DiceRoll } from './dice'
+import {
+  addVariant,
+  advanceAct,
+  damageCharacter,
+  damagePlayer,
+  departCharacter,
+  endAdventure,
+  enterRoom,
+  giveToPlayer,
+  healCharacter,
+  healPlayer,
+  removeFromHotbar,
+  requireCharacter,
+  requireHotbarItem,
+  requirePresent,
+  spendUse,
+} from './effects'
+import type { CallOutcome, RejectionCode, ResolvedEvent } from './events'
+import { checkEnd, turnsInAct } from './pacing'
+import { PLAYER_ID, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
+import { ItemProposalSchema, parseToolCall, type ItemProposal, type ToolArgs, type ToolCall, type ToolName } from './tools'
+import { applyTrustDelta, priceFor, trustEffects, trustTier } from './trust'
+import { clampInt, slugify } from './util'
+import {
+  buildRoom,
+  currentBackgroundTarget,
+  currentRoom,
+  firstFreeSlot,
+  initBackgroundVariant,
+  oppositeExitId,
+  scarRequest,
+  spriteRequest,
+} from './world'
+
+// ================================================================ public types
+
+export interface EngineOptions {
+  /** The client's current screen orientation (backgrounds are generated for it only). */
+  orientation: Orientation
+}
+
+/** Result of every engine entry point. `world` is a new object; the input is never mutated. */
+export interface Resolution {
+  world: World
+  /** Everything that happened, in order. */
+  events: ResolvedEvent[]
+  /** All dice rolled (also embedded in events), for the dice log. */
+  rolls: DiceRoll[]
+  /** One per proposed call / action, in order. */
+  outcomes: CallOutcome[]
+  /** The rejected subset of `outcomes`. */
+  rejections: CallOutcome[]
+  /** Which documents changed and need writing. */
+  changed: { adventure: boolean; rooms: string[]; characters: string[] }
+}
+
+export interface RawToolCall {
+  name: string
+  args?: unknown
+}
+
+// ================================================================ direct player actions
+
+export const PlayerActionSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('drop'), itemId: z.string().min(1) }),
+  z.object({ kind: z.literal('pick_up'), itemId: z.string().min(1) }),
+  z.object({ kind: z.literal('swap_slots'), from: z.int().min(0).max(HOTBAR_SIZE - 1), to: z.int().min(0).max(HOTBAR_SIZE - 1) }),
+  z.object({ kind: z.literal('consume'), itemId: z.string().min(1) }),
+  z.object({ kind: z.literal('combat_attack'), targetId: z.string().min(1), itemId: z.string().min(1).nullable() }),
+  z.object({ kind: z.literal('combat_defend') }),
+  z.object({ kind: z.literal('combat_flee') }),
+  z.object({ kind: z.literal('combat_use_item'), itemId: z.string().min(1) }),
+  z.object({ kind: z.literal('craft'), itemIdA: z.string().min(1), itemIdB: z.string().min(1), result: ItemProposalSchema }),
+])
+export type PlayerAction = z.infer<typeof PlayerActionSchema>
+
+// ================================================================ handlers
+
+type Handler<N extends ToolName> = (ctx: Ctx, args: ToolArgs<N>) => void
+
+function text(ctx: Ctx, value: string, max: number, field: string): string {
+  return clampText(value, max, field, ctx.clamp.bind(ctx))
+}
+
+function itemFromProposal(ctx: Ctx, p: ItemProposal, origin: Item['origin'], prefix: string): Item {
+  let keyId: string | null = null
+  if (p.unlocksExitId) {
+    const roomId = p.unlocksRoomId ?? ctx.adv.currentRoomId
+    const exit = ctx.world.rooms[roomId]?.exits.find((e) => e.id === slugify(p.unlocksExitId!, 40))
+    if (exit?.keyId) keyId = exit.keyId
+    else ctx.clamp(`${prefix}unlocksExitId`, p.unlocksExitId, null, 'no locked exit with that id')
+  }
+  return clampItem(
+    p,
+    { id: ctx.nextId('item', p.name || 'item'), act: ctx.adv.act, turn: ctx.adv.turn, origin, keyId, prefix },
+    ctx.clamp.bind(ctx),
+  )
+}
+
+function noCombat(ctx: Ctx, what: string): void {
+  if (ctx.adv.combat) reject('in_combat', `cannot ${what} during combat`)
+}
+
+function unlockExit(ctx: Ctx, exitId: string, itemId: string | null): void {
+  const room = currentRoom(ctx.world)
+  const exit = room.exits.find((e) => e.id === exitId)
+  if (!exit || !exit.locked) return
+  exit.locked = false
+  // Unlock the matching exit on the other side too.
+  const other = exit.targetRoomId ? ctx.world.rooms[exit.targetRoomId]?.exits.find((e) => e.targetRoomId === room.id) : undefined
+  if (other) other.locked = false
+  ctx.emit({ type: 'exit_unlocked', summary: `The way ${exit.id} (${exit.label}) is now open.`, roomId: room.id, exitId: exit.id, itemId })
+}
+
+function requireExit(ctx: Ctx, exitId: string) {
+  const id = slugify(exitId, 40)
+  const exit = currentRoom(ctx.world).exits.find((e) => e.id === id)
+  if (!exit) reject('not_found', `no exit "${exitId}" here; exits: ${currentRoom(ctx.world).exits.map((e) => e.id).join(', ') || 'none'}`)
+  return exit
+}
+
+interface CheckInput {
+  intent: string
+  stat: StatName
+  difficulty: keyof typeof SKILL_DCS
+  item: Item | null
+  helpfulTags: ItemTag[]
+  hinderingTags: ItemTag[]
+}
+
+function skillCheck(ctx: Ctx, input: CheckInput): { success: boolean; margin: number } {
+  const dc = SKILL_DCS[input.difficulty]
+  const statValue = ctx.adv.player.stats[input.stat]
+  const modifiers: { source: string; value: number }[] = [{ source: input.stat, value: statValue }]
+  if (input.item) {
+    const has = new Set(input.item.tags)
+    const helpful = input.helpfulTags.filter((t) => has.has(t))
+    const hindering = input.hinderingTags.filter((t) => has.has(t))
+    if (helpful.length) {
+      modifiers.push({ source: `${input.item.name}: ${helpful.join(', ')}`, value: Math.min(SKILL.maxTagBonus, helpful.length * SKILL.tagBonus) })
+    } else if (input.helpfulTags.length) {
+      modifiers.push({ source: `${input.item.name} is improvised (lacks ${input.helpfulTags.join('/')})`, value: -SKILL.improvisedPenalty })
+    }
+    if (hindering.length) modifiers.push({ source: `${input.item.name}: ${hindering.join(', ')}`, value: -hindering.length * SKILL.tagPenalty })
+  }
+  const modifier = modifiers.reduce((a, m) => a + m.value, 0)
+  const roll = rollD20(ctx.rng, {
+    purpose: 'skill',
+    actorId: PLAYER_ID,
+    label: `${input.stat} check: ${input.intent}`.slice(0, 120),
+    modifier,
+    target: dc,
+  })
+  const success = roll.success === true
+  const margin = roll.total - dc
+  ctx.emit({
+    type: 'skill_check',
+    summary: `${ctx.adv.player.name} tries to ${input.intent}${input.item ? ` with ${input.item.name}` : ''}: ${roll.dice[0]}${modifier >= 0 ? '+' : ''}${modifier} = ${roll.total} vs DC ${dc} (${input.difficulty}) — ${success ? 'success' : 'failure'}${roll.critical ? ` (natural ${roll.dice[0]})` : ''}.`,
+    intent: input.intent,
+    stat: input.stat,
+    difficulty: input.difficulty,
+    dc,
+    itemId: input.item?.id ?? null,
+    modifiers,
+    roll,
+    success,
+    margin,
+  })
+  ctx.addTension(success ? PACING.deltas.skillSuccess : PACING.deltas.skillFailure, success ? 'skill success' : 'skill failure')
+  return { success, margin }
+}
+
+function failureDamage(ctx: Ctx, requested: number | undefined, cause: string): void {
+  if (requested === undefined || requested <= 0) return
+  const max = budgetFor(ctx.adv.act).envDamageMax
+  const amount = clampInt(requested, 0, max)
+  if (amount !== requested) ctx.clamp('failureDamage', requested, amount, `act ${ctx.adv.act} max ${max}`)
+  if (amount > 0) damagePlayer(ctx, amount, cause, null)
+}
+
+const HANDLERS: { [N in ToolName]: Handler<N> } = {
+  move(ctx, { exitId }) {
+    noCombat(ctx, 'leave (try fleeing)')
+    const exit = requireExit(ctx, exitId)
+    if (!exit.targetRoomId) reject('illegal_move', `exit "${exit.id}" is unexplored; create_room from it first`)
+    if (exit.locked) reject('illegal_move', `exit "${exit.id}" is locked`)
+    if (!ctx.world.rooms[exit.targetRoomId]) reject('not_found', `room "${exit.targetRoomId}" is not loaded`)
+    enterRoom(ctx, exit.targetRoomId, exit.id)
+  },
+
+  create_room(ctx, args) {
+    if (Object.keys(ctx.world.rooms).length >= MAX_ROOMS) reject('capacity', `the world already has ${MAX_ROOMS} rooms`)
+    const here = currentRoom(ctx.world)
+    const exit = requireExit(ctx, args.fromExitId)
+    if (exit.targetRoomId) reject('illegal_move', `exit "${exit.id}" already leads to ${exit.targetRoomId}`)
+    const id = ctx.nextId('room', args.name || 'room')
+    const backId = slugify(args.returnExitId ?? oppositeExitId(exit.id), 40)
+    const room = buildRoom(
+      args,
+      {
+        id,
+        act: ctx.adv.act,
+        turn: ctx.adv.turn,
+        back: { id: backId, label: args.returnExitLabel?.slice(0, 80) || `Back to ${here.name}`, targetRoomId: here.id },
+        orientation: ctx.orientation,
+        newItemId: (n) => ctx.nextId('item', n),
+      },
+      ctx.clamp.bind(ctx),
+    )
+    exit.targetRoomId = id
+    ctx.world.rooms[id] = room
+    ctx.emit({ type: 'room_created', summary: `New place behind ${exit.id}: ${room.name}.`, roomId: id, name: room.name, fromRoomId: here.id, exitId: exit.id })
+    // Only the orientation in use is painted now; the other is generated lazily.
+    for (const request of initBackgroundVariant(room, ctx.orientation, ctx.adv.artStyle)) {
+      ctx.emit({ type: 'image_requested', summary: `Paint background for ${room.name}.`, request })
+    }
+    for (const it of room.groundItems) {
+      ctx.emit({
+        type: 'image_requested',
+        summary: `Draw icon for ${it.name}.`,
+        request: { kind: 'item_icon', target: { owner: 'item', ownerId: it.id, slot: 'icon', key: null, orientation: null }, prompt: it.sprite.prompt, artStyle: ctx.adv.artStyle, parent: null, transparent: true, aspectRatio: '1:1' },
+      })
+    }
+  },
+
+  spawn_character(ctx, args) {
+    const room = currentRoom(ctx.world)
+    const preferred = args.slotId ? room.slots.find((s) => s.id === args.slotId && !s.characterId) : undefined
+    const slot = preferred ?? room.slots.find((s) => !s.characterId)
+    if (!slot) reject('capacity', `${room.name} has no free character slot (${room.slots.length})`)
+    if (args.slotId && !preferred) ctx.clamp('slotId', args.slotId, slot.id, 'slot taken or unknown')
+    let role = args.role
+    if (role === 'boss' && ctx.adv.act < BOSS_MIN_ACT) {
+      ctx.clamp('role', 'boss', 'enemy', `bosses appear from act ${BOSS_MIN_ACT}`)
+      role = 'enemy'
+    }
+    const sink = ctx.clamp.bind(ctx)
+    const stats = clampStats(args.stats, ctx.adv.act, role, sink)
+    let trust: number
+    if (args.hostile) {
+      trust = Math.min(clampInt(args.trust ?? TRUST.hostileStartMax, TRUST.min, TRUST.max), TRUST.hostileStartMax)
+    } else {
+      trust = clampInt(args.trust ?? 0, TRUST.spawnMin, TRUST.spawnMax)
+    }
+    if (args.trust !== undefined && trust !== args.trust) ctx.clamp('trust', args.trust, trust, args.hostile ? 'hostile characters start distrustful' : `starting trust ${TRUST.spawnMin}..${TRUST.spawnMax}`)
+    const inv = args.inventory ?? []
+    if (inv.length > MAX_ITEMS_PER_PROPOSAL) ctx.clamp('inventory', inv.length, MAX_ITEMS_PER_PROPOSAL, `max ${MAX_ITEMS_PER_PROPOSAL}`)
+    const before = ctx.clamps.length
+    const id = ctx.nextId('char', args.name || 'someone')
+    const c: Character = {
+      id,
+      name: text(ctx, args.name || 'Stranger', TEXT_LIMITS.name, 'name') || 'Stranger',
+      description: text(ctx, args.description, TEXT_LIMITS.description, 'description'),
+      role,
+      attributes: {
+        species: text(ctx, args.species, 60, 'species'),
+        personality: text(ctx, args.personality, 200, 'personality'),
+        goal: text(ctx, args.goal, 200, 'goal'),
+      },
+      stats,
+      trust,
+      hostile: args.hostile,
+      status: 'active',
+      roomId: room.id,
+      slotId: slot.id,
+      inventory: inv.slice(0, MAX_ITEMS_PER_PROPOSAL).map((p, i) => itemFromProposal(ctx, p, 'character', `inventory[${i}].`)),
+      memory: '',
+      sprite: { prompt: text(ctx, args.spritePrompt || args.description, TEXT_LIMITS.prompt, 'spritePrompt'), assetId: null, variants: [], activeVariant: null },
+      voice: { ttsVoice: null, style: text(ctx, args.voiceStyle ?? '', 120, 'voiceStyle') },
+      themeSongUrl: null,
+      createdTurn: ctx.adv.turn,
+      clamped: false,
+    }
+    c.clamped = ctx.clamps.length > before || ctx.clamps.some((cl) => cl.field.startsWith('stats.'))
+    slot.characterId = id
+    ctx.world.characters[id] = c
+    ctx.emit({
+      type: 'character_spawned',
+      summary: `${c.name} appears${c.hostile ? ', hostile' : ''} (${c.stats.hp} HP).`,
+      characterId: id,
+      name: c.name,
+      roomId: room.id,
+      slotId: slot.id,
+      hostile: c.hostile,
+      role,
+    })
+    ctx.emit({ type: 'image_requested', summary: `Draw sprite for ${c.name}.`, request: spriteRequest(c, ctx.adv.artStyle) })
+    if (c.hostile && ctx.adv.combat && !joinCombat(ctx, c)) {
+      ctx.clamp('combat', 'join', 'waits', `at most ${MAX_ENEMIES_IN_COMBAT} enemies fight at once`)
+    }
+  },
+
+  dismiss_character(ctx, { characterId, reason }) {
+    const c = requirePresent(ctx, characterId)
+    departCharacter(ctx, c, text(ctx, reason, TEXT_LIMITS.reason, 'reason'))
+  },
+
+  speak(ctx, { characterId, line, emotion }) {
+    const c = requirePresent(ctx, characterId)
+    const fx = trustEffects(c.trust, c.hostile)
+    const said = text(ctx, line, TEXT_LIMITS.line, 'line')
+    ctx.emit({
+      type: 'character_spoke',
+      summary: `${c.name}${emotion ? ` (${emotion})` : ''}: "${said}"`,
+      characterId: c.id,
+      name: c.name,
+      line: said,
+      emotion: emotion ? emotion.slice(0, 40) : null,
+      toneHint: fx.toneHint,
+    })
+  },
+
+  update_character_memory(ctx, { characterId, summary }) {
+    const c = requireCharacter(ctx, characterId)
+    c.memory = text(ctx, summary, TEXT_LIMITS.memory, 'summary')
+    ctx.emit({ type: 'memory_updated', summary: `${c.name} will remember this.`, characterId: c.id })
+  },
+
+  give_item(ctx, args) {
+    if (!!args.itemId === !!args.newItem) reject('invalid_args', 'give exactly one of itemId or newItem')
+    const giver = args.fromCharacterId ? requirePresent(ctx, args.fromCharacterId) : null
+    let item: Item
+    let from: 'new' | 'ground' | 'character'
+    if (args.itemId) {
+      const list = giver ? giver.inventory : currentRoom(ctx.world).groundItems
+      const idx = list.findIndex((it) => it.id === args.itemId)
+      if (idx < 0) reject('not_found', `"${args.itemId}" is not ${giver ? `carried by ${giver.name}` : 'on the ground here'}`)
+      item = list.splice(idx, 1)[0]!
+      from = giver ? 'character' : 'ground'
+    } else {
+      item = itemFromProposal(ctx, args.newItem!, giver ? 'character' : 'world', 'newItem.')
+      from = 'new'
+    }
+    let cost = 0
+    if (args.price !== undefined && args.price > 0) {
+      if (!giver) ctx.clamp('price', args.price, 0, 'only characters sell items')
+      else {
+        const goldMax = budgetFor(ctx.adv.act).goldMax
+        const list = clampInt(args.price, 0, goldMax)
+        if (list !== args.price) ctx.clamp('price', args.price, list, `act ${ctx.adv.act} max ${goldMax}`)
+        cost = priceFor(list, giver.trust)
+        if (cost > ctx.adv.player.gold) reject('insufficient_gold', `${item.name} costs ${cost} gold; the player has ${ctx.adv.player.gold}`)
+        ctx.adv.player.gold -= cost
+      }
+    }
+    giveToPlayer(ctx, item, from, giver?.id ?? null, cost)
+  },
+
+  take_item(ctx, args) {
+    const { item, slot } = requireHotbarItem(ctx, args.itemId)
+    const receiver = args.toCharacterId ? requirePresent(ctx, args.toCharacterId) : null
+    if (receiver && receiver.inventory.length >= MAX_CHARACTER_INVENTORY) reject('capacity', `${receiver.name} cannot carry more`)
+    let payment = 0
+    if (args.payment !== undefined && args.payment > 0) {
+      if (!receiver) ctx.clamp('payment', args.payment, 0, 'only characters pay for items')
+      else {
+        const max = Math.min(item.attributes.value, budgetFor(ctx.adv.act).goldMax)
+        payment = clampInt(args.payment, 0, max)
+        if (payment !== args.payment) ctx.clamp('payment', args.payment, payment, `worth at most ${max} gold`)
+      }
+    }
+    removeFromHotbar(ctx, slot, 'taken', receiver?.id ?? null, payment)
+    if (receiver) receiver.inventory.push(item)
+    ctx.adv.player.gold += payment
+  },
+
+  use_item(ctx, args) {
+    const { item, slot } = requireHotbarItem(ctx, args.itemId)
+    if (args.targetCharacterId) requirePresent(ctx, args.targetCharacterId)
+    const run = () => {
+      // Healing consumables just work.
+      if (item.attributes.heal > 0 && !args.targetCharacterId && !args.targetExitId) {
+        applyHealingItem(ctx, item, slot)
+        return
+      }
+      // Keys open their exit without a roll.
+      const exit = args.targetExitId ? requireExit(ctx, args.targetExitId) : undefined
+      const keyExit =
+        item.attributes.keyId !== null
+          ? currentRoom(ctx.world).exits.find((e) => e.locked && e.keyId === item.attributes.keyId && (!exit || e.id === exit.id))
+          : undefined
+      if (keyExit) {
+        ctx.emit({ type: 'item_used', summary: `${ctx.adv.player.name} uses ${item.name}.`, itemId: item.id, itemName: item.name, effect: 'unlock', usesLeft: item.attributes.uses })
+        unlockExit(ctx, keyExit.id, item.id)
+        return
+      }
+      const { success, margin } = skillCheck(ctx, {
+        intent: text(ctx, args.intent, TEXT_LIMITS.reason, 'intent'),
+        stat: args.stat,
+        difficulty: args.difficulty,
+        item,
+        helpfulTags: args.helpfulTags ?? [],
+        hinderingTags: args.hinderingTags ?? [],
+      })
+      const usesLeft = item.class === 'consumable' && item.attributes.uses !== null ? item.attributes.uses - 1 : item.attributes.uses
+      ctx.emit({ type: 'item_used', summary: `${ctx.adv.player.name} uses ${item.name}.`, itemId: item.id, itemName: item.name, effect: 'check', usesLeft })
+      if (success && exit?.locked) unlockExit(ctx, exit.id, item.id)
+      if (!success) {
+        failureDamage(ctx, args.failureDamage, `a failed attempt to ${args.intent}`)
+        if (ctx.halted) return
+      }
+      if (!success && item.tags.includes('fragile') && margin <= -SKILL.fragileBreakMargin) {
+        const idx = ctx.adv.player.hotbar.findIndex((it) => it?.id === item.id)
+        if (idx >= 0) removeFromHotbar(ctx, idx, 'broken')
+      } else if (item.class === 'consumable') {
+        const idx = ctx.adv.player.hotbar.findIndex((it) => it?.id === item.id)
+        if (idx >= 0) spendUse(ctx, idx)
+      }
+    }
+    if (ctx.adv.combat) playerCombatTurn(ctx, run)
+    else run()
+  },
+
+  skill_check(ctx, args) {
+    const exit = args.targetExitId ? requireExit(ctx, args.targetExitId) : undefined
+    const run = () => {
+      const { success } = skillCheck(ctx, {
+        intent: text(ctx, args.intent, TEXT_LIMITS.reason, 'intent'),
+        stat: args.stat,
+        difficulty: args.difficulty,
+        item: null,
+        helpfulTags: [],
+        hinderingTags: [],
+      })
+      if (success && exit?.locked) unlockExit(ctx, exit.id, null)
+      if (!success) failureDamage(ctx, args.failureDamage, `a failed attempt to ${args.intent}`)
+    }
+    if (ctx.adv.combat) playerCombatTurn(ctx, run)
+    else run()
+  },
+
+  craft_item(ctx, args) {
+    craft(ctx, args.itemIdA, args.itemIdB, args.result)
+  },
+
+  attack(ctx, { attackerId, targetId, itemId }) {
+    if (attackerId === PLAYER_ID) {
+      if (targetId === PLAYER_ID) reject('invalid_args', 'the player cannot attack themself')
+      const target = requirePresent(ctx, targetId)
+      if (ctx.adv.combat) {
+        applyCombatAction(ctx, { kind: 'attack', targetId: target.id, itemId: itemId ?? null })
+        return
+      }
+      // Outside combat the player strikes first, then initiative decides the rest.
+      const weapon = playerWeapon(ctx, itemId ?? null)
+      ctx.combatActionTaken = true
+      makeHostile(ctx, target, 'attacked by the player')
+      playerAttacks(ctx, target, weapon)
+      if (ctx.halted) return
+      startCombat(ctx, PLAYER_ID, target.status === 'active' ? [target.id] : [])
+      return
+    }
+    if (targetId !== PLAYER_ID) reject('not_allowed', 'characters may only attack the player')
+    const attacker = requirePresent(ctx, attackerId)
+    if (ctx.adv.combat) reject('in_combat', 'enemy turns during combat are resolved by the engine')
+    makeHostile(ctx, attacker, 'attacked the player')
+    startCombat(ctx, attacker.id, [attacker.id])
+  },
+
+  damage(ctx, { targetId, amount, cause }) {
+    if (amount <= 0) reject('invalid_args', 'damage must be positive')
+    const max = budgetFor(ctx.adv.act).envDamageMax
+    const applied = clampInt(amount, 1, max)
+    if (applied !== amount) ctx.clamp('amount', amount, applied, `act ${ctx.adv.act} max ${max}`)
+    const why = text(ctx, cause, 200, 'cause')
+    if (targetId === PLAYER_ID) damagePlayer(ctx, applied, why, null)
+    else damageCharacter(ctx, requirePresent(ctx, targetId), applied, why, null)
+  },
+
+  heal(ctx, { targetId, amount, source }) {
+    if (amount <= 0) reject('invalid_args', 'heal amount must be positive')
+    const max = budgetFor(ctx.adv.act).healMax
+    const applied = clampInt(amount, 1, max)
+    if (applied !== amount) ctx.clamp('amount', amount, applied, `act ${ctx.adv.act} max ${max}`)
+    const why = text(ctx, source, 200, 'source')
+    if (targetId === PLAYER_ID) healPlayer(ctx, applied, why)
+    else healCharacter(ctx, requirePresent(ctx, targetId), applied, why)
+  },
+
+  scar_room(ctx, { description, editPrompt }) {
+    const room = currentRoom(ctx.world)
+    if (room.background.scars.length >= MAX_SCARS_PER_ROOM) reject('capacity', `${room.name} already has ${MAX_SCARS_PER_ROOM} lasting changes`)
+    const scar = {
+      id: `scar-${room.background.scars.length + 1}`,
+      description: text(ctx, description, 300, 'description'),
+      editPrompt: text(ctx, editPrompt, TEXT_LIMITS.prompt, 'editPrompt'),
+      createdTurn: ctx.adv.turn,
+    }
+    // Capture each generated orientation's current image before appending: the scar edits it.
+    const parents = (['portrait', 'landscape'] as const).map((o) => [o, currentBackgroundTarget(room, o)] as const)
+    room.background.scars.push(scar)
+    ctx.emit({ type: 'room_scarred', summary: `${room.name} changes: ${scar.description}.`, roomId: room.id, scarId: scar.id, description: scar.description })
+    for (const [o, parent] of parents) {
+      if (!parent) continue // not generated yet; replayed when that orientation is first shown
+      room.background.variants[o]!.scars.push({ scarId: scar.id, assetId: null })
+      ctx.emit({ type: 'image_requested', summary: `Edit ${o} background of ${room.name}.`, request: scarRequest(room, scar, o, ctx.adv.artStyle, parent) })
+    }
+  },
+
+  alter_character_appearance(ctx, { characterId, variantKey, description, editPrompt }) {
+    const c = requirePresent(ctx, characterId)
+    addVariant(ctx, c, slugify(variantKey, 40), text(ctx, description, 300, 'description'), text(ctx, editPrompt, TEXT_LIMITS.prompt, 'editPrompt'))
+  },
+
+  adjust_trust(ctx, { characterId, delta, reason }) {
+    const c = requireCharacter(ctx, characterId)
+    if (c.status === 'departed') reject('not_present', `${c.name} has left the story`)
+    const before = c.trust
+    const { after, cappedDelta } = applyTrustDelta(before, delta)
+    if (cappedDelta !== Math.round(delta)) ctx.clamp('delta', delta, cappedDelta, `max ±${TRUST.maxDeltaPerCall} per call`)
+    c.trust = after
+    const why = text(ctx, reason, TEXT_LIMITS.reason, 'reason')
+    ctx.emit({
+      type: 'trust_changed',
+      summary: `${c.name}'s trust ${before} → ${after} (${why}).`,
+      characterId: c.id,
+      before,
+      after,
+      requested: Math.round(delta),
+      tierBefore: trustTier(before),
+      tierAfter: trustTier(after),
+      reason: why,
+    })
+  },
+
+  adjust_tension(ctx, { delta, reason }) {
+    const max = PACING.adjustTensionMax
+    const applied = clampInt(delta, -max, max)
+    if (applied !== delta) ctx.clamp('delta', delta, applied, `max ±${max} per call`)
+    ctx.addTension(applied, text(ctx, reason, TEXT_LIMITS.reason, 'reason'))
+  },
+
+  advance_act(ctx, { reason }) {
+    advanceAct(ctx, text(ctx, reason, TEXT_LIMITS.reason, 'reason'), false)
+  },
+
+  end_adventure(ctx, { outcome, summary }) {
+    if (ctx.adv.combat) reject('in_combat', 'finish the fight before ending the story')
+    const check = checkEnd(ctx.adv)
+    if (!check.ok) reject('too_early', check.reason)
+    endAdventure(ctx, outcome, text(ctx, summary, TEXT_LIMITS.summary, 'summary'))
+  },
+}
+
+function craft(ctx: Ctx, idA: string, idB: string, result: ItemProposal): void {
+  if (idA === idB) reject('invalid_args', 'combine two different items')
+  noCombat(ctx, 'craft')
+  const a = requireHotbarItem(ctx, idA)
+  const b = requireHotbarItem(ctx, idB)
+  const item = itemFromProposal(ctx, result, 'crafted', 'result.')
+  removeFromHotbar(ctx, a.slot, 'crafted')
+  removeFromHotbar(ctx, b.slot, 'crafted')
+  const slot = Math.min(a.slot, b.slot)
+  ctx.adv.player.hotbar[slot] = item
+  ctx.emit({
+    type: 'item_crafted',
+    summary: `${ctx.adv.player.name} combines ${a.item.name} and ${b.item.name} into ${item.name}.`,
+    inputIds: [a.item.id, b.item.id],
+    inputNames: [a.item.name, b.item.name],
+    item,
+    pairKey: recipePairKey(a.item.name, b.item.name),
+  })
+  ctx.emit({
+    type: 'image_requested',
+    summary: `Draw icon for ${item.name}.`,
+    request: { kind: 'item_icon', target: { owner: 'item', ownerId: item.id, slot: 'icon', key: null, orientation: null }, prompt: item.sprite.prompt, artStyle: ctx.adv.artStyle, parent: null, transparent: true, aspectRatio: '1:1' },
+  })
+}
+
+function applyPlayerActionTo(ctx: Ctx, action: PlayerAction): void {
+  switch (action.kind) {
+    case 'drop': {
+      const { slot } = requireHotbarItem(ctx, action.itemId)
+      const room = currentRoom(ctx.world)
+      if (room.groundItems.length >= MAX_GROUND_ITEMS) reject('capacity', 'there is no room on the ground here')
+      const item = removeFromHotbar(ctx, slot, 'dropped')
+      room.groundItems.push(item)
+      return
+    }
+    case 'pick_up': {
+      const room = currentRoom(ctx.world)
+      const idx = room.groundItems.findIndex((it) => it.id === action.itemId)
+      if (idx < 0) reject('not_found', `"${action.itemId}" is not on the ground here`)
+      if (firstFreeSlot(ctx.world) < 0) reject('capacity', `the hotbar is full (${HOTBAR_SIZE})`)
+      const [item] = room.groundItems.splice(idx, 1)
+      giveToPlayer(ctx, item!, 'ground', null, 0)
+      return
+    }
+    case 'swap_slots': {
+      const bar = ctx.adv.player.hotbar
+      const a = bar[action.from] ?? null
+      bar[action.from] = bar[action.to] ?? null
+      bar[action.to] = a
+      ctx.emit({ type: 'hotbar_rearranged', summary: `Hotbar slots ${action.from} and ${action.to} swapped.`, from: action.from, to: action.to })
+      return
+    }
+    case 'consume': {
+      const { item, slot } = requireHotbarItem(ctx, action.itemId)
+      if (item.attributes.heal <= 0) reject('not_allowed', `${item.name} cannot be consumed`)
+      if (ctx.adv.combat) playerCombatTurn(ctx, () => applyHealingItem(ctx, item, slot))
+      else applyHealingItem(ctx, item, slot)
+      return
+    }
+    case 'craft':
+      craft(ctx, action.itemIdA, action.itemIdB, action.result)
+      return
+    default: {
+      const map: Record<string, CombatAction['kind']> = {
+        combat_attack: 'attack',
+        combat_defend: 'defend',
+        combat_flee: 'flee',
+        combat_use_item: 'use_item',
+      }
+      applyCombatAction(ctx, { ...action, kind: map[action.kind]! } as CombatAction)
+    }
+  }
+}
+
+// ================================================================ driver
+
+function diffChanged(before: World, after: World): Resolution['changed'] {
+  const changedIds = <T>(a: Record<string, T>, b: Record<string, T>) =>
+    Object.keys(b)
+      .filter((id) => JSON.stringify(a[id]) !== JSON.stringify(b[id]))
+      .sort()
+  return {
+    adventure: JSON.stringify(before.adventure) !== JSON.stringify(after.adventure),
+    rooms: changedIds(before.rooms, after.rooms),
+    characters: changedIds(before.characters, after.characters),
+  }
+}
+
+function runOne(ctx: Ctx, index: number, name: string, body: () => void, preClamps: CallOutcome['clamps'] = []): CallOutcome {
+  const outcome = (status: CallOutcome['status'], code: RejectionCode | null, reason: string | null, from: number): CallOutcome => ({
+    index,
+    name,
+    status,
+    code,
+    reason,
+    clamps: status === 'rejected' ? [] : ctx.clamps,
+    eventIndices: Array.from({ length: ctx.events.length - from }, (_, i) => from + i),
+  })
+  if (ctx.adv.status !== 'active') return outcome('rejected', 'adventure_over', 'the adventure has ended', ctx.events.length)
+  if (ctx.halted) return outcome('rejected', ctx.halted.code, ctx.halted.reason, ctx.events.length)
+  const snap = ctx.snapshot()
+  ctx.clamps = [...preClamps]
+  try {
+    body()
+    ctx.flushTension()
+    return outcome(ctx.clamps.length ? 'clamped' : 'accepted', null, null, snap.events)
+  } catch (err) {
+    if (!(err instanceof RuleRejection)) throw err
+    ctx.restore(snap)
+    ctx.clamps = []
+    return outcome('rejected', err.code, err.message, snap.events)
+  }
+}
+
+/** The current room must have a background for the client's orientation; generate lazily. */
+function ensureCurrentBackground(ctx: Ctx): void {
+  const room = ctx.world.rooms[ctx.adv.currentRoomId]
+  if (!room) return
+  for (const request of initBackgroundVariant(room, ctx.orientation, ctx.adv.artStyle)) {
+    ctx.emit({ type: 'image_requested', summary: `Paint ${ctx.orientation} background for ${room.name}.`, request })
+  }
+}
+
+function finish(input: World, ctx: Ctx, outcomes: CallOutcome[]): Resolution {
+  ensureCurrentBackground(ctx)
+  const world = ctx.finish()
+  return {
+    world,
+    events: ctx.events,
+    rolls: ctx.rolls,
+    outcomes,
+    rejections: outcomes.filter((o) => o.status === 'rejected'),
+    changed: diffChanged(input, world),
+  }
+}
+
+/**
+ * Apply the orchestrator's proposed tool calls in order. Each call is validated (zod), then
+ * accepted, clamped or rejected by the rules; a rejected call has no effect. Calls after the
+ * player dies or the story ends are rejected as superseded. Pure: returns a new world.
+ */
+export function applyToolCalls(world: World, calls: readonly RawToolCall[], opts: EngineOptions): Resolution {
+  const ctx = new Ctx(world, opts.orientation)
+  const outcomes = calls.map((raw, index) => {
+    const parsed = parseToolCall(raw)
+    if (!parsed.ok) {
+      return {
+        index,
+        name: raw.name,
+        status: 'rejected' as const,
+        code: (parsed.reason.startsWith('unknown tool') ? 'unknown_tool' : 'invalid_args') as RejectionCode,
+        reason: parsed.reason,
+        clamps: [],
+        eventIndices: [],
+      }
+    }
+    const call: ToolCall = parsed.call
+    const pre = parsed.droppedTags.map((t) => ({ field: 'tags', requested: t, applied: null, reason: 'unknown tag dropped' }))
+    return runOne(ctx, index, call.name, () => (HANDLERS[call.name] as Handler<typeof call.name>)(ctx, call.args as never), pre)
+  })
+  return finish(world, ctx, outcomes)
+}
+
+/** Apply one direct player action (drop, pick up, swap, consume, craft, combat choice). */
+export function applyPlayerAction(world: World, action: PlayerAction, opts: EngineOptions): Resolution {
+  const ctx = new Ctx(world, opts.orientation)
+  const parsed = PlayerActionSchema.safeParse(action)
+  const outcome = parsed.success
+    ? runOne(ctx, 0, action.kind, () => applyPlayerActionTo(ctx, parsed.data))
+    : { index: 0, name: String((action as { kind?: unknown }).kind), status: 'rejected' as const, code: 'invalid_args' as const, reason: parsed.error.issues[0]?.message ?? 'invalid action', clamps: [], eventIndices: [] }
+  return finish(world, ctx, [outcome])
+}
+
+/**
+ * Begin a story turn: increments the turn counter, adds per-turn tension and forces the next
+ * act if the current one has run too long. Call before `applyToolCalls` for each player
+ * input (or use `runTurn`).
+ */
+export function startTurn(world: World, opts: EngineOptions): Resolution {
+  const ctx = new Ctx(world, opts.orientation)
+  const outcome = runOne(ctx, 0, 'start_turn', () => {
+    ctx.adv.turn += 1
+    ctx.emit({ type: 'turn_started', summary: `Turn ${ctx.adv.turn} (act ${ctx.adv.act}).`, turn: ctx.adv.turn, act: ctx.adv.act })
+    ctx.addTension(PACING.tensionPerTurn, 'time passes')
+    ctx.flushTension()
+    if (ctx.adv.act < 3 && turnsInAct(ctx.adv) >= PACING.acts[ctx.adv.act].forceAfterTurns) {
+      advanceAct(ctx, 'the act ran out of time', true)
+    }
+  })
+  return finish(world, ctx, [outcome])
+}
+
+/** Merge resolutions produced one after another (events/outcomes concatenated, indices shifted). */
+export function mergeResolutions(first: Resolution, second: Resolution, original: World): Resolution {
+  const offset = first.events.length
+  const outcomes = [
+    ...first.outcomes,
+    ...second.outcomes.map((o) => ({ ...o, index: o.index + first.outcomes.length, eventIndices: o.eventIndices.map((i) => i + offset) })),
+  ]
+  return {
+    world: second.world,
+    events: [...first.events, ...second.events],
+    rolls: [...first.rolls, ...second.rolls],
+    outcomes,
+    rejections: outcomes.filter((o) => o.status === 'rejected'),
+    changed: diffChanged(original, second.world),
+  }
+}
+
+/** startTurn + applyToolCalls. Outcome 0 is the turn start; tool call i is outcome i + 1. */
+export function runTurn(world: World, calls: readonly RawToolCall[], opts: EngineOptions): Resolution {
+  const started = startTurn(world, opts)
+  return mergeResolutions(started, applyToolCalls(started.world, calls, opts), world)
+}
+
+/** Compact function response for Gemini multi-step calling (M2). */
+export function outcomeToFunctionResponse(outcome: CallOutcome, events: readonly ResolvedEvent[]): Record<string, unknown> {
+  return {
+    status: outcome.status,
+    ...(outcome.reason ? { reason: outcome.reason } : {}),
+    ...(outcome.clamps.length ? { clamped: outcome.clamps.map((c) => `${c.field}: ${String(c.requested)} -> ${String(c.applied)} (${c.reason})`) } : {}),
+    events: outcome.eventIndices
+      .map((i) => events[i])
+      .filter((e): e is ResolvedEvent => !!e && e.type !== 'image_requested')
+      .map((e) => e.summary),
+    ...newIdsOf(outcome, events),
+  }
+}
+
+function newIdsOf(outcome: CallOutcome, events: readonly ResolvedEvent[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const i of outcome.eventIndices) {
+    const e = events[i]
+    if (e?.type === 'room_created') out.roomId = e.roomId
+    if (e?.type === 'character_spawned') out.characterId = e.characterId
+    if (e?.type === 'item_received') out.itemId = e.item.id
+    if (e?.type === 'item_crafted') out.itemId = e.item.id
+  }
+  return out
+}
+

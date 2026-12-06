@@ -17,3 +17,36 @@ Running list of assumptions, deviations and things that need your attention. App
 - npm on this machine did not run dependency install scripts (it reports "install scripts not yet covered by allowScripts" for esbuild, protobufjs and @firebase/util). Everything works without them, but you can approve them with `npm install-scripts approve <pkg>` if you prefer.
 - TypeScript is pinned to 6.0.x rather than 7.x (the new native compiler) to keep tool compatibility. The functions emulator warns that it uses host Node 24 instead of 22. That is harmless locally, and the deploy runtime is `nodejs22`.
 - `README.md` is still the Vite template. M8 rewrites it.
+
+## M1 — rules engine
+
+All numbers below live in `shared/src/game/balance.ts`; change values there, not code.
+
+- **Pacing**: act 1 can end after 7 turns (needs tension 35, or 10 turns) and is forced to end at 13; act 2 after 9 (tension 60, or
+  13 turns), forced at 16; the ending is allowed in act 3 after 4 turns there and 25 turns overall, and from turn 50 in any act.
+  The orchestrator is told to "resolve now" from turn 40. Tension rises 3 per turn plus events (combat +8, failed checks +3,
+  enemy defeated −6, …). A model that pushes hard ends around turn 25–30; a passive one is forced to act 3 by turn 29 and nudged to
+  end at 40.
+- **Death**: you respawn at the checkpoint taken when you last entered a room, with at least half your max HP. Inventory is kept
+  (restoring it would allow item duplication, because the world itself isn't rolled back). Enemies from the fight heal fully.
+  **The third death ends the adventure as a defeat.** Set `MAX_DEATHS` very high if you prefer unlimited retries.
+- **Player**: 20 HP, +1 might/agility/wits, 10 gold; each new act grants +4 max HP and a full heal. Act-1 enemies have at most
+  12 HP and 1d8-class attacks, so a single act-1 enemy at the cap is a real threat. Bosses (role `boss`) appear only from act 2,
+  with 1.5× HP.
+- **Trust** runs from −100 to 100, changes at most 20 per call; the price modifier runs from ×1.5 (−100) to ×0.5 (+100). Attacking
+  someone drops their trust to −60. There is no "make peace" tool yet: a hostile character stays hostile until defeated or
+  dismissed. M4/M6 may want a parley mechanic.
+- **Combat**: no friendly NPC allies fight yet; characters can only attack the player. One player action per turn; up to 3 enemies.
+  Spawning a hostile character does not start a fight by itself (the model or player must attack).
+- **Items**: only weapons get damage dice and attack bonus; tools and consumables may do small improvised damage; only misc/tool
+  items give armour (best one carried counts); only consumables heal and have limited uses. Keys open the exit they were made for
+  without a roll; other locks need a skill check. Item tags are a closed list of 33 (sharp, flammable, heavy, …); unknown tags from
+  the model are dropped.
+- **World limits**: 40 rooms, 6 exits and 10 hotspots per room, 4 character slots per room, 12 items on the ground, 6 scars per
+  room, 6 appearance variants per character. The room graph is a tree (new rooms only attach to unexplored exits of the current
+  room; there is no "connect to an existing room" tool).
+- **Orientation (added mid-milestone)**: backgrounds are stored per orientation; only the one in use is generated, and the other
+  is created on first view with all scars replayed. Hotspot rectangles proposed by the model are copied to the other orientation
+  as a starting point, which may sit slightly off on the other image until a later milestone refines it.
+- Every enemy that first drops to half HP triggers one "wounded" sprite edit (one paid image edit each). Turn this off with
+  `AUTO_WOUNDED_VARIANT = false` if image costs matter more than visuals.

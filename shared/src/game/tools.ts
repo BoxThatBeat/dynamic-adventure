@@ -1,0 +1,319 @@
+import { z } from 'zod'
+import { ENDING_OUTCOMES, ITEM_CLASSES, ITEM_TAGS, ItemTagSchema, StatNameSchema, CharacterRoleSchema } from './state'
+import { SKILL_DCS } from './balance'
+
+/**
+ * Orchestrator tool calls. These schemas check *shape* only; numbers are deliberately loose
+ * (the rules engine clamps them to act budgets rather than rejecting the call) and every
+ * schema is a flat-ish object with enums and no top-level unions, so `toolDeclarations()`
+ * can hand them to Gemini as function declarations.
+ */
+
+const id = (what: string) => z.string().min(1).max(80).describe(what)
+const text = (max: number, what: string) => z.string().max(max * 2).describe(what)
+const num = (what: string) => z.number().min(-1000).max(1000).describe(what)
+
+export const DiceArgSchema = z
+  .object({
+    count: num('Number of dice, 1-4'),
+    sides: num('Sides per die: 4, 6, 8, 10 or 12'),
+    bonus: num('Flat bonus, may be negative').optional(),
+  })
+  .describe('Damage dice, e.g. {count:1, sides:6, bonus:1} = 1d6+1')
+
+export const ItemProposalSchema = z
+  .object({
+    name: text(60, 'Short item name'),
+    description: text(600, 'One or two sentences'),
+    class: z.enum(ITEM_CLASSES),
+    tags: z.array(ItemTagSchema).max(12).describe('Physical/magical properties used by skill checks and crafting'),
+    spritePrompt: text(600, 'Visual description of the item alone, for its icon'),
+    damage: DiceArgSchema.optional(),
+    attackBonus: num('Bonus to attack rolls (weapons)').optional(),
+    armor: num('Passive armour while carried').optional(),
+    heal: num('HP restored per use (consumables)').optional(),
+    uses: num('Uses before it is used up (consumables)').optional(),
+    value: num('Trade value in gold').optional(),
+    unlocksExitId: z.string().max(40).optional().describe('Key items: exit id this opens'),
+    unlocksRoomId: z.string().max(80).optional().describe('Room of that exit; defaults to the current room'),
+  })
+  .describe('A proposed item. The engine clamps its numbers to the current act budget.')
+export type ItemProposal = z.infer<typeof ItemProposalSchema>
+
+export const StatsProposalSchema = z.object({
+  maxHp: num('Maximum hit points'),
+  might: num('Strength modifier, about -2..4'),
+  agility: num('Speed/dodge modifier, about -2..4'),
+  wits: num('Cunning modifier, about -2..4'),
+  armor: num('Natural armour, 0..3'),
+  damage: DiceArgSchema,
+})
+export type StatsProposal = z.infer<typeof StatsProposalSchema>
+
+const DifficultySchema = z
+  .enum(Object.keys(SKILL_DCS) as [keyof typeof SKILL_DCS, ...(keyof typeof SKILL_DCS)[]])
+  .describe('How hard the attempt is for an ordinary person')
+
+const ExitProposalSchema = z.object({
+  id: z.string().min(1).max(40).describe('Short slug unique in the room, e.g. "north", "trapdoor"'),
+  label: text(80, 'What the player sees, e.g. "A narrow stair down"'),
+  locked: z.boolean().optional(),
+})
+
+const HotspotProposalSchema = z.object({
+  id: z.string().min(1).max(40),
+  label: text(80, 'Short label shown on hover'),
+  kind: z.enum(['exit', 'item', 'feature']),
+  targetId: z.string().max(80).optional().describe('Exit id for exit hotspots'),
+  x: z.number().describe('Left edge, 0-1 of scene width'),
+  y: z.number().describe('Top edge, 0-1 of scene height'),
+  w: z.number().describe('Width, 0-1'),
+  h: z.number().describe('Height, 0-1'),
+})
+
+export const TOOL_SCHEMAS = {
+  move: z.object({
+    exitId: id('Exit id in the current room. The exit must already lead to a room.'),
+  }),
+  create_room: z.object({
+    fromExitId: id('Unexplored exit of the current room the new room attaches to'),
+    name: text(60, 'Room name'),
+    description: text(1000, 'What the room is like'),
+    backgroundPrompt: text(1000, 'Visual description for the background painting, no characters'),
+    exits: z.array(ExitProposalSchema).max(10).describe('Further exits (the way back is added automatically)'),
+    hotspots: z.array(HotspotProposalSchema).max(16).optional(),
+    groundItems: z.array(ItemProposalSchema).max(8).optional(),
+    returnExitId: z.string().max(40).optional().describe('Id of the exit leading back; default is the opposite direction or "back"'),
+    returnExitLabel: text(80, 'Label of the way back').optional(),
+  }),
+  spawn_character: z.object({
+    name: text(60, 'Character name'),
+    description: text(600, 'Who they are'),
+    spritePrompt: text(600, 'Full-body visual description for their sprite'),
+    role: CharacterRoleSchema,
+    hostile: z.boolean().describe('True if they will fight the player'),
+    species: text(60, 'Species or kind'),
+    personality: text(200, 'Personality in a few words'),
+    goal: text(200, 'What they want'),
+    stats: StatsProposalSchema,
+    trust: num('Starting trust toward the player, -100..100').optional(),
+    voiceStyle: text(120, 'How they sound').optional(),
+    slotId: z.string().max(20).optional().describe('Preferred slot: left, center-left, center-right, right'),
+    inventory: z.array(ItemProposalSchema).max(4).optional(),
+  }),
+  dismiss_character: z.object({
+    characterId: id('Character leaving the scene for good'),
+    reason: text(300, 'Why they leave'),
+  }),
+  speak: z.object({
+    characterId: id('Speaking character, present in the current room'),
+    line: text(400, 'What they say, in their voice'),
+    emotion: text(40, 'e.g. angry, amused, afraid').optional(),
+  }),
+  update_character_memory: z.object({
+    characterId: id('Character whose memory to replace'),
+    summary: text(1500, 'Complete updated summary of what they remember about the player'),
+  }),
+  give_item: z.object({
+    itemId: z.string().max(80).optional().describe('Existing item: on the ground here, or in fromCharacterId\'s inventory'),
+    newItem: ItemProposalSchema.optional().describe('A brand-new item (use instead of itemId)'),
+    fromCharacterId: z.string().max(80).optional().describe('Character handing it over'),
+    price: num('Gold the player pays (before the trust price modifier)').optional(),
+  }),
+  take_item: z.object({
+    itemId: id('Item in the player\'s hotbar'),
+    toCharacterId: z.string().max(80).optional().describe('Character receiving it, if any'),
+    payment: num('Gold the player receives for it').optional(),
+    reason: text(300, 'Why it is taken'),
+  }),
+  use_item: z.object({
+    itemId: id('Item in the player\'s hotbar'),
+    intent: text(300, 'What the player is trying to do with it'),
+    stat: StatNameSchema,
+    difficulty: DifficultySchema,
+    helpfulTags: z.array(ItemTagSchema).max(6).optional().describe('Item properties that would help'),
+    hinderingTags: z.array(ItemTagSchema).max(6).optional().describe('Item properties that would get in the way'),
+    targetExitId: z.string().max(40).optional().describe('Exit in the current room being opened/forced'),
+    targetCharacterId: z.string().max(80).optional(),
+    failureDamage: num('Damage to the player if it fails').optional(),
+  }),
+  skill_check: z.object({
+    intent: text(300, 'What the player attempts without an item'),
+    stat: StatNameSchema,
+    difficulty: DifficultySchema,
+    targetExitId: z.string().max(40).optional(),
+    failureDamage: num('Damage to the player if it fails').optional(),
+  }),
+  craft_item: z.object({
+    itemIdA: id('First hotbar item'),
+    itemIdB: id('Second hotbar item'),
+    result: ItemProposalSchema,
+  }),
+  attack: z.object({
+    attackerId: id('"player" or a character id'),
+    targetId: id('"player" or a character id'),
+    itemId: z.string().max(80).optional().describe('Player\'s weapon from the hotbar'),
+  }),
+  damage: z.object({
+    targetId: id('"player" or a character id present here'),
+    amount: num('Hit points lost'),
+    cause: text(200, 'What caused it, e.g. "falling rocks"'),
+  }),
+  heal: z.object({
+    targetId: id('"player" or a character id present here'),
+    amount: num('Hit points restored'),
+    source: text(200, 'What heals them'),
+  }),
+  scar_room: z.object({
+    description: text(300, 'Lasting change to the current room, e.g. "the east wall is scorched"'),
+    editPrompt: text(600, 'Edit instruction for the background image; keep everything else identical'),
+  }),
+  alter_character_appearance: z.object({
+    characterId: id('Character present here'),
+    variantKey: z.string().min(1).max(40).describe('Slug naming the change, e.g. "armoured", "scarred"'),
+    description: text(300, 'What changed'),
+    editPrompt: text(600, 'Edit instruction for the sprite; keep pose and identity'),
+  }),
+  adjust_trust: z.object({
+    characterId: id('Character whose trust changes'),
+    delta: num('Change, -20..20'),
+    reason: text(300, 'Why'),
+  }),
+  adjust_tension: z.object({
+    delta: num('Change in story tension, -10..10'),
+    reason: text(300, 'Why'),
+  }),
+  advance_act: z.object({
+    reason: text(300, 'Which act goal or beat was reached'),
+  }),
+  end_adventure: z.object({
+    outcome: z.enum(ENDING_OUTCOMES.filter((o) => o !== 'defeat') as ['victory', 'bittersweet', 'tragedy']),
+    summary: text(1000, 'How the story ends'),
+  }),
+} as const
+
+export type ToolName = keyof typeof TOOL_SCHEMAS
+export const TOOL_NAMES = Object.keys(TOOL_SCHEMAS) as ToolName[]
+export type ToolArgs<N extends ToolName> = z.infer<(typeof TOOL_SCHEMAS)[N]>
+export type ToolCall = { [N in ToolName]: { name: N; args: ToolArgs<N> } }[ToolName]
+
+export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
+  move: 'Move the player through an exit of the current room that already leads somewhere. Not allowed during combat.',
+  create_room:
+    'Create a new room behind an unexplored exit of the current room (follow with move to enter it). A way back is added automatically.',
+  spawn_character:
+    'Put a new character into a room slot. Stats are clamped to the current act budget. Hostile characters fight when combat starts.',
+  dismiss_character: 'A character present in the current room leaves the story.',
+  speak: 'A character present in the current room says a line to the player.',
+  update_character_memory: 'Replace a character\'s memory summary of the player after a meaningful encounter.',
+  give_item:
+    'The player receives an item: a ground item here, an item from a present character (optionally for a price), or a new item. Goes to the first free hotbar slot; if full it lands on the ground.',
+  take_item: 'Remove an item from the player\'s hotbar (stolen, handed over, sold, used up by the story).',
+  use_item:
+    'Open-ended use of a hotbar item. Consumables with heal restore HP; keys open matching exits; otherwise the engine rolls a skill check using the item\'s tags against the difficulty.',
+  skill_check: 'Roll a skill check for an attempt that uses no item (climb, persuade, sneak...).',
+  craft_item:
+    'Combine two hotbar items into one new item. Both inputs are consumed; the result is clamped to the act budget.',
+  attack:
+    'Start or continue a fight. Player attacking a character (with an optional hotbar weapon), or a character ambushing the player outside combat. During combat the engine runs enemy turns itself.',
+  damage: 'Environmental or narrative harm (trap, fall, poison) to the player or a present character. Clamped to the act budget.',
+  heal: 'Restore HP to the player or a present character (rest, healer, potion from someone else). Clamped.',
+  scar_room: 'Permanently change how the current room looks (fire damage, broken door, blood). Edits its background image.',
+  alter_character_appearance:
+    'Visibly change a present character (wounded, armoured, aged, disguised). Edits their sprite as a variant.',
+  adjust_trust: 'Change a character\'s trust in the player by at most 20 per call.',
+  adjust_tension: 'Nudge story tension up or down by at most 10 for dramatic beats.',
+  advance_act: 'Move the story to the next act when the current act\'s goal is reached. Rejected if too early.',
+  end_adventure: 'End the story in act 3 once its goal is resolved. Rejected if too early.',
+}
+
+/** JSON-Schema function declarations for Gemini (M2 passes these as `tools`). */
+export interface ToolDeclaration {
+  name: ToolName
+  description: string
+  parameters: Record<string, unknown>
+}
+
+const SAFE_INT = Number.MAX_SAFE_INTEGER
+
+/** Strip JSON-Schema noise Gemini does not need ($schema, additionalProperties, safe-int bounds). */
+function simplifySchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(simplifySchema)
+  if (!node || typeof node !== 'object') return node
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (key === '$schema' || key === 'additionalProperties') continue
+    if ((key === 'minimum' || key === 'maximum') && Math.abs(value as number) >= SAFE_INT) continue
+    out[key] = simplifySchema(value)
+  }
+  return out
+}
+
+export function toolDeclarations(names: readonly ToolName[] = TOOL_NAMES): ToolDeclaration[] {
+  return names.map((name) => ({
+    name,
+    description: TOOL_DESCRIPTIONS[name],
+    parameters: simplifySchema(z.toJSONSchema(TOOL_SCHEMAS[name])) as Record<string, unknown>,
+  }))
+}
+
+// ---------------------------------------------------------------- parsing
+
+const TAG_KEYS = new Set(['tags', 'helpfulTags', 'hinderingTags'])
+const KNOWN_TAGS = new Set<string>(ITEM_TAGS)
+
+/**
+ * Lenient pre-pass over raw model args: normalises tag spellings ("Light Source" ->
+ * light_source) and drops unknown tags instead of failing the whole call. Returns the dropped
+ * tags so the engine can report them as clamps.
+ */
+export function normalizeToolArgs(args: unknown): { args: unknown; droppedTags: string[] } {
+  const dropped: string[] = []
+  const walk = (node: unknown, key: string | null): unknown => {
+    if (Array.isArray(node)) {
+      if (key && TAG_KEYS.has(key)) {
+        const seen = new Set<string>()
+        for (const raw of node) {
+          if (typeof raw !== 'string') continue
+          const tag = raw.trim().toLowerCase().replace(/[\s-]+/g, '_')
+          if (KNOWN_TAGS.has(tag)) seen.add(tag)
+          else dropped.push(raw)
+        }
+        return [...seen]
+      }
+      return node.map((entry) => walk(entry, null))
+    }
+    if (node && typeof node === 'object') {
+      const out: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        if (v === null) continue // models sometimes send null for "not given"
+        out[k] = walk(v, k)
+      }
+      return out
+    }
+    return node
+  }
+  return { args: walk(args ?? {}, null), droppedTags: dropped }
+}
+
+export type ParsedToolCall =
+  | { ok: true; call: ToolCall; droppedTags: string[] }
+  | { ok: false; name: string; reason: string }
+
+export function isToolName(name: string): name is ToolName {
+  return Object.prototype.hasOwnProperty.call(TOOL_SCHEMAS, name)
+}
+
+export function parseToolCall(raw: { name: string; args?: unknown }): ParsedToolCall {
+  if (!isToolName(raw.name)) return { ok: false, name: raw.name, reason: `unknown tool "${raw.name}"` }
+  const { args, droppedTags } = normalizeToolArgs(raw.args)
+  const parsed = TOOL_SCHEMAS[raw.name].safeParse(args)
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .slice(0, 4)
+      .map((i) => `${i.path.join('.') || '(args)'}: ${i.message}`)
+      .join('; ')
+    return { ok: false, name: raw.name, reason: `invalid arguments: ${issues}` }
+  }
+  return { ok: true, call: { name: raw.name, args: parsed.data } as ToolCall, droppedTags }
+}

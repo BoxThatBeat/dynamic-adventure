@@ -1,0 +1,174 @@
+import { ACT_BUDGETS, BOSS_HP_MULTIPLIER, TEXT_LIMITS, type ActBudget } from './balance'
+import { averageDamage, diceNotation, type DiceSpec } from './dice'
+import type { Clamp } from './events'
+import type { Act, CharacterRole, Item, ItemClass, StatBlock } from './state'
+import type { ItemProposal, StatsProposal } from './tools'
+import { clampInt, truncate } from './util'
+
+/**
+ * Budget clamps. The LLM proposes numbers; these functions bring them inside the act's
+ * budget and report every change as a Clamp (so outcomes can say "clamped" and the
+ * narrator/LLM learns the limits).
+ */
+
+export type ClampSink = (field: string, requested: Clamp['requested'], applied: Clamp['applied'], reason: string) => void
+
+export function budgetFor(act: Act): ActBudget {
+  return ACT_BUDGETS[act]
+}
+
+/** Allowed die sizes, ascending. */
+export const DIE_SIZES = [2, 3, 4, 6, 8, 10, 12] as const
+
+function snapSides(sides: number): number {
+  let best: number = DIE_SIZES[0]
+  for (const s of DIE_SIZES) if (Math.abs(s - sides) < Math.abs(best - sides)) best = s
+  return best
+}
+
+/**
+ * Clamp dice to ranges and to a maximum average. Reduction order keeps the weapon's feel:
+ * fewer dice first, then a smaller bonus, then smaller dice.
+ */
+export function clampDice(
+  input: { count: number; sides: number; bonus?: number | undefined },
+  avgMax: number,
+  field: string,
+  sink: ClampSink,
+): DiceSpec {
+  const requested: DiceSpec = {
+    count: Math.round(input.count),
+    sides: Math.round(input.sides),
+    bonus: Math.round(input.bonus ?? 0),
+  }
+  const spec: DiceSpec = {
+    count: clampInt(input.count, 1, 4),
+    sides: snapSides(input.sides),
+    bonus: clampInt(input.bonus ?? 0, -5, 10),
+  }
+  let guard = 0
+  while (averageDamage(spec) > avgMax && guard++ < 50) {
+    if (spec.count > 1) spec.count--
+    else if (spec.bonus > 0) spec.bonus--
+    else {
+      const idx = DIE_SIZES.indexOf(spec.sides as (typeof DIE_SIZES)[number])
+      if (idx > 0) spec.sides = DIE_SIZES[idx - 1]!
+      else if (spec.bonus > -5) spec.bonus--
+      else break
+    }
+  }
+  const before = diceNotation({
+    count: Math.max(1, requested.count),
+    sides: Math.max(1, requested.sides),
+    bonus: requested.bonus,
+  })
+  const after = diceNotation(spec)
+  if (before !== after) sink(field, before, after, `max average damage ${avgMax}`)
+  return spec
+}
+
+function num(
+  requested: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+  field: string,
+  reason: string,
+  sink: ClampSink,
+): number {
+  if (requested === undefined) return clampInt(fallback, min, max)
+  const applied = clampInt(requested, min, max)
+  if (applied !== requested) sink(field, requested, applied, reason)
+  return applied
+}
+
+export function clampText(value: string, max: number, field: string, sink: ClampSink): string {
+  const out = truncate(value, max)
+  if (out !== value.trim()) sink(field, `${value.length} chars`, `${out.length} chars`, `max ${max} characters`)
+  return out
+}
+
+const DAMAGE_CLASSES: ReadonlySet<ItemClass> = new Set(['weapon', 'tool', 'consumable'])
+
+export interface ItemContext {
+  id: string
+  act: Act
+  turn: number
+  origin: Item['origin']
+  /** Resolved key id (the engine looks up the exit). */
+  keyId: string | null
+  /** Prefix for clamp field names, e.g. "newItem." */
+  prefix?: string
+}
+
+/** Turn a proposal into a stored Item, clamped to the act budget. */
+export function clampItem(p: ItemProposal, ctx: ItemContext, sink: ClampSink): Item {
+  const b = budgetFor(ctx.act).item
+  const pre = ctx.prefix ?? ''
+  let changed = false
+  const s: ClampSink = (f, r, a, why) => {
+    changed = true
+    sink(pre + f, r, a, why)
+  }
+  const cls = p.class
+
+  let damage: DiceSpec | null = null
+  if (p.damage && DAMAGE_CLASSES.has(cls)) {
+    damage = clampDice(p.damage, cls === 'weapon' ? b.weaponDamageAvgMax : b.otherDamageAvgMax, 'damage', s)
+  } else if (p.damage) {
+    s('damage', diceNotation({ count: Math.max(1, Math.round(p.damage.count)), sides: Math.max(1, Math.round(p.damage.sides)), bonus: Math.round(p.damage.bonus ?? 0) }), null, `${cls} items deal no damage`)
+  } else if (cls === 'weapon') {
+    damage = { count: 1, sides: 4, bonus: 0 }
+  }
+
+  const onlyFor = (allowed: boolean, field: string, requested: number | undefined, fallback: number, max: number, why: string) => {
+    if (allowed) return num(requested, fallback, 0, max, field, why, s)
+    if (requested !== undefined && Math.round(requested) !== 0) s(field, requested, 0, `${cls} items cannot have ${field}`)
+    return 0
+  }
+  const attackBonus = onlyFor(cls === 'weapon', 'attackBonus', p.attackBonus, 0, b.attackBonusMax, `act ${ctx.act} max ${b.attackBonusMax}`)
+  const armor = onlyFor(cls === 'misc' || cls === 'tool', 'armor', p.armor, 0, b.armorMax, `act ${ctx.act} max ${b.armorMax}`)
+  const heal = onlyFor(cls === 'consumable', 'heal', p.heal, 0, b.healMax, `act ${ctx.act} max ${b.healMax}`)
+
+  let uses: number | null = null
+  if (cls === 'consumable') uses = num(p.uses, 1, 1, b.usesMax, 'uses', `max ${b.usesMax} uses`, s)
+  else if (p.uses !== undefined) s('uses', p.uses, null, 'only consumables have limited uses')
+
+  const value = num(p.value, 1, 0, b.valueMax, 'value', `act ${ctx.act} max ${b.valueMax}`, s)
+
+  const tags = [...new Set(p.tags)]
+  if (tags.length > 8) s('tags', tags.length, 8, 'max 8 tags')
+
+  return {
+    id: ctx.id,
+    name: clampText(p.name || 'Unnamed item', TEXT_LIMITS.name, 'name', s) || 'Unnamed item',
+    description: clampText(p.description, TEXT_LIMITS.description, 'description', s),
+    class: cls,
+    tags: tags.slice(0, 8),
+    attributes: { damage, attackBonus, armor, heal, uses, value, keyId: ctx.keyId },
+    sprite: { prompt: clampText(p.spritePrompt || p.name, TEXT_LIMITS.prompt, 'spritePrompt', s), assetId: null },
+    origin: ctx.origin,
+    createdTurn: ctx.turn,
+    clamped: changed,
+  }
+}
+
+/** Clamp proposed character stats to the act budget. Returns a full-HP stat block. */
+export function clampStats(p: StatsProposal, act: Act, role: CharacterRole, sink: ClampSink, prefix = 'stats.'): StatBlock {
+  const b = budgetFor(act).character
+  const boss = role === 'boss'
+  const hpMax = Math.round(b.maxHp * (boss ? BOSS_HP_MULTIPLIER : 1))
+  const statMax = b.statMax + (boss ? 1 : 0)
+  const s: ClampSink = (f, r, a, why) => sink(prefix + f, r, a, why)
+  const why = `act ${act}${boss ? ' boss' : ''} budget`
+  const maxHp = num(p.maxHp, 1, 1, hpMax, 'maxHp', `${why}: max ${hpMax}`, s)
+  return {
+    maxHp,
+    hp: maxHp,
+    might: num(p.might, 0, b.statMin, statMax, 'might', `${why}: ${b.statMin}..${statMax}`, s),
+    agility: num(p.agility, 0, b.statMin, statMax, 'agility', `${why}: ${b.statMin}..${statMax}`, s),
+    wits: num(p.wits, 0, b.statMin, statMax, 'wits', `${why}: ${b.statMin}..${statMax}`, s),
+    armor: num(p.armor, 0, 0, b.armorMax, 'armor', `${why}: max ${b.armorMax}`, s),
+    damage: clampDice(p.damage, b.damageAvgMax + (boss ? 1 : 0), 'damage', s),
+  }
+}

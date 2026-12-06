@@ -1,0 +1,477 @@
+import { z } from 'zod'
+import {
+  COMBAT,
+  DEFAULT_SLOTS,
+  HOTBAR_SIZE,
+  MAX_EXITS_PER_ROOM,
+  MAX_GROUND_ITEMS,
+  MAX_HOTSPOTS_PER_ROOM,
+  MAX_ITEMS_PER_PROPOSAL,
+  PACING,
+  PLAYER_START_GOLD,
+  PLAYER_START_STATS,
+  TEXT_LIMITS,
+} from './balance'
+import { clampItem, clampText, type ClampSink } from './budgets'
+import type { AssetTarget, ImageRequest, ResolvedEvent } from './events'
+import { seedRng } from './rng'
+import {
+  ActOutlineSchema,
+  SCHEMA_VERSION,
+  type Adventure,
+  type Character,
+  type Exit,
+  type Hotspot,
+  type Item,
+  type Orientation,
+  type Preset,
+  type Room,
+  type RoomScar,
+  type World,
+} from './state'
+import { ItemProposalSchema, TOOL_SCHEMAS, type ToolArgs } from './tools'
+import { clamp, cloneJson, slugify } from './util'
+
+// ---------------------------------------------------------------- lookups
+
+export function currentRoom(world: World): Room {
+  const room = world.rooms[world.adventure.currentRoomId]
+  if (!room) throw new Error(`current room ${world.adventure.currentRoomId} missing from world`)
+  return room
+}
+
+export function isPresent(world: World, character: Character | undefined): character is Character {
+  return !!character && character.status === 'active' && character.roomId === world.adventure.currentRoomId
+}
+
+/** Active characters in a room (default: the current one), in slot order. */
+export function charactersInRoom(world: World, roomId = world.adventure.currentRoomId): Character[] {
+  return Object.values(world.characters)
+    .filter((c) => c.status === 'active' && c.roomId === roomId)
+    .sort((a, b) => a.id.localeCompare(b.id))
+}
+
+export function hotbarIndexOf(world: World, itemId: string): number {
+  return world.adventure.player.hotbar.findIndex((it) => it?.id === itemId)
+}
+
+export function hotbarItems(world: World): Item[] {
+  return world.adventure.player.hotbar.filter((it): it is Item => it !== null)
+}
+
+export function firstFreeSlot(world: World): number {
+  return world.adventure.player.hotbar.findIndex((it) => it === null)
+}
+
+/** Player defence: base + natural armour + agility + best carried armour. */
+export function playerDefense(world: World): number {
+  const p = world.adventure.player
+  const itemArmor = Math.max(0, ...hotbarItems(world).map((it) => it.attributes.armor))
+  const defending = world.adventure.combat?.playerDefending ? COMBAT.defendBonus : 0
+  return COMBAT.baseDefense + p.stats.armor + p.stats.agility + itemArmor + defending
+}
+
+export function characterDefense(c: Character): number {
+  return COMBAT.baseDefense + c.stats.armor + c.stats.agility
+}
+
+// ---------------------------------------------------------------- assets
+
+export const BACKGROUND_ASPECT: Record<Orientation, '9:16' | '16:9'> = { portrait: '9:16', landscape: '16:9' }
+
+/**
+ * Target of the room background currently shown in an orientation (last link of that
+ * orientation's chain), or null if that orientation has not been generated yet.
+ */
+export function currentBackgroundTarget(room: Room, orientation: Orientation): AssetTarget | null {
+  const v = room.background.variants[orientation]
+  if (!v) return null
+  const last = v.scars.at(-1)
+  return last
+    ? { owner: 'room', ownerId: room.id, slot: 'scar', key: last.scarId, orientation }
+    : { owner: 'room', ownerId: room.id, slot: 'background', key: null, orientation }
+}
+
+/** Target of the sprite currently shown for a character (active variant or base). */
+export function currentSpriteTarget(c: Character): AssetTarget {
+  return c.sprite.activeVariant
+    ? { owner: 'character', ownerId: c.id, slot: 'variant', key: c.sprite.activeVariant, orientation: null }
+    : { owner: 'character', ownerId: c.id, slot: 'sprite', key: null, orientation: null }
+}
+
+function findItemAnywhere(world: World, itemId: string): Item[] {
+  const found: Item[] = []
+  for (const it of world.adventure.player.hotbar) if (it?.id === itemId) found.push(it)
+  for (const room of Object.values(world.rooms)) for (const it of room.groundItems) if (it.id === itemId) found.push(it)
+  for (const c of Object.values(world.characters)) for (const it of c.inventory) if (it.id === itemId) found.push(it)
+  return found
+}
+
+type AssetHolder = { assetId: string | null }
+
+function holderAt(world: World, t: AssetTarget): AssetHolder[] {
+  if (t.owner === 'room') {
+    const room = world.rooms[t.ownerId]
+    const v = room && t.orientation ? room.background.variants[t.orientation] : null
+    if (!v) return []
+    if (t.slot === 'background') return [v]
+    if (t.slot === 'scar') return v.scars.filter((s) => s.scarId === t.key)
+    return []
+  }
+  if (t.owner === 'character') {
+    const c = world.characters[t.ownerId]
+    if (!c) return []
+    if (t.slot === 'sprite') return [c.sprite]
+    if (t.slot === 'variant') return c.sprite.variants.filter((v) => v.key === t.key)
+    return []
+  }
+  return t.slot === 'icon' ? findItemAnywhere(world, t.ownerId).map((it) => it.sprite) : []
+}
+
+/** Asset id stored at a target: string, null (pending), or undefined (no such target). */
+export function assetIdAt(world: World, target: AssetTarget): string | null | undefined {
+  const holders = holderAt(world, target)
+  return holders.length ? holders[0]!.assetId : undefined
+}
+
+/**
+ * Returns a copy of the world with `assetId` written at `target` (M3 calls this once it has
+ * computed the asset hash). Returns null if the target no longer exists.
+ */
+export function withAssetId(world: World, target: AssetTarget, assetId: string): World | null {
+  const copy = cloneJson(world)
+  const holders = holderAt(copy, target)
+  if (!holders.length) return null
+  for (const h of holders) h.assetId = assetId
+  return copy
+}
+
+export function scarRequest(room: Room, scar: RoomScar, orientation: Orientation, artStyle: string, parent: AssetTarget): ImageRequest {
+  return {
+    kind: 'room_scar',
+    target: { owner: 'room', ownerId: room.id, slot: 'scar', key: scar.id, orientation },
+    prompt: scar.editPrompt,
+    artStyle,
+    parent,
+    transparent: false,
+    aspectRatio: BACKGROUND_ASPECT[orientation],
+  }
+}
+
+/**
+ * Make sure a room has a background chain for `orientation`. If it does not, the variant is
+ * initialised and requests are returned for the base image plus every scar replayed in order
+ * (each scar edits the previous link). Mutates `room`; returns [] if it already existed.
+ */
+export function initBackgroundVariant(room: Room, orientation: Orientation, artStyle: string): ImageRequest[] {
+  if (room.background.variants[orientation]) return []
+  room.background.variants[orientation] = { assetId: null, scars: room.background.scars.map((s) => ({ scarId: s.id, assetId: null })) }
+  const requests: ImageRequest[] = [
+    {
+      kind: 'background',
+      target: { owner: 'room', ownerId: room.id, slot: 'background', key: null, orientation },
+      prompt: room.background.prompt,
+      artStyle,
+      parent: null,
+      transparent: false,
+      aspectRatio: BACKGROUND_ASPECT[orientation],
+    },
+  ]
+  let parent: AssetTarget = requests[0]!.target
+  for (const scar of room.background.scars) {
+    const req = scarRequest(room, scar, orientation, artStyle, parent)
+    requests.push(req)
+    parent = req.target
+  }
+  return requests
+}
+
+/**
+ * Pure entry point for opening an adventure in an orientation outside a turn (e.g. the player
+ * rotated the device): returns the world with the current room's variant initialised and the
+ * image requests to enqueue (empty if nothing was missing).
+ */
+export function ensureOrientation(world: World, orientation: Orientation): { world: World; requests: ImageRequest[] } {
+  const copy = cloneJson(world)
+  const room = currentRoom(copy)
+  const requests = initBackgroundVariant(room, orientation, copy.adventure.artStyle)
+  return { world: requests.length ? copy : world, requests }
+}
+
+export function spriteRequest(c: Character, artStyle: string): ImageRequest {
+  return {
+    kind: 'sprite',
+    target: { owner: 'character', ownerId: c.id, slot: 'sprite', key: null, orientation: null },
+    prompt: c.sprite.prompt,
+    artStyle,
+    parent: null,
+    transparent: true,
+    aspectRatio: '3:4',
+  }
+}
+
+export function itemIconRequest(item: Item, artStyle: string): ImageRequest {
+  return {
+    kind: 'item_icon',
+    target: { owner: 'item', ownerId: item.id, slot: 'icon', key: null, orientation: null },
+    prompt: item.sprite.prompt,
+    artStyle,
+    parent: null,
+    transparent: true,
+    aspectRatio: '1:1',
+  }
+}
+
+// ---------------------------------------------------------------- rooms
+
+const OPPOSITE: Record<string, string> = {
+  north: 'south',
+  south: 'north',
+  east: 'west',
+  west: 'east',
+  northeast: 'southwest',
+  southwest: 'northeast',
+  northwest: 'southeast',
+  southeast: 'northwest',
+  up: 'down',
+  down: 'up',
+  in: 'out',
+  out: 'in',
+  left: 'right',
+  right: 'left',
+  forward: 'back',
+}
+
+export function oppositeExitId(exitId: string): string {
+  return OPPOSITE[exitId] ?? 'back'
+}
+
+export function exitKeyId(roomId: string, exitId: string): string {
+  return `key-${roomId}-${exitId}`
+}
+
+export type RoomProposal = Omit<ToolArgs<'create_room'>, 'fromExitId' | 'returnExitId' | 'returnExitLabel'>
+
+export interface BuildRoomOptions {
+  id: string
+  act: 1 | 2 | 3
+  turn: number
+  /** Exit leading back to the room this one was entered from. */
+  back: { id: string; label: string; targetRoomId: string } | null
+  /** Orientation the proposed hotspot coordinates refer to. */
+  orientation: Orientation
+  newItemId: (name: string) => string
+}
+
+/** Build a Room from a proposal, clamping counts and coordinates. */
+export function buildRoom(p: RoomProposal, opts: BuildRoomOptions, sink: ClampSink): Room {
+  const exits: Exit[] = []
+  if (opts.back) {
+    const proposedBack = p.exits.find((e) => slugify(e.id, 40) === opts.back!.id)
+    exits.push({
+      id: opts.back.id,
+      label: proposedBack?.label ? clampText(proposedBack.label, 80, 'returnExit.label', sink) : opts.back.label,
+      targetRoomId: opts.back.targetRoomId,
+      locked: false,
+      keyId: null,
+    })
+  }
+  for (const e of p.exits) {
+    const id = slugify(e.id, 40)
+    if (exits.some((x) => x.id === id)) continue
+    if (exits.length >= MAX_EXITS_PER_ROOM) {
+      sink('exits', p.exits.length, MAX_EXITS_PER_ROOM, `max ${MAX_EXITS_PER_ROOM} exits per room`)
+      break
+    }
+    const locked = !!e.locked
+    exits.push({
+      id,
+      label: clampText(e.label || id, 80, `exits.${id}.label`, sink),
+      targetRoomId: null,
+      locked,
+      keyId: locked ? exitKeyId(opts.id, id) : null,
+    })
+  }
+
+  const items: Item[] = []
+  const proposals = p.groundItems ?? []
+  if (proposals.length > MAX_ITEMS_PER_PROPOSAL) {
+    sink('groundItems', proposals.length, MAX_ITEMS_PER_PROPOSAL, `max ${MAX_ITEMS_PER_PROPOSAL} items per room`)
+  }
+  proposals.slice(0, MAX_ITEMS_PER_PROPOSAL).forEach((ip, i) => {
+    items.push(
+      clampItem(
+        ip,
+        { id: opts.newItemId(ip.name), act: opts.act, turn: opts.turn, origin: 'world', keyId: null, prefix: `groundItems[${i}].` },
+        sink,
+      ),
+    )
+  })
+
+  const hotspots: Hotspot[] = []
+  for (const h of p.hotspots ?? []) {
+    if (hotspots.length >= MAX_HOTSPOTS_PER_ROOM) {
+      sink('hotspots', (p.hotspots ?? []).length, MAX_HOTSPOTS_PER_ROOM, `max ${MAX_HOTSPOTS_PER_ROOM} hotspots`)
+      break
+    }
+    const id = slugify(h.id, 40)
+    if (hotspots.some((x) => x.id === id)) continue
+    const x = clamp(h.x, 0, 0.98)
+    const y = clamp(h.y, 0, 0.98)
+    const rect = { x, y, w: clamp(h.w, 0.02, 1 - x), h: clamp(h.h, 0.02, 1 - y) }
+    if (rect.x !== h.x || rect.y !== h.y || rect.w !== h.w || rect.h !== h.h) {
+      sink(`hotspots.${id}`, 'out of bounds', 'clamped to scene', 'coordinates are 0-1')
+    }
+    let kind: Hotspot['kind'] = h.kind
+    let targetId: string | null = null
+    if (h.kind === 'exit') {
+      const exitId = slugify(h.targetId ?? h.id, 40)
+      if (exits.some((e) => e.id === exitId)) targetId = exitId
+      else {
+        kind = 'feature'
+        sink(`hotspots.${id}.kind`, 'exit', 'feature', `no exit "${exitId}" in this room`)
+      }
+    } else if (h.kind === 'item') {
+      const key = slugify(h.targetId ?? h.label, 40)
+      const match = items.find((it) => it.id === h.targetId || slugify(it.name, 40) === key)
+      targetId = match ? match.id : null
+    }
+    // Proposed coordinates refer to the orientation in use; the other gets the same rectangle as a
+    // starting point (both images come from the same prompt) until a later milestone refines it.
+    const other: Orientation = opts.orientation === 'portrait' ? 'landscape' : 'portrait'
+    hotspots.push({
+      id,
+      label: clampText(h.label, 80, `hotspots.${id}.label`, sink),
+      kind,
+      targetId,
+      [opts.orientation]: rect,
+      [other]: { ...rect },
+    } as Hotspot)
+  }
+
+  return {
+    id: opts.id,
+    name: clampText(p.name || 'Unnamed place', TEXT_LIMITS.name, 'name', sink) || 'Unnamed place',
+    description: clampText(p.description, TEXT_LIMITS.roomDescription, 'description', sink),
+    exits,
+    hotspots,
+    slots: DEFAULT_SLOTS.map((s) => ({ id: s.id, characterId: null, portrait: { ...s.portrait }, landscape: { ...s.landscape } })),
+    groundItems: items.slice(0, MAX_GROUND_ITEMS),
+    background: {
+      prompt: clampText(p.backgroundPrompt, 1000, 'backgroundPrompt', sink),
+      scars: [],
+      variants: { portrait: null, landscape: null },
+    },
+    createdTurn: opts.turn,
+    createdAct: opts.act,
+    visits: 0,
+  }
+}
+
+// ---------------------------------------------------------------- new adventure
+
+export const FirstRoomSchema = TOOL_SCHEMAS.create_room.omit({ fromExitId: true, returnExitId: true, returnExitLabel: true })
+
+/** What the orchestrator LLM proposes when an adventure is created (M2 `createAdventure`). */
+export const AdventureSetupSchema = z.object({
+  title: z.string().min(1).max(200),
+  outline: z.array(ActOutlineSchema).length(3).describe('Three acts: setup, confrontation, resolution'),
+  playerName: z.string().max(80).optional(),
+  firstRoom: FirstRoomSchema,
+  startingItems: z.array(ItemProposalSchema).max(3).optional(),
+})
+export type AdventureSetup = z.infer<typeof AdventureSetupSchema>
+
+export interface CreateAdventureOptions {
+  ownerUid: string
+  preset: Preset
+  premise: string
+  artStyle: string
+  /** Server-chosen random seed. */
+  seed: string
+  nowMs: number
+  /** Client's current orientation; only that background is generated. */
+  orientation: Orientation
+  playerName?: string
+}
+
+export interface CreatedAdventure {
+  world: World
+  /** room_created, checkpoint_taken, item_received and image_requested events. */
+  events: ResolvedEvent[]
+}
+
+/** Build a fresh world from an LLM-proposed setup. Pure; M2 persists the result. */
+export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOptions): CreatedAdventure {
+  const clamps: string[] = []
+  const sink: ClampSink = (f) => clamps.push(f)
+  let seq = 0
+  const nextId = (prefix: string, name: string) => `${prefix}-${++seq}-${slugify(name, 24)}`
+  const roomId = nextId('room', setup.firstRoom.name)
+  const room = buildRoom(setup.firstRoom, { id: roomId, act: 1, turn: 0, back: null, orientation: opts.orientation, newItemId: (n) => nextId('item', n) }, sink)
+  room.visits = 1
+  const bgRequests = initBackgroundVariant(room, opts.orientation, opts.artStyle.slice(0, 300))
+
+  const hotbar: (Item | null)[] = Array.from({ length: HOTBAR_SIZE }, () => null)
+  const startItems = (setup.startingItems ?? []).slice(0, 3).map((p, i) =>
+    clampItem(p, { id: nextId('item', p.name), act: 1, turn: 0, origin: 'start', keyId: null, prefix: `startingItems[${i}].` }, sink),
+  )
+  startItems.forEach((it, i) => (hotbar[i] = it))
+
+  const adventure: Adventure = {
+    schemaVersion: SCHEMA_VERSION,
+    ownerUid: opts.ownerUid,
+    title: setup.title.slice(0, 100),
+    preset: opts.preset,
+    premise: opts.premise.slice(0, 1000),
+    artStyle: opts.artStyle.slice(0, 300),
+    outline: { acts: setup.outline },
+    act: 1,
+    turn: 0,
+    actStartedTurn: 0,
+    tension: PACING.acts[1].startTension,
+    player: {
+      name: (opts.playerName ?? setup.playerName ?? 'Traveller').slice(0, 40) || 'Traveller',
+      stats: { ...PLAYER_START_STATS, damage: { ...PLAYER_START_STATS.damage } },
+      hotbar,
+      gold: PLAYER_START_GOLD,
+      deaths: 0,
+    },
+    currentRoomId: roomId,
+    previousRoomId: null,
+    combat: null,
+    checkpoint: { roomId, previousRoomId: null, turn: 0, playerHp: PLAYER_START_STATS.hp },
+    status: 'active',
+    ending: null,
+    rng: seedRng(opts.seed),
+    seq,
+    createdAtMs: opts.nowMs,
+    updatedAtMs: opts.nowMs,
+  }
+  const world: World = { adventure, rooms: { [roomId]: room }, characters: {} }
+  const events: CreatedAdventure['events'] = [
+    { type: 'room_created', summary: `The adventure begins in ${room.name}.`, roomId, name: room.name, fromRoomId: null, exitId: null },
+    { type: 'checkpoint_taken', summary: `Checkpoint: ${room.name}.`, roomId, hp: PLAYER_START_STATS.hp },
+    ...bgRequests.map((request) => ({ type: 'image_requested' as const, summary: `Paint background for ${room.name}.`, request })),
+    ...room.groundItems.map((it) => ({
+      type: 'image_requested' as const,
+      summary: `Draw icon for ${it.name}.`,
+      request: itemIconRequest(it, adventure.artStyle),
+    })),
+    ...startItems.flatMap((it, i) => [
+      {
+        type: 'item_received' as const,
+        summary: `${adventure.player.name} starts with ${it.name}.`,
+        item: it,
+        from: 'new' as const,
+        fromId: null,
+        slot: i,
+        overflow: false,
+        pricePaid: 0,
+      },
+      { type: 'image_requested' as const, summary: `Draw icon for ${it.name}.`, request: itemIconRequest(it, adventure.artStyle) },
+    ]),
+  ]
+  return { world, events }
+}
+

@@ -1,0 +1,382 @@
+import {
+  ACT_ADVANCE_MAX_HP_GAIN,
+  AUTO_WOUNDED_VARIANT,
+  HOTBAR_SIZE,
+  MAX_DEATHS,
+  MAX_GROUND_ITEMS,
+  MAX_VARIANTS_PER_CHARACTER,
+  PACING,
+} from './balance'
+import { reject, type Ctx } from './context'
+import type { CallOutcome } from './events'
+import { checkAdvanceAct } from './pacing'
+import { PLAYER_ID, type Act, type Character, type EndingOutcome, type Item } from './state'
+import { currentRoom, currentSpriteTarget, firstFreeSlot, hotbarIndexOf, itemIconRequest } from './world'
+
+/**
+ * State transitions shared by tool handlers, combat and direct player actions. All take the
+ * working Ctx and mutate it; they never throw except through `reject` for rule violations.
+ */
+
+// ---------------------------------------------------------------- lookups with rejection
+
+export function requireCharacter(ctx: Ctx, id: string): Character {
+  const c = ctx.world.characters[id]
+  if (!c) reject('not_found', `no character "${id}"`)
+  return c
+}
+
+export function requirePresent(ctx: Ctx, id: string): Character {
+  const c = requireCharacter(ctx, id)
+  if (c.status !== 'active' || c.roomId !== ctx.adv.currentRoomId) {
+    reject('not_present', `${c.name} is not here`)
+  }
+  return c
+}
+
+export function requireHotbarItem(ctx: Ctx, itemId: string): { item: Item; slot: number } {
+  const slot = hotbarIndexOf(ctx.world, itemId)
+  const item = slot >= 0 ? ctx.adv.player.hotbar[slot] : null
+  if (!item) reject('not_found', `"${itemId}" is not in the player's hotbar`)
+  return { item, slot }
+}
+
+export function nameOf(ctx: Ctx, id: string): string {
+  return id === PLAYER_ID ? ctx.adv.player.name : (ctx.world.characters[id]?.name ?? id)
+}
+
+// ---------------------------------------------------------------- items
+
+/** Put an item in the first free hotbar slot; overflow lands on the current room's ground. */
+export function giveToPlayer(
+  ctx: Ctx,
+  item: Item,
+  from: 'new' | 'ground' | 'character',
+  fromId: string | null,
+  pricePaid: number,
+): void {
+  const slot = firstFreeSlot(ctx.world)
+  const room = currentRoom(ctx.world)
+  if (slot < 0 && room.groundItems.length >= MAX_GROUND_ITEMS) {
+    reject('capacity', `hotbar is full (${HOTBAR_SIZE}) and there is no room on the ground`)
+  }
+  if (slot >= 0) ctx.adv.player.hotbar[slot] = item
+  else room.groundItems.push(item)
+  const overflow = slot < 0
+  ctx.emit({
+    type: 'item_received',
+    summary: overflow
+      ? `${ctx.adv.player.name}'s hotbar is full; ${item.name} drops to the ground.`
+      : `${ctx.adv.player.name} gets ${item.name}${pricePaid ? ` for ${pricePaid} gold` : ''}.`,
+    item,
+    from,
+    fromId,
+    slot: overflow ? null : slot,
+    overflow,
+    pricePaid,
+  })
+  if (from === 'new' && item.sprite.assetId === null) {
+    ctx.emit({ type: 'image_requested', summary: `Draw icon for ${item.name}.`, request: itemIconRequest(item, ctx.adv.artStyle) })
+  }
+}
+
+export function removeFromHotbar(
+  ctx: Ctx,
+  slot: number,
+  cause: 'taken' | 'dropped' | 'consumed' | 'broken' | 'crafted',
+  toCharacterId: string | null = null,
+  payment = 0,
+): Item {
+  const item = ctx.adv.player.hotbar[slot]
+  if (!item) reject('not_found', `hotbar slot ${slot} is empty`)
+  ctx.adv.player.hotbar[slot] = null
+  const verb = { taken: 'loses', dropped: 'drops', consumed: 'uses up', broken: 'breaks', crafted: 'combines' }[cause]
+  ctx.emit({
+    type: 'item_removed',
+    summary: `${ctx.adv.player.name} ${verb} ${item.name}${toCharacterId ? ` to ${nameOf(ctx, toCharacterId)}` : ''}${payment ? ` for ${payment} gold` : ''}.`,
+    itemId: item.id,
+    itemName: item.name,
+    cause,
+    toCharacterId,
+    payment,
+  })
+  return item
+}
+
+/** Spend one use of a limited item; removes it at zero. Returns uses left (null = unlimited). */
+export function spendUse(ctx: Ctx, slot: number): number | null {
+  const item = ctx.adv.player.hotbar[slot]
+  if (!item || item.attributes.uses === null) return null
+  item.attributes.uses = Math.max(0, item.attributes.uses - 1)
+  const left = item.attributes.uses
+  if (left === 0) removeFromHotbar(ctx, slot, 'consumed')
+  return left
+}
+
+// ---------------------------------------------------------------- hp
+
+export function healPlayer(ctx: Ctx, amount: number, source: string): number {
+  const s = ctx.adv.player.stats
+  const applied = Math.max(0, Math.min(amount, s.maxHp - s.hp))
+  s.hp += applied
+  ctx.emit({
+    type: 'healed',
+    summary: `${ctx.adv.player.name} recovers ${applied} HP from ${source} (${s.hp}/${s.maxHp}).`,
+    targetId: PLAYER_ID,
+    amount: applied,
+    hpAfter: s.hp,
+    source,
+  })
+  return applied
+}
+
+export function healCharacter(ctx: Ctx, c: Character, amount: number, source: string): number {
+  const applied = Math.max(0, Math.min(amount, c.stats.maxHp - c.stats.hp))
+  c.stats.hp += applied
+  ctx.emit({
+    type: 'healed',
+    summary: `${c.name} recovers ${applied} HP from ${source} (${c.stats.hp}/${c.stats.maxHp}).`,
+    targetId: c.id,
+    amount: applied,
+    hpAfter: c.stats.hp,
+    source,
+  })
+  return applied
+}
+
+export function damagePlayer(ctx: Ctx, amount: number, cause: string, sourceId: string | null): void {
+  const s = ctx.adv.player.stats
+  const before = s.hp
+  s.hp = Math.max(0, before - Math.max(0, amount))
+  ctx.emit({
+    type: 'damaged',
+    summary: `${ctx.adv.player.name} takes ${before - s.hp} damage from ${cause} (${s.hp}/${s.maxHp}).`,
+    targetId: PLAYER_ID,
+    sourceId,
+    amount: before - s.hp,
+    hpBefore: before,
+    hpAfter: s.hp,
+    cause,
+  })
+  ctx.addTension((before - s.hp) * PACING.deltas.playerHurtPerHp, 'player hurt')
+  if (s.hp <= 0) playerDies(ctx, cause)
+}
+
+export function damageCharacter(ctx: Ctx, c: Character, amount: number, cause: string, sourceId: string | null): void {
+  const before = c.stats.hp
+  c.stats.hp = Math.max(0, before - Math.max(0, amount))
+  ctx.emit({
+    type: 'damaged',
+    summary: `${c.name} takes ${before - c.stats.hp} damage from ${cause} (${c.stats.hp}/${c.stats.maxHp}).`,
+    targetId: c.id,
+    sourceId,
+    amount: before - c.stats.hp,
+    hpBefore: before,
+    hpAfter: c.stats.hp,
+    cause,
+  })
+  if (c.stats.hp <= 0) {
+    defeatCharacter(ctx, c)
+    return
+  }
+  const half = c.stats.maxHp / 2
+  if (AUTO_WOUNDED_VARIANT && before > half && c.stats.hp <= half) {
+    addVariant(ctx, c, 'wounded', `${c.name} is visibly wounded`, 'add visible wounds, torn clothing and exhaustion; keep identity, pose and framing identical', true)
+  }
+}
+
+/** Add a sprite-edit variant stacked on the current sprite. Quietly skips duplicates when `auto`. */
+export function addVariant(ctx: Ctx, c: Character, key: string, description: string, editPrompt: string, auto = false): string | null {
+  let finalKey = key
+  if (c.sprite.variants.some((v) => v.key === key)) {
+    if (auto) return null
+    let n = 2
+    while (c.sprite.variants.some((v) => v.key === `${key}-${n}`)) n++
+    finalKey = `${key}-${n}`
+  }
+  if (c.sprite.variants.length >= MAX_VARIANTS_PER_CHARACTER) {
+    if (auto) return null
+    reject('capacity', `${c.name} already has ${MAX_VARIANTS_PER_CHARACTER} appearance changes`)
+  }
+  const parent = currentSpriteTarget(c)
+  c.sprite.variants.push({
+    key: finalKey,
+    description,
+    editPrompt,
+    parentKey: c.sprite.activeVariant,
+    assetId: null,
+    createdTurn: ctx.adv.turn,
+  })
+  c.sprite.activeVariant = finalKey
+  ctx.emit({ type: 'appearance_altered', summary: `${c.name}: ${description}.`, characterId: c.id, variantKey: finalKey, description })
+  ctx.emit({
+    type: 'image_requested',
+    summary: `Edit sprite of ${c.name} (${finalKey}).`,
+    request: {
+      kind: 'sprite_variant',
+      target: { owner: 'character', ownerId: c.id, slot: 'variant', key: finalKey, orientation: null },
+      prompt: editPrompt,
+      artStyle: ctx.adv.artStyle,
+      parent,
+      transparent: true,
+      aspectRatio: '3:4',
+    },
+  })
+  return finalKey
+}
+
+function freeSlot(ctx: Ctx, c: Character): void {
+  if (!c.roomId) return
+  const room = ctx.world.rooms[c.roomId]
+  for (const s of room?.slots ?? []) if (s.characterId === c.id) s.characterId = null
+  c.slotId = null
+}
+
+export function defeatCharacter(ctx: Ctx, c: Character): void {
+  c.stats.hp = 0
+  c.status = 'defeated'
+  const room = c.roomId ? ctx.world.rooms[c.roomId] : undefined
+  const dropped: string[] = []
+  if (room) {
+    while (c.inventory.length && room.groundItems.length < MAX_GROUND_ITEMS) {
+      const it = c.inventory.shift()!
+      it.origin = 'loot'
+      room.groundItems.push(it)
+      dropped.push(it.id)
+    }
+  }
+  freeSlot(ctx, c)
+  ctx.emit({
+    type: 'character_defeated',
+    summary: `${c.name} is defeated${dropped.length ? ` and drops ${dropped.length} item(s)` : ''}.`,
+    characterId: c.id,
+    name: c.name,
+    droppedItemIds: dropped,
+  })
+  if (c.hostile) ctx.addTension(PACING.deltas.enemyDefeated, 'enemy defeated')
+  checkCombatOver(ctx)
+}
+
+export function departCharacter(ctx: Ctx, c: Character, reason: string): void {
+  freeSlot(ctx, c)
+  c.status = 'departed'
+  c.roomId = null
+  ctx.emit({ type: 'character_departed', summary: `${c.name} leaves: ${reason}.`, characterId: c.id, name: c.name, reason })
+  checkCombatOver(ctx)
+}
+
+// ---------------------------------------------------------------- combat end
+
+export function activeEnemyIds(ctx: Ctx): string[] {
+  const combat = ctx.adv.combat
+  if (!combat) return []
+  return combat.enemyIds.filter((id) => {
+    const c = ctx.world.characters[id]
+    return !!c && c.status === 'active' && c.roomId === combat.roomId && c.hostile
+  })
+}
+
+/** Ends combat with victory once no enemy is left standing. */
+export function checkCombatOver(ctx: Ctx): void {
+  const combat = ctx.adv.combat
+  if (!combat || activeEnemyIds(ctx).length > 0) return
+  ctx.adv.combat = null
+  ctx.emit({ type: 'combat_ended', summary: 'The fight is won.', outcome: 'victory', enemyIds: combat.enemyIds })
+}
+
+// ---------------------------------------------------------------- death
+
+export function playerDies(ctx: Ctx, cause: string): void {
+  const p = ctx.adv.player
+  p.deaths += 1
+  const livesLeft = Math.max(0, MAX_DEATHS - p.deaths)
+  ctx.emit({
+    type: 'player_died',
+    summary: `${p.name} falls (${cause}).${livesLeft ? ` ${livesLeft} ${livesLeft === 1 ? 'life' : 'lives'} left.` : ''}`,
+    deaths: p.deaths,
+    livesLeft,
+    cause,
+  })
+  const combat = ctx.adv.combat
+  if (combat) {
+    // Surviving enemies recover: the fight can be retried from the checkpoint.
+    for (const id of combat.enemyIds) {
+      const c = ctx.world.characters[id]
+      if (c && c.status === 'active') c.stats.hp = c.stats.maxHp
+    }
+    ctx.adv.combat = null
+    ctx.emit({ type: 'combat_ended', summary: 'The fight is lost.', outcome: 'player_defeated', enemyIds: combat.enemyIds })
+  }
+  if (livesLeft === 0) {
+    endAdventure(ctx, 'defeat', `${p.name} has fallen for the last time.`)
+    return
+  }
+  const cp = ctx.adv.checkpoint ?? { roomId: ctx.adv.currentRoomId, previousRoomId: ctx.adv.previousRoomId, turn: ctx.adv.turn, playerHp: p.stats.maxHp }
+  p.stats.hp = Math.min(p.stats.maxHp, Math.max(cp.playerHp, Math.ceil(p.stats.maxHp / 2)))
+  ctx.adv.currentRoomId = cp.roomId
+  ctx.adv.previousRoomId = cp.previousRoomId
+  ctx.emit({
+    type: 'checkpoint_restored',
+    summary: `${p.name} wakes in ${ctx.world.rooms[cp.roomId]?.name ?? cp.roomId} with ${p.stats.hp} HP.`,
+    roomId: cp.roomId,
+    hp: p.stats.hp,
+  })
+  ctx.addTension(PACING.deltas.playerDied, 'player died')
+  ctx.halt('superseded', 'the player died and was returned to the checkpoint')
+}
+
+// ---------------------------------------------------------------- movement
+
+export function enterRoom(ctx: Ctx, toRoomId: string, exitId: string): void {
+  const from = ctx.adv.currentRoomId
+  const room = ctx.world.rooms[toRoomId]
+  if (!room) reject('not_found', `room "${toRoomId}" is not loaded`)
+  const firstVisit = room.visits === 0
+  room.visits += 1
+  ctx.adv.previousRoomId = from
+  ctx.adv.currentRoomId = toRoomId
+  ctx.emit({ type: 'moved', summary: `${ctx.adv.player.name} goes ${exitId} to ${room.name}.`, fromRoomId: from, toRoomId, exitId, firstVisit })
+  ctx.adv.checkpoint = { roomId: toRoomId, previousRoomId: from, turn: ctx.adv.turn, playerHp: Math.max(1, ctx.adv.player.stats.hp) }
+  ctx.emit({ type: 'checkpoint_taken', summary: `Checkpoint: ${room.name}.`, roomId: toRoomId, hp: ctx.adv.checkpoint.playerHp })
+}
+
+// ---------------------------------------------------------------- story
+
+export function advanceAct(ctx: Ctx, reason: string, forced: boolean): void {
+  if (!forced) {
+    const check = checkAdvanceAct(ctx.adv)
+    if (!check.ok) reject(ctx.adv.act === 3 ? 'not_allowed' : 'too_early', check.reason)
+  }
+  if (ctx.adv.act === 3) return
+  const from = ctx.adv.act
+  const to = (from + 1) as Act
+  ctx.adv.act = to
+  ctx.adv.actStartedTurn = ctx.adv.turn
+  const s = ctx.adv.player.stats
+  s.maxHp += ACT_ADVANCE_MAX_HP_GAIN
+  s.hp = s.maxHp
+  ctx.emit({
+    type: 'act_advanced',
+    summary: `Act ${to} begins${forced ? ' (the story moves on)' : ''}: ${ctx.adv.outline.acts[to - 1]?.title ?? ''}. ${ctx.adv.player.name} is restored to ${s.maxHp} HP.`,
+    from,
+    to,
+    forced,
+    reason,
+    maxHpGain: ACT_ADVANCE_MAX_HP_GAIN,
+  })
+  const before = ctx.adv.tension
+  ctx.adv.tension = PACING.acts[to].startTension
+  if (before !== ctx.adv.tension) {
+    ctx.emit({ type: 'tension_changed', summary: `Tension reset to ${ctx.adv.tension} for act ${to}.`, before, after: ctx.adv.tension, reason: `act ${to} begins` })
+  }
+}
+
+export function endAdventure(ctx: Ctx, outcome: EndingOutcome, summary: string): void {
+  ctx.adv.status = 'ended'
+  ctx.adv.combat = null
+  ctx.adv.ending = { outcome, summary, turn: ctx.adv.turn }
+  ctx.emit({ type: 'adventure_ended', summary: `The adventure ends (${outcome}): ${summary}`, outcome, epilogue: summary, turn: ctx.adv.turn })
+  ctx.halt('adventure_over', 'the adventure has ended')
+}
+
+export type { CallOutcome }

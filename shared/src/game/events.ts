@@ -1,0 +1,217 @@
+import { z } from 'zod'
+import { DiceRollSchema } from './dice'
+import { ActSchema, CharacterRoleSchema, EndingOutcomeSchema, ItemSchema, OrientationSchema, StatNameSchema } from './state'
+
+/**
+ * Resolved events: what actually happened after the engine applied the rules. They are
+ * persisted in turn records, fed to the narrator (which must describe them, never invent
+ * outcomes), and drive the UI (dice log, toasts, image placeholders). Each event carries a
+ * plain-English `summary` and the structured details behind it.
+ */
+
+// ---------------------------------------------------------------- image work (M3)
+
+export const ASSET_SLOTS = ['background', 'scar', 'sprite', 'variant', 'icon'] as const
+
+/** Where in the world state an image belongs; also identifies the parent of an edit. */
+export const AssetTargetSchema = z.object({
+  owner: z.enum(['room', 'character', 'item']),
+  ownerId: z.string(),
+  /** background/scar: rooms; sprite/variant: characters; icon: items. */
+  slot: z.enum(ASSET_SLOTS),
+  /** Scar id or variant key; null for base images. */
+  key: z.string().nullable(),
+  /** Set for room backgrounds and scars; null for sprites and item icons. */
+  orientation: OrientationSchema.nullable(),
+})
+export type AssetTarget = z.infer<typeof AssetTargetSchema>
+
+export const ImageRequestSchema = z.object({
+  kind: z.enum(['background', 'sprite', 'sprite_variant', 'room_scar', 'item_icon']),
+  target: AssetTargetSchema,
+  /** Generation prompt (new images) or edit instruction (edits). */
+  prompt: z.string(),
+  artStyle: z.string(),
+  /** Image to edit; null = generate from scratch. Resolve with `assetIdAt(world, parent)`. */
+  parent: AssetTargetSchema.nullable(),
+  transparent: z.boolean(),
+  aspectRatio: z.enum(['16:9', '9:16', '1:1', '3:4']),
+})
+export type ImageRequest = z.infer<typeof ImageRequestSchema>
+
+// ---------------------------------------------------------------- shared parts
+
+export const JsonScalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null()])
+
+/** A value the engine changed to fit the rules. */
+export const ClampSchema = z.object({
+  field: z.string(),
+  requested: JsonScalarSchema,
+  applied: JsonScalarSchema,
+  reason: z.string(),
+})
+export type Clamp = z.infer<typeof ClampSchema>
+
+const Modifier = z.object({ source: z.string(), value: z.int() })
+const nullableId = z.string().nullable()
+
+const ev = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
+  z.object({ type: z.literal(type), summary: z.string(), ...shape })
+
+// ---------------------------------------------------------------- events
+
+export const ResolvedEventSchema = z.discriminatedUnion('type', [
+  ev('turn_started', { turn: z.int(), act: ActSchema }),
+  ev('moved', { fromRoomId: z.string(), toRoomId: z.string(), exitId: z.string(), firstVisit: z.boolean() }),
+  ev('room_created', { roomId: z.string(), name: z.string(), fromRoomId: nullableId, exitId: nullableId }),
+  ev('checkpoint_taken', { roomId: z.string(), hp: z.int() }),
+  ev('exit_unlocked', { roomId: z.string(), exitId: z.string(), itemId: nullableId }),
+  ev('character_spawned', {
+    characterId: z.string(),
+    name: z.string(),
+    roomId: z.string(),
+    slotId: nullableId,
+    hostile: z.boolean(),
+    role: CharacterRoleSchema,
+  }),
+  ev('character_departed', { characterId: z.string(), name: z.string(), reason: z.string() }),
+  ev('character_spoke', {
+    characterId: z.string(),
+    name: z.string(),
+    line: z.string(),
+    emotion: nullableId,
+    /** From trust tier, for TTS style and the narrator. */
+    toneHint: z.string(),
+  }),
+  ev('memory_updated', { characterId: z.string() }),
+  ev('trust_changed', {
+    characterId: z.string(),
+    before: z.int(),
+    after: z.int(),
+    requested: z.int(),
+    tierBefore: z.string(),
+    tierAfter: z.string(),
+    reason: z.string(),
+  }),
+  ev('item_received', {
+    item: ItemSchema,
+    from: z.enum(['new', 'ground', 'character']),
+    fromId: nullableId,
+    /** Hotbar slot index, or null if it overflowed onto the ground. */
+    slot: z.int().nullable(),
+    overflow: z.boolean(),
+    pricePaid: z.int(),
+  }),
+  ev('item_removed', {
+    itemId: z.string(),
+    itemName: z.string(),
+    cause: z.enum(['taken', 'dropped', 'consumed', 'broken', 'crafted']),
+    toCharacterId: nullableId,
+    payment: z.int(),
+  }),
+  ev('hotbar_rearranged', { from: z.int(), to: z.int() }),
+  ev('item_used', {
+    itemId: z.string(),
+    itemName: z.string(),
+    effect: z.enum(['heal', 'unlock', 'check']),
+    usesLeft: z.int().nullable(),
+  }),
+  ev('item_crafted', { inputIds: z.array(z.string()), inputNames: z.array(z.string()), item: ItemSchema, pairKey: z.string() }),
+  ev('skill_check', {
+    intent: z.string(),
+    stat: StatNameSchema,
+    difficulty: z.string(),
+    dc: z.int(),
+    itemId: nullableId,
+    modifiers: z.array(Modifier),
+    roll: DiceRollSchema,
+    success: z.boolean(),
+    margin: z.int(),
+  }),
+  ev('healed', { targetId: z.string(), amount: z.int(), hpAfter: z.int(), source: z.string() }),
+  ev('damaged', {
+    targetId: z.string(),
+    sourceId: nullableId,
+    amount: z.int(),
+    hpBefore: z.int(),
+    hpAfter: z.int(),
+    cause: z.string(),
+  }),
+  ev('attack', {
+    attackerId: z.string(),
+    targetId: z.string(),
+    weapon: z.string(),
+    itemId: nullableId,
+    roll: DiceRollSchema,
+    defense: z.int(),
+    hit: z.boolean(),
+    critical: z.boolean(),
+    damage: z.int(),
+    damageRoll: DiceRollSchema.nullable(),
+    targetHpAfter: z.int(),
+  }),
+  ev('combat_started', {
+    roomId: z.string(),
+    enemyIds: z.array(z.string()),
+    initiative: z.array(DiceRollSchema),
+    order: z.array(z.string()),
+    /** Who opened the fight. */
+    initiatorId: z.string(),
+  }),
+  ev('combatant_joined', { characterId: z.string(), initiative: DiceRollSchema }),
+  ev('round_started', { round: z.int() }),
+  ev('defended', { bonus: z.int() }),
+  ev('flee_attempt', { roll: DiceRollSchema, success: z.boolean(), toRoomId: nullableId }),
+  ev('character_defeated', { characterId: z.string(), name: z.string(), droppedItemIds: z.array(z.string()) }),
+  ev('combat_ended', { outcome: z.enum(['victory', 'fled', 'player_defeated']), enemyIds: z.array(z.string()) }),
+  ev('player_died', { deaths: z.int(), livesLeft: z.int(), cause: z.string() }),
+  ev('checkpoint_restored', { roomId: z.string(), hp: z.int() }),
+  ev('room_scarred', { roomId: z.string(), scarId: z.string(), description: z.string() }),
+  ev('appearance_altered', { characterId: z.string(), variantKey: z.string(), description: z.string() }),
+  ev('tension_changed', { before: z.int(), after: z.int(), reason: z.string() }),
+  ev('act_advanced', { from: ActSchema, to: ActSchema, forced: z.boolean(), reason: z.string(), maxHpGain: z.int() }),
+  ev('adventure_ended', { outcome: EndingOutcomeSchema, epilogue: z.string(), turn: z.int() }),
+  ev('image_requested', { request: ImageRequestSchema }),
+])
+export type ResolvedEvent = z.infer<typeof ResolvedEventSchema>
+export type EventType = ResolvedEvent['type']
+export type EventOf<T extends EventType> = Extract<ResolvedEvent, { type: T }>
+
+export function imageRequestsOf(events: readonly ResolvedEvent[]): ImageRequest[] {
+  return events.flatMap((e) => (e.type === 'image_requested' ? [e.request] : []))
+}
+
+// ---------------------------------------------------------------- call outcomes
+
+export const CallStatusSchema = z.enum(['accepted', 'clamped', 'rejected'])
+
+export const REJECTION_CODES = [
+  'unknown_tool',
+  'invalid_args',
+  'not_found',
+  'not_present',
+  'illegal_move',
+  'in_combat',
+  'not_in_combat',
+  'capacity',
+  'too_early',
+  'not_allowed',
+  'insufficient_gold',
+  'adventure_over',
+  'superseded',
+] as const
+export const RejectionCodeSchema = z.enum(REJECTION_CODES)
+export type RejectionCode = z.infer<typeof RejectionCodeSchema>
+
+/** What happened to one proposed call (or direct player action). */
+export const CallOutcomeSchema = z.object({
+  index: z.int(),
+  name: z.string(),
+  status: CallStatusSchema,
+  code: RejectionCodeSchema.nullable(),
+  reason: z.string().nullable(),
+  clamps: z.array(ClampSchema),
+  /** Indices into the resolution's `events` produced by this call. */
+  eventIndices: z.array(z.int()),
+})
+export type CallOutcome = z.infer<typeof CallOutcomeSchema>

@@ -1,0 +1,214 @@
+import type { Act, StatBlock } from './state'
+
+/**
+ * Every tunable number of the rules engine lives here. Change values, not code.
+ */
+
+export const HOTBAR_SIZE = 8
+export const MAX_ROOMS = 40
+export const MAX_EXITS_PER_ROOM = 6
+export const MAX_HOTSPOTS_PER_ROOM = 10
+export const MAX_GROUND_ITEMS = 12
+export const MAX_ITEMS_PER_PROPOSAL = 4
+export const MAX_CHARACTER_INVENTORY = 8
+export const MAX_SCARS_PER_ROOM = 6
+export const MAX_VARIANTS_PER_CHARACTER = 6
+export const MAX_ENEMIES_IN_COMBAT = 3
+/** On this many deaths the adventure ends in defeat instead of restoring the checkpoint. */
+export const MAX_DEATHS = 3
+/** Emit a 'wounded' sprite-edit request the first time a character drops to half HP. */
+export const AUTO_WOUNDED_VARIANT = true
+
+export const TEXT_LIMITS = {
+  name: 60,
+  description: 600,
+  roomDescription: 1000,
+  prompt: 600,
+  line: 400,
+  memory: 1500,
+  reason: 300,
+  summary: 1000,
+} as const
+
+/**
+ * Default character slots for every room (x = sprite centre, y = feet baseline, 0–1).
+ * Landscape: four across. Portrait: two in front, two smaller behind (narrow screen).
+ */
+export const DEFAULT_SLOTS = [
+  { id: 'left', landscape: { x: 0.2, y: 0.9, scale: 1 }, portrait: { x: 0.25, y: 0.94, scale: 1 } },
+  { id: 'center-left', landscape: { x: 0.4, y: 0.88, scale: 1 }, portrait: { x: 0.33, y: 0.8, scale: 0.8 } },
+  { id: 'center-right', landscape: { x: 0.6, y: 0.88, scale: 1 }, portrait: { x: 0.67, y: 0.8, scale: 0.8 } },
+  { id: 'right', landscape: { x: 0.8, y: 0.9, scale: 1 }, portrait: { x: 0.75, y: 0.94, scale: 1 } },
+] as const
+
+export const PLAYER_START_STATS: StatBlock = {
+  maxHp: 20,
+  hp: 20,
+  might: 1,
+  agility: 1,
+  wits: 1,
+  armor: 0,
+  damage: { count: 1, sides: 3, bonus: 0 },
+}
+export const PLAYER_START_GOLD = 10
+/** On advancing an act the player gains max HP and is fully healed. */
+export const ACT_ADVANCE_MAX_HP_GAIN = 4
+
+export interface ActBudget {
+  /** Spawned characters (enemies and NPCs alike). */
+  character: {
+    maxHp: number
+    statMin: number
+    statMax: number
+    armorMax: number
+    /** Max average of the natural damage dice. */
+    damageAvgMax: number
+  }
+  /** Given, spawned, looted and crafted items. */
+  item: {
+    weaponDamageAvgMax: number
+    /** Tools and consumables may hurt a little (improvised use). */
+    otherDamageAvgMax: number
+    attackBonusMax: number
+    armorMax: number
+    healMax: number
+    usesMax: number
+    valueMax: number
+  }
+  /** `damage` tool and failed-check damage. */
+  envDamageMax: number
+  /** `heal` tool. */
+  healMax: number
+  /** Max gold changing hands in one call. */
+  goldMax: number
+}
+
+export const ACT_BUDGETS: Record<Act, ActBudget> = {
+  1: {
+    character: { maxHp: 12, statMin: -2, statMax: 2, armorMax: 1, damageAvgMax: 4.5 },
+    item: {
+      weaponDamageAvgMax: 4.5,
+      otherDamageAvgMax: 2.5,
+      attackBonusMax: 1,
+      armorMax: 1,
+      healMax: 6,
+      usesMax: 3,
+      valueMax: 25,
+    },
+    envDamageMax: 4,
+    healMax: 6,
+    goldMax: 30,
+  },
+  2: {
+    character: { maxHp: 22, statMin: -2, statMax: 3, armorMax: 2, damageAvgMax: 6.5 },
+    item: {
+      weaponDamageAvgMax: 6.5,
+      otherDamageAvgMax: 2.5,
+      attackBonusMax: 2,
+      armorMax: 2,
+      healMax: 10,
+      usesMax: 3,
+      valueMax: 60,
+    },
+    envDamageMax: 6,
+    healMax: 10,
+    goldMax: 80,
+  },
+  3: {
+    character: { maxHp: 34, statMin: -2, statMax: 4, armorMax: 3, damageAvgMax: 8.5 },
+    item: {
+      weaponDamageAvgMax: 8.5,
+      otherDamageAvgMax: 3.5,
+      attackBonusMax: 3,
+      armorMax: 3,
+      healMax: 15,
+      usesMax: 3,
+      valueMax: 150,
+    },
+    envDamageMax: 9,
+    healMax: 15,
+    goldMax: 200,
+  },
+}
+
+/** Bosses (role 'boss', act 2+ only) get extra HP and +1 to the stat cap. */
+export const BOSS_HP_MULTIPLIER = 1.5
+export const BOSS_MIN_ACT: Act = 2
+
+export const TRUST = {
+  min: -100,
+  max: 100,
+  /** Largest change one adjust_trust call may make. */
+  maxDeltaPerCall: 20,
+  /** Spawned non-hostile characters start within this range. */
+  spawnMin: -50,
+  spawnMax: 50,
+  /** Hostile characters start at or below this. */
+  hostileStartMax: -60,
+  /** Attacking someone drops their trust to at most this. */
+  attackedTrustMax: -60,
+  /** Tier thresholds (lower bound, inclusive). */
+  tiers: { devoted: 60, friendly: 20, neutral: -19, distrustful: -59 },
+} as const
+
+export const SKILL_DCS = { trivial: 5, easy: 8, medium: 12, hard: 15, very_hard: 18 } as const
+
+export const SKILL = {
+  /** Per helpful tag the item actually has. */
+  tagBonus: 2,
+  maxTagBonus: 4,
+  /** Per hindering tag the item has. */
+  tagPenalty: 2,
+  /** Helpful tags were named but the item has none of them. */
+  improvisedPenalty: 3,
+  /** Fragile items break when a check fails by this much or more. */
+  fragileBreakMargin: 5,
+} as const
+
+export const COMBAT = {
+  baseDefense: 10,
+  defendBonus: 2,
+  fleeBaseDc: 10,
+  /** Safety cap on enemy turns processed in one call. */
+  maxEnemyTurnsPerCall: 12,
+} as const
+
+export interface ActPacing {
+  /** Turns spent in the act before advance_act is accepted. */
+  minTurns: number
+  /** advance_act needs this tension… */
+  advanceTension: number
+  /** …or this many turns in the act. */
+  relaxAfterTurns: number
+  /** startTurn advances the act automatically after this many turns. */
+  forceAfterTurns: number
+  /** Tension is reset to this when the act begins. */
+  startTension: number
+}
+
+export const PACING = {
+  acts: {
+    1: { minTurns: 7, advanceTension: 35, relaxAfterTurns: 10, forceAfterTurns: 13, startTension: 10 },
+    2: { minTurns: 9, advanceTension: 60, relaxAfterTurns: 13, forceAfterTurns: 16, startTension: 35 },
+    3: { minTurns: 4, advanceTension: 100, relaxAfterTurns: 99, forceAfterTurns: 99, startTension: 60 },
+  } satisfies Record<Act, ActPacing>,
+  /** end_adventure needs act 3, ≥ acts[3].minTurns in it, and this many turns overall. */
+  minTotalTurnsToEnd: 25,
+  /** From here the pacing directive says to resolve the story now. */
+  softTurnLimit: 40,
+  /** From here end_adventure is accepted in any act. */
+  hardTurnLimit: 50,
+  /** Tension added by startTurn each story turn. */
+  tensionPerTurn: 3,
+  /** Largest change one adjust_tension call may make. */
+  adjustTensionMax: 10,
+  deltas: {
+    combatStarted: 8,
+    enemyDefeated: -6,
+    combatFled: 4,
+    skillFailure: 3,
+    skillSuccess: -2,
+    playerDied: 5,
+    playerHurtPerHp: 0.5,
+  },
+} as const

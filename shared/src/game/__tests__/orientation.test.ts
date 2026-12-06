@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest'
+import {
+  applyToolCalls,
+  assetIdAt,
+  currentBackgroundTarget,
+  currentRoom,
+  ensureOrientation,
+  imageRequestsOf,
+  withAssetId,
+} from '../index'
+import { newWorld, ok } from './fixtures'
+
+describe('per-orientation backgrounds', () => {
+  it('generates only the orientation in use', () => {
+    const w = newWorld()
+    const room = currentRoom(w)
+    expect(room.background.variants.landscape).toEqual({ assetId: null, scars: [] })
+    expect(room.background.variants.portrait).toBeNull()
+    const r = applyToolCalls(
+      w,
+      [{ name: 'create_room', args: { fromExitId: 'north', name: 'Lane', description: '', backgroundPrompt: 'lane', exits: [], hotspots: [{ id: 'gate', label: 'Gate', kind: 'feature', x: 0.1, y: 0.2, w: 0.3, h: 0.4 }] } }],
+      { orientation: 'portrait' },
+    )
+    const lane = Object.values(r.world.rooms).find((x) => x.name === 'Lane')!
+    const bg = imageRequestsOf(r.events).filter((q) => q.kind === 'background')
+    // the new room, plus the current room's portrait variant (lazily, since the client is portrait)
+    expect(bg.map((q) => q.target.ownerId).sort()).toEqual([lane.id, w.adventure.currentRoomId].sort())
+    expect(bg.every((q) => q.aspectRatio === '9:16' && q.target.orientation === 'portrait')).toBe(true)
+    expect(lane.background.variants).toMatchObject({ portrait: { assetId: null }, landscape: null })
+    expect(lane.hotspots[0]).toMatchObject({ portrait: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, landscape: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } })
+    expect(lane.slots[0]!.portrait).not.toEqual(lane.slots[0]!.landscape)
+  })
+
+  it('scars only generated orientations, then replays every scar when the other is first shown', () => {
+    let w = ok(newWorld(), [
+      { name: 'scar_room', args: { description: 'fountain cracked', editPrompt: 'crack the fountain' } },
+      { name: 'scar_room', args: { description: 'scorched ground', editPrompt: 'scorch the ground' } },
+    ]).world
+    const room = currentRoom(w)
+    expect(room.background.scars.map((s) => s.id)).toEqual(['scar-1', 'scar-2'])
+    expect(room.background.variants.landscape!.scars.map((s) => s.scarId)).toEqual(['scar-1', 'scar-2'])
+    expect(room.background.variants.portrait).toBeNull()
+
+    const { world: rotated, requests } = ensureOrientation(w, 'portrait')
+    expect(requests.map((q) => [q.kind, q.target.key, q.parent?.key ?? null])).toEqual([
+      ['background', null, null],
+      ['room_scar', 'scar-1', null],
+      ['room_scar', 'scar-2', 'scar-1'],
+    ])
+    expect(requests.every((q) => q.target.orientation === 'portrait' && q.aspectRatio === '9:16')).toBe(true)
+    expect(requests[1]!.parent).toEqual({ owner: 'room', ownerId: room.id, slot: 'background', key: null, orientation: 'portrait' })
+    expect(ensureOrientation(rotated, 'portrait').requests).toEqual([])
+
+    // a new scar now edits both chains, each from its own latest link
+    w = ok(rotated, { name: 'scar_room', args: { description: 'flooded', editPrompt: 'flood' } }).world
+    const reqs = imageRequestsOf(ok(rotated, { name: 'scar_room', args: { description: 'flooded', editPrompt: 'flood' } }).events)
+    expect(reqs.map((q) => [q.target.orientation, q.parent?.key])).toEqual([
+      ['portrait', 'scar-2'],
+      ['landscape', 'scar-2'],
+    ])
+    expect(currentBackgroundTarget(currentRoom(w), 'portrait')).toMatchObject({ slot: 'scar', key: 'scar-3' })
+  })
+
+  it('a turn in a new orientation lazily requests the current room background', () => {
+    const w = newWorld()
+    const r = applyToolCalls(w, [], { orientation: 'portrait' })
+    expect(imageRequestsOf(r.events).map((q) => q.target.orientation)).toEqual(['portrait'])
+    expect(r.changed.rooms).toEqual([w.adventure.currentRoomId])
+  })
+
+  it('writes asset ids back to targets', () => {
+    const w = newWorld()
+    const target = currentBackgroundTarget(currentRoom(w), 'landscape')!
+    expect(assetIdAt(w, target)).toBeNull()
+    const filled = withAssetId(w, target, 'asset-abc')!
+    expect(assetIdAt(filled, target)).toBe('asset-abc')
+    expect(assetIdAt(w, target)).toBeNull()
+    expect(withAssetId(w, { ...target, orientation: 'portrait' }, 'x')).toBeNull()
+    const sword = w.adventure.player.hotbar[0]!
+    const icon = { owner: 'item' as const, ownerId: sword.id, slot: 'icon' as const, key: null, orientation: null }
+    expect(assetIdAt(withAssetId(w, icon, 'icon-1')!, icon)).toBe('icon-1')
+  })
+})
