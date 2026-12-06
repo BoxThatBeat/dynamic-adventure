@@ -22,7 +22,8 @@ from the saves screen and in-game, saved per player and applied across devices:
 - Cost-related toggles that only reduce spending (never raise server caps): character themes,
   voice, automatic wounded sprites, scar and appearance image edits.
 Server-side caps and rules stay in code; settings can only switch optional generation off or
-change presentation. Defaults: themes on, voice off, everything else as currently shipped.
+change presentation. Defaults: themes on, character voice on (user decision, 2026-12-06), narration voice off,
+everything else as currently shipped.
 
 *Done when:* tests cover theme caching, caps, the named-character rule and settings persistence;
 the browser drive shows a theme starting on a second meeting, and each setting taking effect, at
