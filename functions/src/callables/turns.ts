@@ -5,9 +5,11 @@ import {
   TakeTurnRequestSchema,
   applyPlayerAction,
   currentRoom,
+  drawOptionsOf,
   ensureOrientation as ensureOrientationPure,
   imageRequestsOf,
   missingImageRequests,
+  normaliseSettings,
   usableRecipe,
   type ClientPlayerAction,
   type EnsureOrientationResponse,
@@ -23,6 +25,7 @@ import { db } from '../firebase'
 import { prepareImageRequests } from '../game/images'
 import type { ResolvedVia } from '../game/context'
 import { actionNarration, runStoryTurn } from '../game/pipeline'
+import { planThemes } from '../music/prepare'
 import { storyteller } from '../game/provider'
 import { consumeQuotaTx, enforceRateLimit, loadOwnedWorld, loadRecentTurns, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
@@ -69,8 +72,13 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
     })
 
     try {
-      const { world } = await loadOwnedWorld(input.adventureId, uid)
-      const recent = await loadRecentTurns(input.adventureId, RECENT_TURNS_IN_CONTEXT)
+      const [{ world }, recent, settingsSnap] = await Promise.all([
+        loadOwnedWorld(input.adventureId, uid),
+        loadRecentTurns(input.adventureId, RECENT_TURNS_IN_CONTEXT),
+        refs.settings(uid).get(),
+      ])
+      // The player's settings may switch optional generation off (M9): picture edits here, themes below.
+      const settings = normaliseSettings(settingsSnap.data())
       const result = await runStoryTurn(storyteller(), {
         world,
         input: input.text,
@@ -78,6 +86,7 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
         orientation: input.orientation,
         via: input.via ?? null,
         recipes: lookupRecipe,
+        draw: drawOptionsOf(settings),
       })
       const final = result.resolution
       const nowMs = Date.now()
@@ -91,7 +100,11 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
         }
         // Recipes first made by this turn's craft_item calls: stored unless someone else's is there now.
         const recipeSnaps = result.newRecipes.length ? await tx.getAll(...result.newRecipes.map((r) => refs.recipe(r.pairKey))) : []
-        const prepared = await prepareImageRequests(tx, final.world, imageRequestsOf(final.events))
+        // Character themes (M9): reads now, writes after the image seam (reads must come first).
+        const direct = result.via?.kind === 'reply' ? { to: result.via.character.id } : result.via?.kind === 'examine' ? { examined: result.via.character.id } : {}
+        const themes = await planThemes(tx, final.world, final.events, { uid, settings, nowMs, direct })
+        const imaged = await prepareImageRequests(tx, final.world, imageRequestsOf(final.events))
+        const prepared = { ...imaged, world: themes.apply(imaged.world) }
         const record: TurnRecord = {
           n: doc.logSeq,
           storyTurn: prepared.world.adventure.turn,
@@ -201,11 +214,14 @@ export const playerAction = onCall<unknown, Promise<PlayerActionResponse>>(async
     if (doc.status !== 'active') throw fail('failed-precondition', 'This adventure has ended.', ERROR_REASONS.ended)
     if (lockActive(doc, nowMs, TURN_LOCK_TTL_MS)) throw fail('aborted', busyMessage, ERROR_REASONS.turnInProgress)
     const world = await loadWorld(input.adventureId, doc, tx)
-    const res = applyPlayerAction(world, action, { orientation: input.orientation })
+    const settings = normaliseSettings((await tx.get(refs.settings(uid))).data())
+    const res = applyPlayerAction(world, action, { orientation: input.orientation, draw: drawOptionsOf(settings) })
     const outcome = res.outcomes[0]!
     const narration = actionNarration(res)
     if (outcome.status === 'rejected') return { n: null, status: 'rejected' as const, reason: outcome.reason, narration }
-    const prepared = await prepareImageRequests(tx, res.world, imageRequestsOf(res.events))
+    const themes = await planThemes(tx, res.world, res.events, { uid, settings, nowMs })
+    const imaged = await prepareImageRequests(tx, res.world, imageRequestsOf(res.events))
+    const prepared = { ...imaged, world: themes.apply(imaged.world) }
     const record: TurnRecord = {
       n: doc.logSeq,
       storyTurn: prepared.world.adventure.turn,

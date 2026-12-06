@@ -31,6 +31,7 @@ import { takeToken, waitPhrase } from './rateLimit'
  *   users/{uid}                      { quota: { day, turns, images: { day, count }, tts: { day, count } }, rate: { <name>: { tokens, atMs } }, lastCreatedAtMs? }
  *   users/{uid}/private/settings     SettingsDoc (owner-readable; written by updateSettings)
  *   ttsClips/{hash}                  voice clip cache (M8, server-only: callables/speech.ts)
+ *   themes/{hash}                    ThemeDoc (global character-theme cache, M9: functions/src/music/)
  *   assets/{hash}                    AssetDoc (global image cache, M3: functions/src/images/)
  *   recipes/{pairKey}                Recipe (global crafting cache, M5: callables/crafting.ts)
  */
@@ -46,6 +47,7 @@ export const refs = {
   asset: (id: string) => db().collection(COLLECTIONS.assets).doc(id),
   recipe: (pairKey: string) => db().collection(COLLECTIONS.recipes).doc(pairKey),
   settings: (uid: string) => refs.user(uid).collection(USER_PRIVATE.collection).doc(USER_PRIVATE.settings),
+  theme: (id: string) => db().collection(COLLECTIONS.themes).doc(id),
   ttsClip: (hash: string) => db().collection(COLLECTIONS.ttsClips).doc(hash),
 }
 

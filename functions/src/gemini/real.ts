@@ -17,6 +17,8 @@ import {
   type ImageGenerateRequest,
   type ImageResponse,
   type Message,
+  type MusicRequest,
+  type MusicResponse,
   type Part,
   type TextRequest,
   type TextResponse,
@@ -24,9 +26,18 @@ import {
   type TtsResponse,
 } from './types'
 
+/** The subset of an Interactions API result we read (SDK 3.7 `GoogleGenAIInteraction`, snake_case fields). */
+export interface InteractionLike {
+  output_audio?: { data?: string; mime_type?: string } | undefined
+  output_text?: string | undefined
+  steps?: Array<{ type?: string; content?: Array<{ type?: string; data?: string; mime_type?: string; text?: string }> }> | undefined
+}
+
 /** The part of the SDK client we use; injectable so the mapping is unit-testable offline. */
 export interface GenAIClientLike {
   models: { generateContent(params: GenerateContentParameters): Promise<GenerateContentResponse> }
+  /** Interactions API (music: Lyria is served only there, docs 2026-12-06). */
+  interactions?: { create(params: { model: string; input: string }): Promise<InteractionLike> }
 }
 
 const TOOL_MODE: Record<NonNullable<TextRequest['toolMode']>, FunctionCallingConfigMode> = {
@@ -50,7 +61,11 @@ export class RealGemini implements GeminiProvider {
       this.client = options.client
     } else {
       if (!options.apiKey) throw new GeminiError('GEMINI_API_KEY is empty', 'api_error')
-      this.client = new GoogleGenAI({ apiKey: options.apiKey })
+      const ai = new GoogleGenAI({ apiKey: options.apiKey })
+      this.client = {
+        models: ai.models,
+        interactions: { create: async (params) => (await ai.interactions.create({ model: params.model, input: params.input })) as InteractionLike },
+      }
     }
   }
 
@@ -136,6 +151,36 @@ export class RealGemini implements GeminiProvider {
     // Raw 16-bit PCM, e.g. "audio/L16;codec=pcm;rate=24000".
     const sampleRate = Number(/rate=(\d+)/.exec(mime)?.[1] ?? 24000)
     return { audio: pcmToWav(bytes, sampleRate), mimeType: 'audio/wav', sampleRate }
+  }
+
+  /**
+   * Character theme (M9). Lyria 3 Clip is called through the Interactions API exactly as the
+   * music-generation guide shows (checked 2026-12-06; see config/models.ts):
+   *   client.interactions.create({ model: 'lyria-3-clip-preview', input: '<prompt>' })
+   * → `output_audio.data` (base64 MP3, always 30 s). The API has no seed / duration /
+   * instrumental switch, so those live in the prompt. Not verified against the live API.
+   */
+  async generateMusic(req: MusicRequest): Promise<MusicResponse> {
+    const interactions = this.client.interactions
+    if (!interactions) throw new GeminiError('This client has no Interactions API (needed for music)', 'api_error')
+    let res: InteractionLike
+    try {
+      res = await interactions.create({ model: req.model ?? MODELS.music, input: req.prompt })
+    } catch (err) {
+      throw new GeminiError(`Music generation failed: ${err instanceof Error ? err.message : String(err)}`, 'api_error', err)
+    }
+    let audio = res.output_audio?.data ? res.output_audio : undefined
+    const texts: string[] = []
+    for (const step of res.steps ?? []) {
+      if (step.type !== 'model_output') continue
+      for (const block of step.content ?? []) {
+        if (block.type === 'audio' && block.data) audio ??= { data: block.data, ...(block.mime_type && { mime_type: block.mime_type }) }
+        else if (block.type === 'text' && block.text) texts.push(block.text)
+      }
+    }
+    if (!audio?.data) throw new GeminiError('Music model returned no audio', 'no_output')
+    const text = res.output_text ?? texts.join('\n')
+    return { audio: Buffer.from(audio.data, 'base64'), mimeType: audio.mime_type ?? 'audio/mpeg', ...(text && { text }) }
   }
 
   private async image(

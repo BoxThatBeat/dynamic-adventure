@@ -30,6 +30,8 @@ export const MODELS = {
   imageEdit: 'gemini-nano-banana-2.1',
   /** Character line read-out. */
   tts: 'gemini-3.8-flash-lite-tts',
+  /** Character theme music (M9): 30 s instrumental clips. See "music (M9)" below. */
+  music: 'lyria-3-clip-preview',
 } as const
 
 export type ModelRole = keyof typeof MODELS
@@ -64,6 +66,51 @@ export const NARRATOR_VOICES = {
   noir: { voice: 'Algenib', style: 'a weary hard-boiled detective, low and dry' },
   horror: { voice: 'Enceladus', style: 'hushed and slow, telling a ghost story' },
 } as const satisfies Record<string, { voice: string; style: string }>
+
+// ---------------------------------------------------------------- music (M9)
+
+/**
+ * Character themes with Google Lyria, checked 2026-12-06 in the official docs (not from memory;
+ * raw copies were read from the pages below; ai.google.dev/gemini-api/docs/* now redirects to
+ * aistudio.google.com/docs/*):
+ *   - https://aistudio.google.com/docs/music-generation        (how to call it, output)
+ *   - https://aistudio.google.com/docs/models/lyria-3-clip-preview
+ *   - https://aistudio.google.com/docs/pricing
+ *   - https://aistudio.google.com/docs/models                  (what "preview" means)
+ *   - https://aistudio.google.com/docs/deprecations, /changelog, /rate-limits, /terms
+ * Notes from those pages on that date:
+ *   - `lyria-3-clip-preview` ("Lyria 3 Clip"): short clips, loops, previews; ALWAYS 30 seconds;
+ *     MP3 output (the guide says 44.1 kHz stereo, the model card and changelog say 48 kHz stereo:
+ *     the encoder below accepts either). Released 2026-03-25, no shutdown date announced.
+ *   - Called only through the Interactions API: `client.interactions.create({ model, input })`
+ *     (REST POST /v1beta/interactions). The result has `output_audio.data` (base64) and
+ *     `output_text` (generated lyrics / structure). No request fields for seed, duration,
+ *     negative prompt, BPM or vocals: "Instrumental only, no vocals", tempo and key go in the
+ *     prompt. Results are not deterministic; single-turn only (no editing a clip).
+ *   - Price: $0.04 per clip (per request, not per second). **No free tier.** Not available for
+ *     Batch / Flex / Priority. Paid-tier prompts are not used to improve Google's products.
+ *   - Preview models may have tighter rate limits (shown in the AI Studio dashboard, not in the
+ *     docs) and can be deprecated with at least 2 weeks' notice.
+ *   - Every clip carries a SynthID audio watermark. Prompts naming specific artists or asking
+ *     for copyrighted lyrics are blocked by safety filters (our prompts never name artists).
+ *   - Terms (apply to the whole Gemini API, not only Lyria): users must be 18+, apps must not be
+ *     directed at under-18s; the Generative AI Prohibited Use Policy applies; apps serving the
+ *     EEA, Switzerland or the UK must use paid services only.
+ *   - Also official: `lyria-3-pro-preview` (full songs, $0.08, "previous generation") and
+ *     `lyria-3.5` (stable flagship, ~2-minute songs, MP3 or WAV, $0.08). Both are too long and
+ *     twice the price for a short character theme; `lyria-realtime-exp` is a streaming
+ *     (WebSocket) model for live music, not for cached clips.
+ *   - The Interactions API stores interactions server-side by default; we send exactly the
+ *     documented request (model + input) for the first live run. Not verified live.
+ */
+export const MUSIC_PRICE_PER_CLIP_USD = 0.04
+
+/**
+ * What is stored: mono MP3 at this bitrate (transcoded in the function, music/encode.ts), so a
+ * 30 s theme is about 240 kB instead of the model's stereo file. Long cache headers, public under
+ * assets/themes/.
+ */
+export const MUSIC_OUTPUT = { kbps: 64, maxSeconds: 30 } as const
 
 // ---------------------------------------------------------------- image output size (M3)
 

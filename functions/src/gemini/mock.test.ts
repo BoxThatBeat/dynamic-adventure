@@ -82,6 +82,19 @@ describe('MockGemini', () => {
     expect(await getGemini().generateImage({ prompt: 'p' })).toBe(fake)
     mock.reset()
     expect(mock.calls.image).toHaveLength(0)
-    expect(mock.pending()).toEqual({ text: 0, image: 0, edit: 0, tts: 0 })
+    expect(mock.pending()).toEqual({ text: 0, image: 0, edit: 0, tts: 0, music: 0 })
+  })
+})
+
+describe('MockGemini music (M9)', () => {
+  it('default tune per prompt, scriptable like the other kinds', async () => {
+    const mock = new MockGemini()
+    const a = await mock.generateMusic({ prompt: 'a' })
+    expect(a.mimeType).toBe('audio/wav')
+    expect((await mock.generateMusic({ prompt: 'a' })).audio.equals(a.audio)).toBe(true)
+    mock.queueMusic(new Error('quota'))
+    await expect(mock.generateMusic({ prompt: 'b' })).rejects.toThrow('quota')
+    expect(mock.calls.music.map((r) => r.prompt)).toEqual(['a', 'a', 'b'])
+    expect(mock.reset().calls.music).toEqual([])
   })
 })

@@ -61,6 +61,11 @@ export function wavToMp3(wav: Buffer, kbps = MP3_KBPS): EncodedAudio {
       mono[i] = Math.round(sum / channels)
     }
   }
+  return encodeMonoMp3(mono, sampleRate, kbps)
+}
+
+/** Encode mono 16-bit PCM as MP3 (also used for character themes, music/encode.ts). */
+export function encodeMonoMp3(mono: Int16Array, sampleRate: number, kbps = MP3_KBPS): EncodedAudio {
   const encoder = new Mp3Encoder(1, sampleRate, kbps)
   const chunks: Uint8Array[] = []
   const frame = 1152

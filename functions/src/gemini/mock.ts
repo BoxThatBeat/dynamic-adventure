@@ -6,6 +6,8 @@ import type {
   ImageEditRequest,
   ImageGenerateRequest,
   ImageResponse,
+  MusicRequest,
+  MusicResponse,
   Part,
   TextRequest,
   TextResponse,
@@ -33,18 +35,20 @@ interface Kinds {
   image: { req: ImageGenerateRequest; res: ImageResponse }
   edit: { req: ImageEditRequest; res: ImageResponse }
   tts: { req: TtsRequest; res: TtsResponse }
+  music: { req: MusicRequest; res: MusicResponse }
 }
 type Kind = keyof Kinds
 
 export class MockGemini implements GeminiProvider {
   readonly kind = 'mock' as const
 
-  readonly calls: { [K in Kind]: Kinds[K]['req'][] } = { text: [], image: [], edit: [], tts: [] }
+  readonly calls: { [K in Kind]: Kinds[K]['req'][] } = { text: [], image: [], edit: [], tts: [], music: [] }
   private queues: { [K in Kind]: Entry<Kinds[K]['req'], Kinds[K]['res']>[] } = {
     text: [],
     image: [],
     edit: [],
     tts: [],
+    music: [],
   }
   private handlers: { [K in Kind]?: (req: Kinds[K]['req'], n: number) => Kinds[K]['res'] | Promise<Kinds[K]['res']> } =
     {}
@@ -79,6 +83,14 @@ export class MockGemini implements GeminiProvider {
     this.queues.tts.push(...entries)
     return this
   }
+  queueMusic(...entries: Entry<MusicRequest, MusicResponse>[]): this {
+    this.queues.music.push(...entries)
+    return this
+  }
+  setMusicHandler(fn: (req: MusicRequest, n: number) => MusicResponse | Promise<MusicResponse>): this {
+    this.handlers.music = fn
+    return this
+  }
   setTextHandler(fn: (req: TextRequest, n: number) => MockTextReply | Promise<MockTextReply>): this {
     this.handlers.text = fn
     return this
@@ -102,6 +114,7 @@ export class MockGemini implements GeminiProvider {
       image: this.queues.image.length,
       edit: this.queues.edit.length,
       tts: this.queues.tts.length,
+      music: this.queues.music.length,
     }
   }
   reset(): this {
@@ -126,6 +139,9 @@ export class MockGemini implements GeminiProvider {
   }
   textToSpeech(request: TtsRequest): Promise<TtsResponse> {
     return this.dispatch('tts', request, defaultTts)
+  }
+  generateMusic(request: MusicRequest): Promise<MusicResponse> {
+    return this.dispatch('music', request, defaultMusic)
   }
 
   private async dispatch<K extends Kind>(
@@ -219,4 +235,40 @@ export function defaultTts(req: TtsRequest): TtsResponse {
     }
   }
   return { audio: pcmToWav(pcm, sampleRate), mimeType: 'audio/wav', sampleRate }
+}
+
+/** Pentatonic scale steps (semitones) for the mock tunes. */
+const PENTATONIC = [0, 2, 4, 7, 9, 12, 14, 16]
+
+/**
+ * Default music (M9): a short, audible, deterministic tune that differs per prompt, so themes
+ * are distinguishable in the emulator. 16 notes over about 5 s (24 kHz mono WAV): the prompt hash
+ * picks the key, tempo, melody and timbre (sine or softer square-ish), with a quiet bass drone.
+ */
+export function defaultMusic(req: MusicRequest): MusicResponse {
+  const sampleRate = 24000
+  const h = sha256('music', req.prompt)
+  const byte = (i: number) => parseInt(h.slice((i * 2) % 62, ((i * 2) % 62) + 2), 16)
+  const root = 196 * 2 ** ((byte(0) % 12) / 12) // G3 .. F#4
+  const noteSec = 0.24 + (byte(1) % 5) * 0.03
+  const square = byte(2) % 2 === 1
+  const notes = 16
+  const noteLen = Math.round(noteSec * sampleRate)
+  const total = noteLen * notes
+  const pcm = Buffer.alloc(total * 2)
+  for (let n = 0; n < notes; n++) {
+    const step = PENTATONIC[byte(3 + n) % PENTATONIC.length]!
+    const freq = root * 2 ** (step / 12)
+    for (let i = 0; i < noteLen; i++) {
+      const t = i / sampleRate
+      const env = Math.min(1, i / 240) * Math.exp((-3 * i) / noteLen)
+      const phase = 2 * Math.PI * freq * t
+      const tone = square ? Math.tanh(3 * Math.sin(phase)) * 0.6 : Math.sin(phase)
+      const g = n * noteLen + i
+      const drone = Math.sin((2 * Math.PI * (root / 2) * g) / sampleRate) * 0.25
+      const sample = Math.round((tone * env * 0.7 + drone * 0.5) * 7000)
+      pcm.writeInt16LE(Math.max(-32768, Math.min(32767, sample)), g * 2)
+    }
+  }
+  return { audio: pcmToWav(pcm, sampleRate), mimeType: 'audio/wav', text: `mock theme ${h.slice(0, 8)}` }
 }

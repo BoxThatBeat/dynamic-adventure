@@ -1,4 +1,4 @@
-import { DAILY_IMAGE_LIMIT, DAILY_TTS_LIMIT, DAILY_TURN_LIMIT } from '../config/limits'
+import { DAILY_IMAGE_LIMIT, DAILY_MUSIC_LIMIT, DAILY_TTS_LIMIT, DAILY_TURN_LIMIT } from '../config/limits'
 
 /** `users/{uid}.quota`: LLM-backed actions taken on one UTC day. */
 export interface TurnQuota {
@@ -102,4 +102,38 @@ export function refundTts(raw: unknown, day: string, units: number): TtsQuota | 
   const current = readTtsQuota(raw)
   if (!current || current.day !== day || current.count <= 0) return null
   return { day, count: Math.max(0, current.count - units) }
+}
+
+// ---------------------------------------------------------------- character themes (M9)
+
+/** `users/{uid}.quota.music`: new character themes caused on one UTC day. */
+export interface MusicQuota {
+  day: string
+  count: number
+}
+
+function readCounter(raw: unknown, key: 'images' | 'tts' | 'music'): { day: string; count: number } | null {
+  if (!raw || typeof raw !== 'object') return null
+  const c = (raw as Record<string, Partial<MusicQuota> | undefined>)[key]
+  return c && typeof c.day === 'string' && typeof c.count === 'number' ? { day: c.day, count: c.count } : null
+}
+
+/** Grant up to `wanted` new themes today (see allocateImages). */
+export function allocateMusic(raw: unknown, nowMs: number, wanted: number, limit = DAILY_MUSIC_LIMIT): { granted: number; quota: MusicQuota | null } {
+  const day = utcDay(nowMs)
+  const current = readCounter(raw, 'music')
+  const used = current && current.day === day ? current.count : 0
+  const granted = Math.max(0, Math.min(wanted, limit - used))
+  return { granted, quota: granted > 0 ? { day, count: used + granted } : null }
+}
+
+/** Used today, per daily counter, for a raw `users/{uid}.quota` (settings screen, M9). */
+export function usedToday(raw: unknown, nowMs: number): { turns: number; images: number; voice: number; music: number } {
+  const day = utcDay(nowMs)
+  const turns = readQuota(raw)
+  const count = (key: 'images' | 'tts' | 'music') => {
+    const c = readCounter(raw, key)
+    return c && c.day === day ? c.count : 0
+  }
+  return { turns: turns && turns.day === day ? turns.turns : 0, images: count('images'), voice: count('tts'), music: count('music') }
 }

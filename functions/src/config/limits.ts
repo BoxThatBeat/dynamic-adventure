@@ -79,6 +79,8 @@ export const RATE_LIMITS = {
   manage: { burst: 10, refillMs: 2_000 },
   /** updateSettings (toggles). */
   settings: { burst: 20, refillMs: 500 },
+  /** getAllowances (settings screen, read-only). */
+  allowances: { burst: 6, refillMs: 5_000 },
 } as const satisfies Record<string, { burst: number; refillMs: number }>
 
 export type RateLimitName = keyof typeof RATE_LIMITS
@@ -113,3 +115,33 @@ export const TTS_CALLABLE_TIMEOUT_SECONDS = 60
 
 /** Bumping this re-keys every voice clip (after changing voices, styles or encoding). */
 export const TTS_PIPELINE_VERSION = 1
+
+// ---------------------------------------------------------------- character themes (M9)
+
+/**
+ * New character themes (Lyria clips, $0.04 each, see config/models.ts) one player may cause per
+ * UTC day (`users/{uid}.quota.music`). Cache hits (the same character prompt in the same preset
+ * style, from any player) are free and not counted. Worst case $0.40 per player per day.
+ */
+export const DAILY_MUSIC_LIMIT = 10
+
+/**
+ * New themes one adventure may pay for (`adventure.themesRequested`); worst case $0.20 per
+ * adventure. Over either cap no theme is requested and the game simply stays quiet.
+ */
+export const MAX_THEMES_PER_ADVENTURE = 5
+
+/** Generation attempts per theme before it is left failed (a later request after the cooldown may retry). */
+export const MAX_THEME_ATTEMPTS = 3
+
+/** After this long a theme that used up its attempts may be tried again (attempts reset). */
+export const THEME_RETRY_COOLDOWN_MS = 6 * 60 * 60 * 1000
+
+/** A `generating` claim older than this is abandoned (crashed instance) and may be redone. */
+export const THEME_CLAIM_TTL_MS = 6 * 60 * 1000
+
+/** Timeout of the theme generation trigger; must stay below THEME_CLAIM_TTL_MS. */
+export const THEME_TRIGGER_TIMEOUT_SECONDS = 300
+
+/** Bumping this re-keys every theme (after changing the prompt builder, model or encoding). */
+export const MUSIC_PIPELINE_VERSION = 1

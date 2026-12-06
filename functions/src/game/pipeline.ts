@@ -20,6 +20,7 @@ import {
   truncate,
   type AdventureSetup,
   type CallOutcome,
+  type DrawOptions,
   type Character,
   type Orientation,
   type Preset,
@@ -81,6 +82,8 @@ export interface StoryTurnInput {
    */
   recipes?: RecipeLookup
   nowMs?: number
+  /** Paid picture edits the player's settings allow (M9 "Optional generation"); default all. */
+  draw?: DrawOptions
 }
 
 export type RecipeLookup = (pairKey: string) => Promise<Recipe | null>
@@ -122,7 +125,7 @@ export function storyRefusals(outcomes: readonly CallOutcome[]): string[] {
 }
 
 export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput): Promise<StoryTurnResult> {
-  const opts = { orientation: turn.orientation }
+  const opts = { orientation: turn.orientation, ...(turn.draw && { draw: turn.draw }) }
   const original = turn.world
   const preset = original.adventure.preset
   const started = startTurn(original, opts)

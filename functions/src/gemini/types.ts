@@ -118,12 +118,33 @@ export interface TtsResponse {
   sampleRate: number
 }
 
+export interface MusicRequest {
+  /** Defaults to MODELS.music. */
+  model?: string
+  /**
+   * Full text prompt. Lyria 3 Clip takes only a prompt (no seed, duration, negative prompt or
+   * vocals switch in the API, docs 2026-12-06): "instrumental only, no vocals" goes in the text.
+   */
+  prompt: string
+  tag?: string
+}
+
+export interface MusicResponse {
+  /** Encoded audio as returned (Lyria 3 Clip: MP3, 30 s, stereo; MockGemini: WAV). */
+  audio: Buffer
+  mimeType: string
+  /** Any text the model returned (Lyria returns lyrics / song structure). */
+  text?: string
+}
+
 export interface GeminiProvider {
   readonly kind: 'real' | 'mock'
   generateText(request: TextRequest): Promise<TextResponse>
   generateImage(request: ImageGenerateRequest): Promise<ImageResponse>
   editImage(request: ImageEditRequest): Promise<ImageResponse>
   textToSpeech(request: TtsRequest): Promise<TtsResponse>
+  /** A short instrumental clip (character themes, M9). */
+  generateMusic(request: MusicRequest): Promise<MusicResponse>
 }
 
 export class GeminiError extends Error {

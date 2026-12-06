@@ -1,0 +1,73 @@
+import { randomUUID } from 'node:crypto'
+import { ThemeDocSchema, type ThemeDoc } from '@adventure/shared'
+import { MODELS } from '../config/models'
+import { db } from '../firebase'
+import { refs } from '../game/store'
+import { getGemini, type GeminiProvider } from '../gemini'
+import { firebaseAssetStore, type AssetFileStore } from '../images/storage'
+import { encodeTheme } from './encode'
+import { themePaths } from './prompt'
+
+export interface ThemeJobDeps {
+  gemini: GeminiProvider
+  store: AssetFileStore
+  now: () => number
+}
+
+export function defaultThemeJobDeps(): ThemeJobDeps {
+  return { gemini: getGemini(), store: firebaseAssetStore(), now: Date.now }
+}
+
+export type ThemeJobResult = 'ready' | 'failed' | 'skipped'
+
+function parseTheme(data: unknown): ThemeDoc | null {
+  const parsed = ThemeDocSchema.safeParse(data)
+  return parsed.success ? parsed.data : null
+}
+
+/**
+ * Generate one `pending` theme (M9). Same discipline as runAssetJob: a transaction claims the
+ * doc (pending → generating, token, attempts + 1), so duplicate trigger deliveries are skipped;
+ * only the claim holder may complete or fail it. The clip is transcoded to a small mono MP3
+ * (encode.ts) and stored public and immutable at `assets/themes/{id}.mp3`.
+ */
+export async function runThemeJob(themeId: string, deps: ThemeJobDeps = defaultThemeJobDeps()): Promise<ThemeJobResult> {
+  const ref = refs.theme(themeId)
+  const token = randomUUID()
+  const claimed = await db().runTransaction(async (tx) => {
+    const doc = parseTheme((await tx.get(ref)).data())
+    if (!doc || doc.status !== 'pending') return null
+    const now = deps.now()
+    tx.update(ref, { status: 'generating', claim: { token, atMs: now }, attempts: doc.attempts + 1, error: null, updatedAtMs: now })
+    return doc
+  })
+  if (!claimed) return 'skipped'
+
+  try {
+    const res = await deps.gemini.generateMusic({ model: MODELS.music, prompt: claimed.prompt, tag: `theme:${themeId.slice(0, 8)}` })
+    const audio = await encodeTheme(res.audio, res.mimeType)
+    const path = themePaths.file(themeId)
+    const url = await deps.store.savePublic(path, audio.data, audio.mimeType)
+    const done = await db().runTransaction(async (tx) => {
+      const current = parseTheme((await tx.get(ref)).data())
+      if (current?.status !== 'generating' || current.claim?.token !== token) return false
+      tx.update(ref, {
+        status: 'ready',
+        file: { path, url, bytes: audio.data.length, durationMs: audio.durationMs, mimeType: audio.mimeType },
+        claim: null,
+        error: null,
+        updatedAtMs: deps.now(),
+      } satisfies Partial<ThemeDoc>)
+      return true
+    })
+    return done ? 'ready' : 'skipped'
+  } catch (err) {
+    const message = (err instanceof Error ? err.message : String(err)).slice(0, 500)
+    console.warn('theme generation failed', themeId, message)
+    await db().runTransaction(async (tx) => {
+      const current = parseTheme((await tx.get(ref)).data())
+      if (current?.status === 'generating' && current.claim?.token === token) tx.update(ref, { status: 'failed', error: message, claim: null, updatedAtMs: deps.now() })
+    })
+    return 'failed'
+  }
+}
