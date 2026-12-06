@@ -227,3 +227,51 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
   - "armour" / "disguise" on a friendly character changes their look; "unmask" switches back.
   - "burn" / "smash" / "flood" scars the room (fire, collapse, flood, vines, each once per room). Leave and come back to see
     the scar again.
+
+## M7 — endings and postcards
+
+- **Story length**: the storyteller is told to tell a three-act story over about 25–40 turns. The engine still decides when an
+  act may change and when the story may end (act 3, at least 4 turns in it, turn 25 or later). Acts are pushed on if the story
+  drags (after 13 turns in act 1, 16 in act 2). From turn 40 the storyteller is told to wrap up. **Assumption:** a story still
+  running at turn 45 is closed by the engine as a **bittersweet** ending (not mid-fight; at turn 50 even then), with an
+  epilogue from the narrator. Change `PACING.forceEndTurn` in `shared/src/game/balance.ts` to move it.
+- **Endings**: the storyteller can end as victory, bittersweet or tragedy; defeat only comes from the third death. The ending's
+  summary is the epilogue; the narrator gets a longer final turn for it.
+- **End screen**: outcome, epilogue, stats (turns, places, people met, fights, crafts, deaths), Postcard, Read the story, Start
+  a new adventure (or "Delete it and start a new adventure" when all 5 slots are used), Delete.
+- **Finished saves** are read-only: no more turns, actions or crafts. They stay on the saves screen marked "Finished" with the
+  outcome, still use a slot until deleted, and can be reopened to read the story or make the postcard again.
+- **Progress cue**: the header shows three act pips, "Act II · <act title>", and a 4-step tension meter (calm, uneasy, tense,
+  dire). It never shows titles of later acts. It says "Finale" once the ending is allowed or the wrap-up starts.
+- **Postcards** are drawn in the browser from pictures that already exist (no new image generation, no cost): up to 6 key
+  scenes (the opening and the ending always, then boss fights, act changes, peace, victories, deaths, room scars, new looks,
+  crafts, meetings, in that order of preference). Each scene shows the room and characters as they looked at that moment (scars
+  and new looks replayed from the turn log). Two sizes: phone 1080×1920 and wide 1920×1080. Share uses the phone's share sheet
+  where the browser supports sharing files; otherwise it downloads a PNG. Missing pictures become painted cards, and the dialog
+  says which are missing.
+- **Design choices you may want to change**:
+  - The "Finale" label in the progress cue, and showing tension at all.
+  - Postcard sizes (`POSTCARD_SIZE` in `src/lib/postcard/layout.ts`) and scene preferences (`KEY_SCENE_PRIORITY`,
+    `MAX_KEY_SCENES` in `shared/src/recap.ts`).
+  - Renaming a finished save is still allowed (it is your shelf).
+  - The server can still draw a finished room in the other orientation (`ensureOrientation`) when a finished save is opened on
+    a different device shape. That is one image edit per drawn scar, the same as during play.
+- **Storage CORS (needed in production for postcards)**: the canvas can only export pictures that the bucket serves with CORS
+  headers. The Storage emulator already sends them. For the real bucket, run once from the repo root (not run by me):
+
+  ```sh
+  gcloud storage buckets update gs://dynamic-adventure.firebasestorage.app --cors-file=cors.json
+  # or, with the older tool:
+  gsutil cors set cors.json gs://dynamic-adventure.firebasestorage.app
+  ```
+
+  `cors.json` allows GET/HEAD from `https://dynamic-adventure.web.app`, `https://dynamic-adventure.firebaseapp.com` and local
+  dev/preview ports (5173, 4173, 5000). Add any custom domain to it. Without this, postcards in production show painted cards
+  instead of pictures (the dialog notes the missing pictures); the rest of the game is unaffected.
+- **Emulator play** (demo storyteller): type "finish the quest" every turn to reach a victory at turn 25 (it advances the acts
+  and raises tension until the ending is allowed). "I sacrifice …" ends bittersweet, "we are too late" ends in tragedy,
+  "onward" moves the story on without ending. Doing nothing special for 45 turns gets the forced bittersweet ending.
+- **Not verified live**: no real Gemini call was made. Whether the real model paces acts well, ends inside the window, and
+  writes a good epilogue from the new prompts is untested; the guards keep the length inside 25–45 turns regardless. Web Share
+  with files was only checked as "not available, falls back to download" (headless Chromium); the share sheet on a real phone
+  is untested. The bucket CORS command was not run.
