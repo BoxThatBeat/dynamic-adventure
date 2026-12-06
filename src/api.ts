@@ -10,6 +10,8 @@ import {
   SpeakLineResponseSchema,
   TakeTurnResponseSchema,
   UpdateSettingsResponseSchema,
+  GetAllowancesResponseSchema,
+  type GetAllowancesResponse,
   type CallableName,
   type CraftItemsRequest,
   type CraftItemsResponse,
@@ -81,3 +83,6 @@ export const speakLine = (request: SpeakLineRequest): Promise<SpeakLineResponse>
 /** Change player settings (M8); returns the complete stored settings. */
 export const updateSettings = (request: UpdateSettingsRequest): Promise<UpdateSettingsResponse> =>
   invoke(CALLABLES.updateSettings, UpdateSettingsResponseSchema, request)
+
+/** Today's allowances, read-only (M9 settings screen). */
+export const getAllowances = (): Promise<GetAllowancesResponse> => invoke(CALLABLES.getAllowances, GetAllowancesResponseSchema, {})

@@ -2,6 +2,7 @@ import type { TurnRecord } from '@adventure/shared'
 import { useEffect, useMemo, useRef } from 'react'
 import { characterNames, makeNameOf, speechOf, type NameOf } from '../../lib/dialogue'
 import { prefersReducedMotion } from '../../lib/motion'
+import { useSettings } from '../../settings/settingsContext'
 import { Spinner } from '../Spinner'
 import { DiceResults } from './DiceResults'
 
@@ -24,7 +25,7 @@ function details(t: TurnRecord): string[] {
     .map((e) => e.summary)
 }
 
-function Entry({ t, names, nameOf }: { t: TurnRecord; names: Record<string, string>; nameOf: NameOf }) {
+function Entry({ t, names, nameOf, showDice }: { t: TurnRecord; names: Record<string, string>; nameOf: NameOf; showDice: boolean }) {
   const lines = details(t)
   const speech = speechOf(t)
   const to = t.input.to ? (names[t.input.to] ?? 'them') : null
@@ -49,7 +50,7 @@ function Entry({ t, names, nameOf }: { t: TurnRecord; names: Record<string, stri
       )}
       {t.input.kind === 'action' && <p className="self-end text-sm italic text-slate-400">{t.input.text}</p>}
       <p className="whitespace-pre-line leading-relaxed text-slate-100">{t.narration}</p>
-      <DiceResults events={t.events} nameOf={nameOf} />
+      {showDice && <DiceResults events={t.events} nameOf={nameOf} />}
       {speech.map((l) => (
         <p key={l.key} className="border-l-2 border-amber-400/60 pl-3 leading-relaxed text-slate-100" data-testid="log-speech">
           <span className="font-semibold text-amber-200">
@@ -79,9 +80,13 @@ export function StoryLog({ turns, pending, expanded, names: liveNames, earlier }
   const last = turns.at(-1)?.n
   const names = useMemo(() => ({ ...characterNames(turns), ...liveNames }), [turns, liveNames])
   const nameOf = useMemo(() => makeNameOf(names), [names])
+  // Player settings (M9): dice cards in the log, and following the newest entry.
+  const { showDice } = useSettings().settings.display
+  const { autoScroll } = useSettings().settings.play
   useEffect(() => {
+    if (!autoScroll) return
     endRef.current?.scrollIntoView?.({ block: 'end', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
-  }, [last, pending, expanded])
+  }, [last, pending, expanded, autoScroll])
   return (
     <ol className="flex flex-col gap-4" aria-label="Story log" aria-live="polite">
       {expanded && earlier && (
@@ -92,7 +97,7 @@ export function StoryLog({ turns, pending, expanded, names: liveNames, earlier }
         </li>
       )}
       {shown.map((t) => (
-        <Entry key={t.n} t={t} names={names} nameOf={nameOf} />
+        <Entry key={t.n} t={t} names={names} nameOf={nameOf} showDice={showDice} />
       ))}
       {pending && (
         <li className="flex flex-col gap-1.5" data-testid="log-pending">

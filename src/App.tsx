@@ -6,6 +6,7 @@ import { OfflineBanner } from './components/OfflineBanner'
 import { Spinner } from './components/Spinner'
 import { useRoute } from './lib/route'
 import { AudioBridge } from './settings/AudioBridge'
+import { DisplayBridge } from './settings/DisplayBridge'
 import { SettingsProvider } from './settings/SettingsProvider'
 import { SavesScreen } from './screens/SavesScreen'
 
@@ -13,6 +14,7 @@ import { SavesScreen } from './screens/SavesScreen'
 // so the saves screen (the signed-in home) starts fast on a phone.
 const GameScreen = lazy(() => import('./screens/GameScreen').then((m) => ({ default: m.GameScreen })))
 const NewGameScreen = lazy(() => import('./screens/NewGameScreen').then((m) => ({ default: m.NewGameScreen })))
+const SettingsScreen = lazy(() => import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })))
 
 function Loading() {
   return (
@@ -28,12 +30,15 @@ function Screens() {
   return (
     <SettingsProvider uid={user!.uid}>
       <AudioBridge />
+      <DisplayBridge />
       <div className="min-h-dvh bg-slate-950 text-slate-100">
         <Suspense fallback={<Loading />}>
           {route.name === 'play' ? (
             <GameScreen key={route.adventureId} adventureId={route.adventureId} openPostcard={!!route.postcard} />
           ) : route.name === 'new' ? (
             <NewGameScreen />
+          ) : route.name === 'settings' ? (
+            <SettingsScreen from={route.from ?? null} />
           ) : (
             <SavesScreen />
           )}

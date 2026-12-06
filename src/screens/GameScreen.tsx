@@ -10,7 +10,7 @@ import {
   type Character,
   type TurnVia,
 } from '@adventure/shared'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { craftItems, ensureOrientation, playerAction, takeTurn } from '../api'
 import { Spinner } from '../components/Spinner'
 import { CombatControls } from '../components/combat/CombatControls'
@@ -35,13 +35,16 @@ import { useObscuredInsets } from '../components/scene/useObscuredInsets'
 import { btn } from '../components/ui'
 import { useAdventureLive } from '../hooks/useAdventureLive'
 import { useFreshEntry } from '../hooks/useFreshEntry'
+import { useThemeMusic } from '../hooks/useThemeMusic'
 import { useVoiceReader } from '../hooks/useVoiceReader'
 import { activeEnemies, attackWeapon, combatEnding, deathNotice, healingItems, hitFeedback, newestEntry, pickTarget, turnOrder } from '../lib/combat'
 import { currentSpeech } from '../lib/dialogue'
 import { toCallError, type CallError } from '../lib/errors'
 import { IDLE, pruneSelection, usingItem, type HotbarSelection } from '../lib/hotbarSelection'
 import { useOrientation } from '../lib/orientation'
+import { hrefFor } from '../lib/route'
 import { useNow } from '../lib/time'
+import { useSettings } from '../settings/settingsContext'
 
 // The end screen and postcard (canvas drawing) load only when an adventure has ended (M8 code-split).
 const EndingFlow = lazy(() => import('../components/ending/EndingFlow').then((m) => ({ default: m.EndingFlow })))
@@ -79,6 +82,8 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const [logOpen, setLogOpen] = useState(() => localStorage.getItem(LOG_PREF_KEY) !== 'false')
   const { adventure, room, characters, fallen, turns } = live
   const now = useNow(5000)
+  const { settings } = useSettings()
+  const outlineHotspots = settings.display.hotspots === 'outlined'
 
   // M4 scene interactions: who the next line is addressed to, whose card is open, the Look
   // toggle for hidden hotspots, and speech bubbles the player closed.
@@ -130,6 +135,10 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
     roomId: room?.id ?? null,
     readOpening: !!adventure && adventure.logSeq === 1 && openedFresh.at - adventure.updatedAtMs < 120_000,
   })
+
+  // M9 character themes: who is here, whose theme is ready, fights, the end of the story.
+  const fighting = useMemo(() => (combat ? new Set(enemies.map((e) => e.id)) : null), [combat, enemies])
+  const theme = useThemeMusic({ characters, turns, fighting, ended: adventure?.status === 'ended' })
 
   useEffect(() => localStorage.setItem(LOG_PREF_KEY, String(logOpen)), [logOpen])
   // A weapon picked for a fight is not meant for the next typed line: entering or leaving a fight
@@ -291,7 +300,9 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   return (
     // Phone (portrait): the scene fills the whole screen behind a translucent header and a
     // bottom story sheet. Wide screens (desktop, phone in landscape): scene left, story right.
-    <div className="relative h-dvh overflow-hidden bg-slate-950 wide:grid wide:grid-cols-[minmax(0,1fr)_minmax(20rem,30rem)] wide:grid-rows-[auto_minmax(0,1fr)]">
+    <div
+      data-theme-playing={theme.playing ?? ''}
+      className="relative h-dvh overflow-hidden bg-slate-950 wide:grid wide:grid-cols-[minmax(0,1fr)_minmax(20rem,30rem)] wide:grid-rows-[auto_minmax(0,1fr)]">
       <header ref={headerRef} className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-slate-950/95 via-slate-950/70 to-transparent px-2 pb-5 pt-[max(0.375rem,env(safe-area-inset-top))] wide:static wide:col-span-2 wide:border-b wide:border-slate-800 wide:bg-none wide:bg-slate-950 wide:px-4 wide:pb-1.5">
         <a href="#/" className={btn.ghost} aria-label="Back to your adventures">
           ←<span className="hidden sm:inline">Saves</span>
@@ -325,7 +336,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
             {player.stats.hp}/{player.stats.maxHp}
           </span>
         </span>
-        {!ended && room && room.hotspots.length > 0 && (
+        {!ended && room && room.hotspots.length > 0 && !outlineHotspots && (
           // Reveals the room's hidden hotspots (touch screens have no hover).
           <button
             type="button"
@@ -341,7 +352,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
             <span className="hidden sm:inline">Look</span>
           </button>
         )}
-        <SoundMenu note={voice.limitNote} playing={!!voice.playingKey} onStop={voice.stop} />
+        <SoundMenu note={voice.limitNote} playing={!!voice.playingKey} onStop={voice.stop} settingsHref={hrefFor({ name: 'settings', from: adventureId })} />
         <button type="button" className={btn.ghost} aria-pressed={logOpen} aria-label={logOpen ? 'Hide log' : 'Show log'} onClick={() => setLogOpen((v) => !v)}>
           {/* Phones: an icon (the header is full); wider screens keep the words. */}
           <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 sm:hidden" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -369,7 +380,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
           spriteEffects={spriteEffects}
           below={
             !ended && room ? (
-              <HotspotLayer hotspots={room.hotspots} revealed={lookMode} disabled={busy} onActivate={tapHotspot} topInset={insets.top} usingItem={using?.name ?? null} />
+              <HotspotLayer hotspots={room.hotspots} revealed={lookMode || outlineHotspots} disabled={busy} onActivate={tapHotspot} topInset={insets.top} usingItem={using?.name ?? null} />
             ) : null
           }
         >
@@ -420,7 +431,8 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
 
       <section
         ref={sheetRef}
-        className={`absolute inset-x-0 bottom-0 z-10 flex flex-col rounded-t-2xl border-t border-slate-700/60 bg-slate-950/85 shadow-[0_-8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md ${logOpen ? 'h-[56dvh]' : 'max-h-[56dvh]'} wide:static wide:h-auto wide:max-h-none wide:min-h-0 wide:rounded-none wide:border-l wide:border-t-0 wide:border-slate-800 wide:bg-slate-950 wide:shadow-none wide:backdrop-blur-none`}
+        style={{ '--sheet-alpha': `${Math.round(settings.display.panelOpacity * 100)}%` } as CSSProperties}
+        className={`absolute inset-x-0 bottom-0 z-10 flex flex-col rounded-t-2xl border-t border-slate-700/60 bg-slate-950/(--sheet-alpha) shadow-[0_-8px_24px_rgba(0,0,0,0.35)] backdrop-blur-md ${logOpen ? 'h-[56dvh]' : 'max-h-[56dvh]'} wide:static wide:h-auto wide:max-h-none wide:min-h-0 wide:rounded-none wide:border-l wide:border-t-0 wide:border-slate-800 wide:bg-slate-950 wide:shadow-none wide:backdrop-blur-none`}
         aria-label="Story"
       >
         <div

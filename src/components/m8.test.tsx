@@ -54,10 +54,14 @@ describe('SoundMenu', () => {
     const settings = applySettingsPatch(DEFAULT_SETTINGS, {})
     render(
       <SettingsContext.Provider value={{ settings, ready: true, error: null, update }}>
-        <SoundMenu note="Voices are resting for today." />
+        <SoundMenu note="Voices are resting for today." settingsHref="#/settings/from/adv-1" />
       </SettingsContext.Provider>,
     )
-    await userEvent.click(screen.getByRole('button', { name: 'Sound: voices on' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Sound: on' }))
+    expect(screen.getByRole('switch', { name: /Character themes/ })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(screen.getByRole('switch', { name: /Character themes/ }))
+    expect(update).toHaveBeenLastCalledWith({ music: { themes: false } })
+    expect(screen.getByTestId('all-settings')).toHaveAttribute('href', '#/settings/from/adv-1')
     expect(screen.getByRole('switch', { name: /Character voices/ })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('switch', { name: /Narration voice/ })).toHaveAttribute('aria-checked', 'false')
     await userEvent.click(screen.getByRole('switch', { name: /Character voices/ }))

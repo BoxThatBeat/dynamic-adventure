@@ -8,18 +8,23 @@ class FakeMedia implements MediaLike {
   muted = false
   loop = false
   preload = ''
+  currentTime = 0
+  duration = NaN
+  paused = 0
   played: string[] = []
   private handlers: Record<string, (() => void)[]> = {}
   play() {
     this.played.push(this.src)
     return Promise.resolve()
   }
-  pause() {}
+  pause() {
+    this.paused++
+  }
   addEventListener(type: string, l: () => void) {
     ;(this.handlers[type] ??= []).push(l)
   }
   removeEventListener() {}
-  fire(type: 'ended' | 'error') {
+  fire(type: 'ended' | 'error' | 'timeupdate') {
     for (const l of this.handlers[type] ?? []) l()
   }
 }
@@ -183,5 +188,58 @@ describe('SpeechQueue', () => {
     q.retain((k) => Number(k.split(':')[0]) >= 4)
     await flush()
     expect(out.played).toEqual(['3:a.mp3', '4:c.mp3'])
+  })
+})
+
+describe('AudioEngine (M9 music additions)', () => {
+  it('duck lowers a channel under the others and restores it', () => {
+    vi.useFakeTimers()
+    const { e, media } = engine()
+    e.unlock()
+    const music = e.channel('music')
+    music.setVolume(0.5)
+    void music.play('t.mp3')
+    music.duck(0.3, 200)
+    vi.advanceTimersByTime(250)
+    expect(media[0]!.volume).toBeCloseTo(0.15)
+    music.duck(1, 0)
+    expect(media[0]!.volume).toBeCloseTo(0.5)
+    vi.useRealTimers()
+  })
+
+  it('fades out over the last part of a clip played with fadeOutAtEndMs', () => {
+    vi.useFakeTimers()
+    const { e, media } = engine()
+    e.unlock()
+    const music = e.channel('music')
+    void music.play('t.mp3', { fadeOutAtEndMs: 3000 })
+    const el = media[0]!
+    el.duration = 30
+    el.currentTime = 10
+    el.fire('timeupdate')
+    expect(el.volume).toBe(1)
+    el.currentTime = 28
+    el.fire('timeupdate')
+    vi.advanceTimersByTime(2100)
+    expect(el.volume).toBeLessThan(0.05)
+    vi.useRealTimers()
+  })
+
+  it('suspend pauses every playing channel and resume continues; plays made in the background wait', async () => {
+    const { e, media } = engine()
+    e.unlock()
+    const speech = e.channel('speech')
+    void speech.play('line.mp3')
+    e.setSuspended(true)
+    expect(media[0]!.paused).toBeGreaterThan(0)
+    expect(speech.suspended).toBe(true)
+    const music = e.channel('music')
+    const before = media[1]!.played.length
+    void music.play('theme.mp3', { fadeInMs: 1000 })
+    expect(media[1]!.played.length).toBe(before)
+    e.setSuspended(false)
+    expect(media[0]!.played.at(-1)).toBe('line.mp3')
+    expect(media[1]!.played.at(-1)).toBe('theme.mp3')
+    expect(music.suspended).toBe(false)
   })
 })

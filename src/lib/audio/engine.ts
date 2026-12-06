@@ -19,10 +19,13 @@ export interface MediaLike {
   muted: boolean
   loop: boolean
   preload: string
+  /** Seconds (real elements; fakes may omit them). Used to fade out just before a clip ends. */
+  currentTime?: number
+  duration?: number
   play(): Promise<void> | void
   pause(): void
-  addEventListener(type: 'ended' | 'error', listener: () => void): void
-  removeEventListener(type: 'ended' | 'error', listener: () => void): void
+  addEventListener(type: 'ended' | 'error' | 'timeupdate', listener: () => void): void
+  removeEventListener(type: 'ended' | 'error' | 'timeupdate', listener: () => void): void
 }
 
 /** 10 ms of silence (8 kHz mono WAV), played inside the first gesture to unlock each element. */
@@ -32,6 +35,8 @@ export const SILENT_WAV =
 export interface PlayOptions {
   /** Ramp the volume up from 0 over this long (music themes). */
   fadeInMs?: number
+  /** Ramp the volume down to 0 over the last this-many ms of the clip (M9 themes: no abrupt end). */
+  fadeOutAtEndMs?: number
   loop?: boolean
 }
 
@@ -41,6 +46,13 @@ export class AudioChannel {
   private gain = 1
   private finish: ((r: PlayResult) => void) | null = null
   private fadeTimer: ReturnType<typeof setInterval> | null = null
+  private fadeEnd: (() => void) | null = null
+  private duckGain = 1
+  private duckTimer: ReturnType<typeof setInterval> | null = null
+  private endFadeMs = 0
+  private endFading = false
+  /** Paused because the app went to the background (resumed when it comes back). */
+  suspended = false
   /** URL currently playing, or null. */
   playing: string | null = null
 
@@ -53,6 +65,7 @@ export class AudioChannel {
     this.el.preload = 'auto'
     this.el.addEventListener('ended', () => this.settle('ended'))
     this.el.addEventListener('error', () => this.settle('error'))
+    this.el.addEventListener('timeupdate', () => this.checkEndFade())
   }
 
   get volume(): number {
@@ -64,11 +77,83 @@ export class AudioChannel {
     this.apply()
   }
 
-  /** Effective volume (own × master × fade), muted when the engine is muted. */
+  /** Effective volume (own × master × fade × duck), muted when the engine is muted. */
   apply(): void {
     const m = this.engine.master
     this.el.muted = m.muted
-    this.el.volume = clamp01(this.ownVolume * m.volume * this.gain)
+    this.el.volume = clamp01(this.ownVolume * m.volume * this.gain * this.duckGain)
+  }
+
+  /** Current duck factor (1 = not ducked). */
+  get ducked(): number {
+    return this.duckGain
+  }
+
+  /** Lower (or restore) this channel under another one, ramped over `ms` (music under voices, M9). */
+  duck(factor: number, ms = 250): void {
+    const to = clamp01(factor)
+    if (this.duckTimer) clearInterval(this.duckTimer)
+    this.duckTimer = null
+    const from = this.duckGain
+    const steps = Math.max(1, Math.round(ms / 50))
+    if (ms <= 0 || from === to) {
+      this.duckGain = to
+      this.apply()
+      return
+    }
+    let i = 0
+    this.duckTimer = setInterval(() => {
+      i++
+      this.duckGain = from + ((to - from) * i) / steps
+      this.apply()
+      if (i >= steps) {
+        clearInterval(this.duckTimer!)
+        this.duckTimer = null
+      }
+    }, 50)
+  }
+
+  /** Near the end of a clip played with fadeOutAtEndMs: ramp down over what is left. */
+  private checkEndFade(): void {
+    if (!this.playing || !this.endFadeMs || this.endFading || this.suspended) return
+    const { currentTime, duration } = this.el
+    if (typeof currentTime !== 'number' || typeof duration !== 'number' || !Number.isFinite(duration) || duration <= 0) return
+    const leftMs = (duration - currentTime) * 1000
+    if (leftMs > this.endFadeMs) return
+    this.endFading = true
+    this.fade(0, Math.max(50, leftMs))
+  }
+
+  /** App went to the background: pause where we are (resume() continues). */
+  suspend(): void {
+    if (!this.playing || this.suspended) return
+    this.suspended = true
+    // Finish any running fade at once (a fade-out-then-stop stops now).
+    if (this.fadeTimer) {
+      const end = this.fadeEnd
+      this.clearFade()
+      end?.()
+      if (!this.playing) return
+    }
+    try {
+      this.el.pause()
+    } catch {
+      // ignore
+    }
+    this.engine.notify()
+  }
+
+  resume(): void {
+    if (!this.suspended) return
+    this.suspended = false
+    if (!this.playing) return
+    try {
+      const p = this.el.play()
+      if (p && typeof p.catch === 'function') p.catch(() => this.settle('error'))
+    } catch {
+      this.settle('error')
+    }
+    this.engine.notify()
   }
 
   /**
@@ -79,6 +164,9 @@ export class AudioChannel {
     this.stop()
     if (!this.engine.unlocked) return Promise.resolve('stopped')
     this.playing = url
+    this.suspended = false
+    this.endFadeMs = opts.fadeOutAtEndMs ?? 0
+    this.endFading = false
     this.el.loop = !!opts.loop
     this.el.src = url
     this.gain = opts.fadeInMs ? 0 : 1
@@ -86,6 +174,14 @@ export class AudioChannel {
     const done = new Promise<PlayResult>((resolve) => {
       this.finish = resolve
     })
+    if (this.engine.suspended) {
+      // In the background: keep it queued (resume() starts it when the app is back, without a fade).
+      this.suspended = true
+      this.gain = 1
+      this.apply()
+      this.engine.notify()
+      return done
+    }
     try {
       const started = this.el.play()
       if (started && typeof started.catch === 'function') started.catch(() => this.settle('error'))
@@ -119,6 +215,12 @@ export class AudioChannel {
     const from = this.gain
     const steps = Math.max(1, Math.round(ms / 50))
     let i = 0
+    const end = () => {
+      this.gain = to
+      this.apply()
+      then?.()
+    }
+    this.fadeEnd = end
     this.fadeTimer = setInterval(() => {
       i++
       this.gain = from + ((to - from) * i) / steps
@@ -133,6 +235,7 @@ export class AudioChannel {
   private clearFade(): void {
     if (this.fadeTimer) clearInterval(this.fadeTimer)
     this.fadeTimer = null
+    this.fadeEnd = null
   }
 
   private settle(result: PlayResult): void {
@@ -140,6 +243,10 @@ export class AudioChannel {
     this.finish = null
     if (!this.playing && !finish) return
     this.playing = null
+    this.suspended = false
+    this.endFadeMs = 0
+    this.endFading = false
+    this.clearFade()
     this.gain = 1
     finish?.(result)
     this.engine.notify()
@@ -170,6 +277,8 @@ export class AudioEngine {
   private readonly listeners = new Set<() => void>()
   private version = 0
   unlocked = false
+  /** Paused for the background (see setSuspended). New plays start paused too. */
+  suspended = false
   master = { muted: false, volume: 1 }
 
   constructor(private readonly createElement: () => MediaLike = defaultElement) {}
@@ -215,6 +324,22 @@ export class AudioEngine {
     for (const ch of this.channels.values()) ch.stop()
   }
 
+  /** The app went to the background (true) or came back (false): pause / resume every channel. */
+  setSuspended(suspended: boolean): void {
+    if (suspended === this.suspended) return
+    this.suspended = suspended
+    for (const ch of this.channels.values()) {
+      if (suspended) ch.suspend()
+      else ch.resume()
+    }
+    this.notify()
+  }
+
+  /** Name → channel, for observers (the theme player watches "speech" to duck "music"). */
+  has(name: string): boolean {
+    return this.channels.has(name)
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
@@ -237,7 +362,7 @@ function defaultElement(): MediaLike {
 
 /** No media support (SSR / some test environments): never plays. */
 function nullElement(): MediaLike {
-  return { src: '', volume: 1, muted: false, loop: false, preload: '', play: () => Promise.reject(new Error('no audio')), pause: () => {}, addEventListener: () => {}, removeEventListener: () => {} }
+  return { src: '', volume: 1, muted: false, loop: false, preload: '', currentTime: 0, duration: 0, play: () => Promise.reject(new Error('no audio')), pause: () => {}, addEventListener: () => {}, removeEventListener: () => {} }
 }
 
 /** The page's engine. */

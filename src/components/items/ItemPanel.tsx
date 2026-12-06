@@ -1,6 +1,7 @@
 import type { ClientPlayerAction, Item } from '@adventure/shared'
 import { useState } from 'react'
 import { IDLE, consumeVerb, itemStats, slotOf, startCombine, startMove, type HotbarSelection } from '../../lib/hotbarSelection'
+import { useSettings } from '../../settings/settingsContext'
 import { ItemIcon } from './ItemIcon'
 
 interface Props {
@@ -39,6 +40,8 @@ function CloseButton({ onClick, label = 'Close' }: { onClick: () => void; label?
  */
 export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCombine, inCombat, disabled }: Props) {
   const [confirmDrop, setConfirmDrop] = useState<string | null>(null)
+  // Player setting (M9): ask "Drop it here?" first (default) or drop at once.
+  const confirmDrops = useSettings().settings.play.confirmDrop
   if (selection.mode === 'idle') return null
   const item = hotbar[slotOf(hotbar, selection.itemId)]
   if (!item) return null
@@ -163,8 +166,13 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
             Move
           </button>
           {!inCombat && (
-            <button type="button" className={`${small} ml-auto`} disabled={disabled} onClick={() => setConfirmDrop(item.id)}>
-              Drop…
+            <button
+              type="button"
+              className={`${small} ml-auto`}
+              disabled={disabled}
+              onClick={() => (confirmDrops ? setConfirmDrop(item.id) : onAction({ kind: 'drop', itemId: item.id }))}
+            >
+              {confirmDrops ? 'Drop…' : 'Drop'}
             </button>
           )}
         </div>

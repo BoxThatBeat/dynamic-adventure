@@ -2,16 +2,33 @@ import { useSyncExternalStore } from 'react'
 
 const QUERY = '(prefers-reduced-motion: reduce)'
 
-function subscribe(onChange: () => void): () => void {
-  if (typeof window === 'undefined' || !window.matchMedia) return () => {}
-  const mq = window.matchMedia(QUERY)
-  mq.addEventListener?.('change', onChange)
-  return () => mq.removeEventListener?.('change', onChange)
+/**
+ * Reduced motion = the system setting OR the player's override (M9 setting "Reduce motion:
+ * always"). The override is also mirrored to `<html data-motion="reduce">` (DisplayBridge) so the
+ * CSS rules in index.css apply.
+ */
+let forced = false
+const overrideListeners = new Set<() => void>()
+
+export function setReducedMotionOverride(on: boolean): void {
+  if (forced === on) return
+  forced = on
+  for (const l of [...overrideListeners]) l()
 }
 
-const snapshot = () => (typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(QUERY).matches)
+function subscribe(onChange: () => void): () => void {
+  overrideListeners.add(onChange)
+  const mq = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(QUERY) : null
+  mq?.addEventListener?.('change', onChange)
+  return () => {
+    overrideListeners.delete(onChange)
+    mq?.removeEventListener?.('change', onChange)
+  }
+}
 
-/** True when the player asked the system for less motion (hit effects and fades are toned down). */
+const snapshot = () => forced || (typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(QUERY).matches)
+
+/** True when the player asked for less motion (system or game setting): hit effects and fades are toned down. */
 export function usePrefersReducedMotion(): boolean {
   return useSyncExternalStore(subscribe, snapshot, () => false)
 }

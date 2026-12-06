@@ -8,7 +8,7 @@ import { adventureDoc, turnRecord } from '../test/fixtures'
 import { firestoreMock } from '../test/firestoreMock'
 
 vi.mock('firebase/firestore', () => firestoreMock.module)
-vi.mock('../firebase', () => ({ db: {} }))
+vi.mock('../firebase', () => ({ db: {}, usingEmulators: false }))
 vi.mock('../lib/orientation', () => ({ useOrientation: () => 'portrait' }))
 const takeTurn = vi.fn<(req: unknown) => Promise<{ n: number; turn: number; narration: string; status: 'active' }>>(async () => ({ n: 9, turn: 4, narration: 'ok', status: 'active' }))
 const craftItems = vi.fn<(req: unknown) => Promise<unknown>>(async () => ({ status: 'crafted', n: 10, itemId: 'item-9-grapple', itemName: 'Grapple', cached: false, reason: null, narration: 'ok' }))

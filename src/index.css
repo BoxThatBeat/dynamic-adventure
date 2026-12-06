@@ -163,3 +163,31 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* Player setting "Reduce motion: always" (M9): the same treatment as the system setting above,
+   switched on by <html data-motion="reduce"> (DisplayBridge). */
+html[data-motion="reduce"] {
+  scroll-behavior: auto;
+}
+html[data-motion="reduce"] *,
+html[data-motion="reduce"] *::before,
+html[data-motion="reduce"] *::after {
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+html[data-motion="reduce"] .shimmer::after,
+html[data-motion="reduce"] .hit-flash,
+html[data-motion="reduce"] .hit-shake {
+  animation: none;
+}
+html[data-motion="reduce"] .hit-flash,
+html[data-motion="reduce"] .hit-shake {
+  opacity: 0;
+}
+html[data-motion="reduce"] .hit-float {
+  transform: translate(-50%, 0);
+  animation: hit-fade 1400ms linear forwards;
+}
+html[data-motion="reduce"] .sprite-fallen {
+  transition: none;
+}

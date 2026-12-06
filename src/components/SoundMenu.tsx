@@ -1,20 +1,21 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useSettings } from '../settings/settingsContext'
+import { Switch } from './settings/controls'
 import { btn } from './ui'
 
 /**
- * The in-game sound control (M8): one header button (speaker icon, crossed out when muted) that
- * opens a small panel with switches for character voices, narration and mute. Character voices
- * are on by default; this is the visible, one-tap-away way to turn them off. M9's settings
- * screen will offer the same settings (they live in useSettings()).
+ * The in-game quick panel (M8 sound menu, extended in M9): one header button (speaker icon,
+ * crossed out when muted) that opens switches for character themes, character voices,
+ * narration and mute, plus a link to the full settings screen. Themes and voices are on by
+ * default; this is the visible, one-tap-away way to turn them off.
  */
-export function SoundMenu({ note, onStop, playing }: { note?: string | null; onStop?: () => void; playing?: boolean }) {
+export function SoundMenu({ note, onStop, playing, settingsHref }: { note?: string | null; onStop?: () => void; playing?: boolean; settingsHref?: string }) {
   const { settings, update, error } = useSettings()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const panelId = useId()
   const muted = settings.audio.muted
-  const voicesOn = settings.voice.characters || settings.voice.narration
+  const voicesOn = settings.voice.characters || settings.voice.narration || settings.music.themes
 
   useEffect(() => {
     if (!open) return
@@ -28,7 +29,7 @@ export function SoundMenu({ note, onStop, playing }: { note?: string | null; onS
     }
   }, [open])
 
-  const label = muted ? 'Sound: muted' : voicesOn ? 'Sound: voices on' : 'Sound: voices off'
+  const label = muted ? 'Sound: muted' : voicesOn ? 'Sound: on' : 'Sound: voices and themes off'
   return (
     <div ref={ref} className="relative">
       <button type="button" className={btn.ghost} aria-label={label} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((v) => !v)} data-testid="sound-button">
@@ -51,9 +52,10 @@ export function SoundMenu({ note, onStop, playing }: { note?: string | null; onS
         <div
           id={panelId}
           role="group"
-          aria-label="Sound"
+          aria-label="Sound and settings"
           className="absolute right-0 top-full z-40 mt-1 w-72 max-w-[calc(100vw-1rem)] rounded-xl border border-slate-700 bg-slate-900 p-3 text-sm shadow-xl"
         >
+          <Switch label="Character themes" hint="Music when you meet named characters" checked={settings.music.themes} onChange={(v) => void update({ music: { themes: v } })} />
           <Switch label="Character voices" hint="Read what characters say aloud" checked={settings.voice.characters} onChange={(v) => void update({ voice: { characters: v } })} />
           <Switch label="Narration voice" hint="Also read the story text (longer)" checked={settings.voice.narration} onChange={(v) => void update({ voice: { narration: v } })} />
           <Switch label="Mute all sound" checked={muted} onChange={(v) => void update({ audio: { muted: v } })} />
@@ -63,6 +65,12 @@ export function SoundMenu({ note, onStop, playing }: { note?: string | null; onS
             </button>
           )}
           {note && <p className="mt-2 text-xs text-slate-300" role="status">{note}</p>}
+          {settingsHref && (
+            <a href={settingsHref} className="mt-2 flex min-h-11 items-center justify-between rounded-lg border-t border-slate-800 px-2 pt-2 text-slate-200 hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300" data-testid="all-settings">
+              <span>All settings</span>
+              <span aria-hidden="true">→</span>
+            </a>
+          )}
           {error && (
             <p className="mt-2 text-xs text-red-300" role="alert">
               {error}
@@ -71,19 +79,5 @@ export function SoundMenu({ note, onStop, playing }: { note?: string | null; onS
         </div>
       )}
     </div>
-  )
-}
-
-function Switch({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <button type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)} className="flex min-h-11 w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300">
-      <span className="flex-1">
-        <span className="block text-slate-100">{label}</span>
-        {hint && <span className="block text-xs text-slate-400">{hint}</span>}
-      </span>
-      <span aria-hidden="true" className={`relative h-6 w-10 shrink-0 rounded-full transition-colors ${checked ? 'bg-amber-500' : 'bg-slate-600'}`}>
-        <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[1.125rem]' : 'translate-x-0.5'}`} />
-      </span>
-    </button>
   )
 }

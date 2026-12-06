@@ -7,6 +7,7 @@ import { btn, input } from '../components/ui'
 import { toCallError, type CallError } from '../lib/errors'
 import { currentOrientation } from '../lib/orientation'
 import { navigate } from '../lib/route'
+import { useSettings } from '../settings/settingsContext'
 
 interface Props {
   /** Injected in tests. */
@@ -14,7 +15,10 @@ interface Props {
 }
 
 export function NewGameScreen({ create = createAdventure }: Props) {
-  const [preset, setPreset] = useState<Preset>('fantasy')
+  // Pre-selected from the player's settings (M9 "default preset").
+  const defaultPreset = useSettings().settings.play.defaultPreset
+  const [picked, setPreset] = useState<Preset | null>(null)
+  const preset = picked ?? defaultPreset
   const [premise, setPremise] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<CallError | null>(null)

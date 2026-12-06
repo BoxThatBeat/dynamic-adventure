@@ -1,0 +1,226 @@
+import type { PlayOptions, PlayResult } from './engine'
+
+/**
+ * Character theme playback (M9) on the audio engine's "music" channel. A pure state machine over
+ * a small engine interface, so every rule is unit-tested with a fake engine.
+ *
+ * Rules
+ *  - A *meeting* is a stretch of time in which a character is in the player's room. Entering a
+ *    room where they are, or them arriving, starts one; them leaving or the player moving on ends
+ *    it. Meeting the same character again (another room, another session) is a new meeting.
+ *  - At the start of a meeting their theme fades in (THEME_FADE_IN_MS) and plays through
+ *    THEME_PLAYS times, fading out over the last THEME_END_FADE_MS, then the room stays quiet
+ *    until the cast changes: no endless 30-second loop.
+ *  - If the theme is still being generated at the first meeting, it starts when it is ready,
+ *    as long as they are still there and the room has not already had its theme.
+ *  - One track at a time. Several themed characters present: the highest priority plays
+ *    (boss > the one who just spoke > merchant / ally / named npc > named enemy), ties by who was
+ *    met first. A playing theme is not interrupted by a newcomer unless the newcomer outranks it
+ *    by PREEMPT_MARGIN (a boss walking in); the old theme fades out first.
+ *  - When the character leaves or the player moves on, the theme fades out (THEME_FADE_OUT_MS).
+ *  - Fights: only themes of characters in the fight may play (the caller filters candidates);
+ *    a friendly character's theme fades out when a fight starts and is not replayed afterwards.
+ *  - Voices duck the music to DUCK_LEVEL while a line is read, and restore it after.
+ *  - Nothing plays before the first user gesture (the engine refuses; we start once unlocked),
+ *    nothing when themes are off / muted / the story has ended (`enabled: false`), and nothing
+ *    ever waits on a turn. The app going to the background is handled by the engine (paused,
+ *    resumed when it comes back).
+ */
+
+export const THEME_FADE_IN_MS = 1500
+export const THEME_FADE_OUT_MS = 1500
+export const THEME_END_FADE_MS = 3000
+export const THEME_DISABLE_FADE_MS = 600
+export const THEME_PLAYS = 2
+export const DUCK_LEVEL = 0.3
+export const PREEMPT_MARGIN = 2
+
+/** Priority weights (see the rules above). */
+export const THEME_PRIORITY = { boss: 5, merchant: 2, ally: 2, npc: 2, enemy: 1, spokeBonus: 1 } as const
+
+export interface MusicChannelLike {
+  playing: string | null
+  play(url: string, opts?: PlayOptions): Promise<PlayResult>
+  stop(fadeOutMs?: number): void
+  duck(factor: number, ms?: number): void
+}
+
+export interface ThemeEngineLike {
+  unlocked: boolean
+  channel(name: 'music'): MusicChannelLike
+  /** Whether a voice line is playing right now. */
+  speaking(): boolean
+  subscribe(listener: () => void): () => void
+}
+
+export interface ThemeCandidate {
+  characterId: string
+  /** null while the theme is still being generated. */
+  url: string | null
+  priority: number
+  /** Tie-break: lower first (when they were met). */
+  order: number
+}
+
+export interface ThemeScene {
+  /** Every character present in the player's room (meetings are tracked for all of them). */
+  present: readonly string[]
+  /** Who may play now (themed characters, filtered for fights by the caller). */
+  candidates: readonly ThemeCandidate[]
+  /** Themes on, not muted, story not ended. */
+  enabled: boolean
+}
+
+export interface ThemeSnapshot {
+  playing: string | null
+  plays: number
+  heard: string[]
+  ducked: boolean
+}
+
+type Timers = { setTimeout: (fn: () => void, ms: number) => unknown; clearTimeout: (id: unknown) => void }
+
+export class ThemePlayer {
+  private scene: ThemeScene = { present: [], candidates: [], enabled: false }
+  private current: { id: string; url: string; priority: number; plays: number } | null = null
+  private heard = new Set<string>()
+  private token = 0
+  private wasUnlocked: boolean
+  private ducked = false
+  private waitUntil = 0
+  private waitTimer: unknown = null
+  private readonly unsubscribe: () => void
+  private readonly listeners = new Set<() => void>()
+
+  constructor(
+    private readonly engine: ThemeEngineLike,
+    private readonly timers: Timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>) },
+    private readonly now: () => number = () => Date.now(),
+  ) {
+    this.wasUnlocked = engine.unlocked
+    this.unsubscribe = engine.subscribe(() => this.onEngine())
+  }
+
+  update(scene: ThemeScene): void {
+    this.scene = scene
+    this.tick()
+  }
+
+  snapshot(): ThemeSnapshot {
+    return { playing: this.current?.id ?? null, plays: this.current?.plays ?? 0, heard: [...this.heard], ducked: this.ducked }
+  }
+
+  /** Notified whenever what is playing changes (for UI / test hooks). */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  /** Leaving the game screen: fade out and stop listening. */
+  dispose(): void {
+    this.unsubscribe()
+    if (this.waitTimer) this.timers.clearTimeout(this.waitTimer)
+    if (this.current) this.stopCurrent(THEME_FADE_OUT_MS, false)
+    this.engine.channel('music').duck(1, 0)
+  }
+
+  private onEngine(): void {
+    const speaking = this.engine.speaking()
+    if (speaking !== this.ducked) {
+      this.ducked = speaking
+      this.engine.channel('music').duck(speaking ? DUCK_LEVEL : 1, speaking ? 200 : 600)
+      this.emit()
+    }
+    if (this.engine.unlocked && !this.wasUnlocked) {
+      this.wasUnlocked = true
+      this.tick()
+    }
+  }
+
+  private emit(): void {
+    for (const l of [...this.listeners]) l()
+  }
+
+  private tick(): void {
+    const { present, candidates, enabled } = this.scene
+    const here = new Set(present)
+    // A meeting ends when the character is no longer here: the next one plays again.
+    for (const id of [...this.heard]) if (!here.has(id)) this.heard.delete(id)
+
+    const cur = this.current
+    if (cur) {
+      if (!enabled) return this.stopCurrent(THEME_DISABLE_FADE_MS, false)
+      if (!here.has(cur.id)) return this.stopCurrent(THEME_FADE_OUT_MS, false, true)
+      const still = candidates.find((c) => c.characterId === cur.id)
+      if (!still) return this.stopCurrent(THEME_FADE_OUT_MS, true, true)
+      const best = this.best()
+      if (best && best.characterId !== cur.id && best.priority >= cur.priority + PREEMPT_MARGIN) return this.stopCurrent(THEME_FADE_OUT_MS, true, true)
+      return
+    }
+    if (!enabled || !this.engine.unlocked) return
+    const remaining = this.waitUntil - this.now()
+    if (remaining > 0) {
+      // Let the previous theme finish fading out before the next one starts.
+      if (!this.waitTimer) {
+        this.waitTimer = this.timers.setTimeout(() => {
+          this.waitTimer = null
+          this.tick()
+        }, remaining)
+      }
+      return
+    }
+    const best = this.best()
+    if (best?.url) this.start(best)
+  }
+
+  private best(): ThemeCandidate | null {
+    const ready = this.scene.candidates.filter((c) => c.url && !this.heard.has(c.characterId))
+    ready.sort((a, b) => b.priority - a.priority || a.order - b.order || a.characterId.localeCompare(b.characterId))
+    return ready[0] ?? null
+  }
+
+  private start(c: ThemeCandidate): void {
+    this.current = { id: c.characterId, url: c.url!, priority: c.priority, plays: 1 }
+    this.playOnce()
+    this.emit()
+  }
+
+  private playOnce(): void {
+    const cur = this.current!
+    const token = ++this.token
+    const last = cur.plays >= THEME_PLAYS
+    const opts: PlayOptions = { ...(cur.plays === 1 && { fadeInMs: THEME_FADE_IN_MS }), ...(last && { fadeOutAtEndMs: THEME_END_FADE_MS }) }
+    void this.engine
+      .channel('music')
+      .play(cur.url, opts)
+      .then((result) => {
+        if (token !== this.token || this.current?.id !== cur.id) return
+        if (result === 'ended' && cur.plays < THEME_PLAYS) {
+          cur.plays++
+          this.playOnce()
+          this.emit()
+          return
+        }
+        // Played through (or failed, or stopped from outside: mute, stop all): the room goes
+        // quiet until the cast changes.
+        for (const id of this.scene.present) this.heard.add(id)
+        this.heard.add(cur.id)
+        this.current = null
+        this.emit()
+        this.tick()
+      })
+  }
+
+  /** Stop the current theme (fading); `markHeard`: don't replay it in this meeting. */
+  private stopCurrent(fadeMs: number, markHeard: boolean, retick = false): void {
+    const cur = this.current
+    if (!cur) return
+    this.token++
+    this.current = null
+    if (markHeard) this.heard.add(cur.id)
+    this.engine.channel('music').stop(fadeMs)
+    this.waitUntil = this.now() + fadeMs
+    this.emit()
+    if (retick) this.tick()
+  }
+}
