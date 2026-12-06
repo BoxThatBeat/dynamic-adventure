@@ -29,6 +29,7 @@ beforeAll(async () => {
     await setDoc(doc(db, 'recipes/a+b'), { result: 'c' })
     await setDoc(doc(db, 'users/alice'), { quota: 1 })
     await uploadString(ref(ctx.storage(), 'assets/h1.png'), 'png')
+    await uploadString(ref(ctx.storage(), 'asset-sources/h1'), 'raw model output')
   })
 })
 
@@ -92,5 +93,10 @@ describe('storage rules', () => {
     const alice = env.authenticatedContext('alice').storage()
     await assertFails(uploadString(ref(alice, 'assets/evil.png'), 'x'))
     await assertFails(uploadString(ref(alice, 'other/file.txt'), 'x'))
+  })
+
+  it('raw model outputs kept for edits (asset-sources/) are private (M3)', async () => {
+    await assertFails(getBytes(ref(env.unauthenticatedContext().storage(), 'asset-sources/h1')))
+    await assertFails(getBytes(ref(env.authenticatedContext('alice').storage(), 'asset-sources/h1')))
   })
 })

@@ -1,7 +1,8 @@
 rules_version = '2';
 
 // Generated images/audio are uploaded by Cloud Functions (Admin SDK) under assets/.
-// Anyone may read them; no client may write anywhere.
+// Anyone may read them; no client may write anywhere. The raw model outputs kept as edit
+// sources (asset-sources/) fall under the final deny-all rule: server-only.
 service firebase.storage {
   match /b/{bucket}/o {
     match /assets/{allPaths=**} {

@@ -1,4 +1,5 @@
-import { pcmToWav, sha256, solidPng } from './media'
+import { pcmToWav, sha256 } from './media'
+import { mockBackground, mockChromaSubject, mockEdit, requestedKey } from './mockArt'
 import type {
   FunctionCall,
   GeminiProvider,
@@ -21,6 +22,8 @@ import type {
  *   - `setTextHandler(fn)` — answers every call once the queue is empty.
  *   - Otherwise built-in deterministic defaults are used (see below).
  * Every request is recorded in `calls.<kind>` for assertions. `reset()` clears everything.
+ * Default images are real-size placeholder art (mockArt.ts): backgrounds, or a figure on a flat
+ * chroma colour when the prompt asks for one; edits add a visible mark to the source.
  */
 export type MockTextReply = Partial<TextResponse>
 type Entry<Req, Res> = Res | Error | ((req: Req, callIndex: number) => Res | Promise<Res>)
@@ -128,7 +131,7 @@ export class MockGemini implements GeminiProvider {
   private async dispatch<K extends Kind>(
     kind: K,
     req: Kinds[K]['req'],
-    fallback: (req: Kinds[K]['req']) => Kinds[K]['res'],
+    fallback: (req: Kinds[K]['req']) => Kinds[K]['res'] | Promise<Kinds[K]['res']>,
   ): Promise<Kinds[K]['res']> {
     const list = this.calls[kind] as Kinds[K]['req'][]
     const n = list.length
@@ -178,20 +181,22 @@ function defaultText(req: TextRequest): MockTextReply {
   return { text: `[mock] ${lastUserText(req)}`.trim(), functionCalls: [] }
 }
 
-function colourFrom(hash: string): [number, number, number, number] {
-  return [parseInt(hash.slice(0, 2), 16), parseInt(hash.slice(2, 4), 16), parseInt(hash.slice(4, 6), 16), 255]
-}
-
-/** Default: 16x16 PNG whose colour derives from the prompt; transparent border for sprites. */
+/**
+ * Default image: deterministic art at the real 1K size for the aspect ratio (see mockArt.ts).
+ * A prompt asking for a flat #FF00FF / #00FF00 background gets a figure (or item) on that key
+ * colour, so chroma keying runs exactly as with the real model.
+ */
 function defaultImage(req: ImageGenerateRequest): ImageResponse {
   const hash = sha256('image', req.prompt)
-  const sprite = /\b(sprite|transparent|character|item)\b/i.test(req.prompt)
-  return { image: { mimeType: 'image/png', data: solidPng(16, 16, colourFrom(hash), sprite) }, text: `mock:${hash.slice(0, 12)}` }
+  const key = requestedKey(req.prompt)
+  const data = key ? mockChromaSubject(req.prompt, req.aspectRatio, key) : mockBackground(req.prompt, req.aspectRatio)
+  return { image: { mimeType: 'image/png', data }, text: `mock:${hash.slice(0, 12)}` }
 }
 
-function defaultEdit(req: ImageEditRequest): ImageResponse {
+/** Default edit: the source image with a visible mark (scorch on backgrounds, slash on sprites). */
+async function defaultEdit(req: ImageEditRequest): Promise<ImageResponse> {
   const hash = sha256('edit', req.prompt, req.image.data)
-  return { image: { mimeType: 'image/png', data: solidPng(16, 16, colourFrom(hash)) }, text: `mock:${hash.slice(0, 12)}` }
+  return { image: { mimeType: 'image/png', data: await mockEdit(req.prompt, req.image) }, text: `mock:${hash.slice(0, 12)}` }
 }
 
 /** Default: silent 24 kHz mono WAV, 40 ms per character (max 10 s). */

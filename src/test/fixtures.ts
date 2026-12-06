@@ -34,6 +34,7 @@ export function adventureDoc(overrides: Partial<AdventureDoc> = {}): AdventureDo
     logSeq: 4,
     lock: null,
     lastError: null,
+    thumbnailAssetId: null,
     ...overrides,
   }
 }

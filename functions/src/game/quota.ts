@@ -1,4 +1,4 @@
-import { DAILY_TURN_LIMIT } from '../config/limits'
+import { DAILY_IMAGE_LIMIT, DAILY_TURN_LIMIT } from '../config/limits'
 
 /** `users/{uid}.quota`: LLM-backed actions taken on one UTC day. */
 export interface TurnQuota {
@@ -34,4 +34,42 @@ export function refundQuota(raw: unknown, day: string): TurnQuota | null {
   const current = readQuota(raw)
   if (!current || current.day !== day || current.turns <= 0) return null
   return { day, turns: current.turns - 1 }
+}
+
+// ---------------------------------------------------------------- images (M3)
+
+/** `users/{uid}.quota.images`: new images (cache misses) caused on one UTC day. */
+export interface ImageQuota {
+  day: string
+  count: number
+}
+
+function readImageQuota(raw: unknown): ImageQuota | null {
+  if (!raw || typeof raw !== 'object') return null
+  const images = (raw as { images?: Partial<ImageQuota> }).images
+  return images && typeof images.day === 'string' && typeof images.count === 'number' ? { day: images.day, count: images.count } : null
+}
+
+/** Images still allowed today for a raw `users/{uid}.quota` value. */
+export function imagesLeft(raw: unknown, nowMs: number, limit = DAILY_IMAGE_LIMIT): number {
+  const day = utcDay(nowMs)
+  const current = readImageQuota(raw)
+  return Math.max(0, limit - (current && current.day === day ? current.count : 0))
+}
+
+/**
+ * Grant up to `wanted` new images today. Returns how many were granted and the quota to store
+ * (`null` when nothing changes). Resets each UTC day.
+ */
+export function allocateImages(
+  raw: unknown,
+  nowMs: number,
+  wanted: number,
+  limit = DAILY_IMAGE_LIMIT,
+): { granted: number; quota: ImageQuota | null } {
+  const day = utcDay(nowMs)
+  const current = readImageQuota(raw)
+  const used = current && current.day === day ? current.count : 0
+  const granted = Math.max(0, Math.min(wanted, limit - used))
+  return { granted, quota: granted > 0 ? { day, count: used + granted } : null }
 }

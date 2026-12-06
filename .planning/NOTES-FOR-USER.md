@@ -83,3 +83,36 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
 
 ## Orchestrating session, after M2
 - The integration test for two simultaneous turns failed about half the time. Cause: the losing request's transaction could be retried after the winner had finished, and without a turn number it was then played as a second turn. The real client always sends the turn number it expects, so it is refused as stale; the test now does the same. A client that omits `expectedTurn` can still double-play a duplicated submit.
+
+## M3 — images
+
+- **Not verified live**: no real Gemini call was made. All images in tests and in the emulator come from MockGemini. The request
+  shape (`generationConfig.imageConfig: { aspectRatio, imageSize: '1K' }`, edits sending the source PNG inline) follows the
+  Gemini image docs as read on 2026-12-06, but the first live run may need small fixes.
+- **Cost estimate** (Nano Banana 2.1 list prices from the same docs): a 1K image is about 1120 output tokens ≈ **$0.034 per
+  generated image**. An edit (scar, sprite variant) adds the input image, ≈ **$0.035**. Cache hits cost nothing. A new adventure
+  usually needs about 3–6 images (first room, one or two characters, a few item icons); each new room adds 1, and each scar or
+  variant adds 1. Rotating a device the first time redraws the room chain for the other orientation. 2K and 4K are never
+  requested; the cap is one constant (`MAX_IMAGE_SIZE` in `functions/src/config/models.ts`) with a test. There is no cheaper
+  512 tier on this model (it exists only on a pricier one).
+- **Daily image limit**: 60 generations per player per UTC day (`DAILY_IMAGE_LIMIT` in `functions/src/config/limits.ts`), so at
+  most ≈ $2 per player per day. Only cache misses count. Failed generations are not refunded (each attempt is a real model
+  call); an asset gets 3 attempts, then a 6-hour cooldown. Over the limit the story continues: missing pictures show
+  placeholders with "Daily picture limit reached…", and they are drawn when the player (or anyone else who needs the same
+  image) asks again after the reset.
+- **Transparency is a chroma key**: Gemini cannot output transparent PNGs, so sprites and icons are drawn on flat magenta (green
+  if the description mentions pinkish colours) and keyed out with sharp. It works well on the synthetic test images and the mock
+  art. Real model output may be less flat (shadows, gradients, magenta tints on the subject). If so, adjust the thresholds in
+  `chroma.ts` or the wording in `images/prompts.ts`, then bump `ASSET_PIPELINE_VERSION`. Badly keyed images are marked failed
+  and retried rather than shown.
+- **Sprites are trimmed to their content and drawn at a fixed height** (`SPRITE_HEIGHT` × slot scale), so a rat and a giant are
+  shown at roughly human size. If scale per character matters, the engine needs a size field (not in M1's schema).
+- **Phone layout**: the scene fills the screen behind a translucent header and the story sheet, which covers the lower half.
+  Portrait backgrounds are therefore prompted to keep the lower half simple, and characters stand at about 45–50% height.
+  Hotspots from M1 still use the same coordinates for both orientations; M4 should check them against real portrait art.
+- **Deviation from the plan wording**: generation runs from an `onDocumentWritten` trigger on `assets/{id}` (acts only on
+  `pending`), not `onDocumentCreated`, so retries and "parent finished" wake-ups reuse the same trigger. The emulator needs
+  `functions/.secret.local` (`GEMINI_API_KEY=unused`, gitignored) to load the trigger without a secret warning.
+- Raw model output is kept privately at `asset-sources/{id}` (needed as edit input); only the processed WebP files under
+  `assets/` are public. Image files are immutable with one-year cache headers; there is no cleanup of unused assets yet.
+- `npm run test:integration` now starts the Storage emulator as well (`--only firestore,storage`).

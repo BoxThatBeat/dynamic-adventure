@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react'
 import { timeAgo } from '../lib/time'
 import type { SaveSummary } from '../hooks/useSaves'
 import { ConfirmDialog } from './ConfirmDialog'
+import { AssetThumb } from './scene/AssetThumb'
 import { btn, input } from './ui'
 
 interface Props {
@@ -14,7 +15,7 @@ interface Props {
   now?: number
 }
 
-/** The signed-in home: up to MAX_SAVES slots plus "New adventure". Thumbnails arrive with M3. */
+/** The signed-in home: up to MAX_SAVES slots (with a thumbnail of the current room) plus "New adventure". */
 export function SaveList({ saves, onResume, onNew, onRename, onDelete, now }: Props) {
   const full = saves.length >= MAX_SAVES
   const [renaming, setRenaming] = useState<string | null>(null)
@@ -112,7 +113,8 @@ function SaveCard({ save, now, renaming, onResume, onStartRename, onCancelRename
   const a = save.adventure
   const ended = a.status === 'ended'
   return (
-    <article className="flex h-full flex-col gap-3 rounded-xl border border-slate-700 bg-slate-900/80 p-4" aria-label={a.title}>
+    <article className="flex h-full flex-col gap-3 overflow-hidden rounded-xl border border-slate-700 bg-slate-900/80 p-4" aria-label={a.title}>
+      <AssetThumb assetId={a.thumbnailAssetId} preset={a.preset} className="-mx-4 -mt-4 aspect-[16/7] sm:aspect-[16/8]" />
       {renaming ? (
         <RenameForm initial={a.title} onCancel={onCancelRename} onSave={onRename} />
       ) : (

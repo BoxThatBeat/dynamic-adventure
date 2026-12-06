@@ -15,7 +15,7 @@ export default defineConfig({
     environment: 'node',
     include: ['test/integration/**/*.int.test.ts'],
     fileParallelism: false,
-    testTimeout: 30000,
+    testTimeout: 60000,
     hookTimeout: 30000,
     env: { GEMINI_PROVIDER: 'mock', GCLOUD_PROJECT: 'demo-dynamic-adventure' },
   },

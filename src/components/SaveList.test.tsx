@@ -1,9 +1,15 @@
 import { AdventureDocSchema, MAX_SAVES } from '@adventure/shared'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { assetDoc } from '../test/assetFixtures'
+import { firestoreMock } from '../test/firestoreMock'
 import { adventureDoc } from '../test/fixtures'
-import { SaveList } from './SaveList'
+
+vi.mock('firebase/firestore', () => firestoreMock.module)
+vi.mock('../firebase', () => ({ db: {} }))
+
+const { SaveList } = await import('./SaveList')
 
 const saves = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `a${i}`, adventure: adventureDoc({ title: `Story ${i}`, turn: i }) }))
 
@@ -65,5 +71,14 @@ describe('SaveList', () => {
     await userEvent.type(field, '  Bells  ')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(p.onRename).toHaveBeenCalledWith('a0', 'Bells')
+  })
+
+  it('shows a thumbnail of the current room (the small server-made preview)', () => {
+    const { container } = render(
+      <SaveList saves={[{ id: 'a1', adventure: adventureDoc({ thumbnailAssetId: 'thumb-1' }) }]} onResume={vi.fn<(id: string) => void>()} onNew={vi.fn<() => void>()} onRename={vi.fn<(id: string, t: string) => Promise<void>>()} onDelete={vi.fn<(id: string) => Promise<void>>()} />,
+    )
+    expect(container.querySelector('img')).toBeNull()
+    act(() => firestoreMock.emit('assets/thumb-1', assetDoc('thumb-1')))
+    expect(container.querySelector('img')).toHaveAttribute('src', 'https://img.test/thumb-1-thumb.webp')
   })
 })

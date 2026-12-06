@@ -30,6 +30,12 @@ export const AdventureDocSchema = AdventureSchema.extend({
   logSeq: z.int().min(0),
   lock: TurnLockSchema.nullable(),
   lastError: TurnErrorSchema.nullable(),
+  /**
+   * Asset id of the current room's background as last shown (landscape preferred, else
+   * portrait); the saves screen shows its thumbnail. Written with every save (M3); null on
+   * saves from before M3 until their next step.
+   */
+  thumbnailAssetId: z.string().nullable().default(null),
 })
 export type AdventureDoc = z.infer<typeof AdventureDocSchema>
 

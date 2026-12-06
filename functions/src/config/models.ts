@@ -36,3 +36,59 @@ export type ModelRole = keyof typeof MODELS
 
 /** Default prebuilt voice (others listed in the TTS docs: Puck, Zephyr, Charon, Fenrir, Aoede…). */
 export const DEFAULT_TTS_VOICE = 'Kore'
+
+// ---------------------------------------------------------------- image output size (M3)
+
+/**
+ * Output size tiers the image API accepts (`imageConfig.imageSize` on generateContent; the
+ * Interactions API calls it `image_size`). Uppercase K is required: "1k" is rejected.
+ * Checked 2026-12-06 in https://aistudio.google.com/docs/image-generation ("Aspect ratios and
+ * image size") and https://aistudio.google.com/docs/pricing:
+ *   - gemini-nano-banana-2.1 supports 1K, 2K and 4K. The 512px tier exists only on
+ *     gemini-3.1-flash-image, and that model costs more per 0.5K image ($0.045) than Nano
+ *     Banana 2.1 does per 1K image ($0.0336), so sprites and icons also use 1K and are
+ *     downscaled server-side (see ASSET_OUTPUT below).
+ *   - Every tier costs the same tokens regardless of aspect ratio: 1K = 1120 output tokens
+ *     ($0.0336), 2K = 1680 ($0.0504), 4K = 2520 ($0.113) at $30 / 1M image output tokens.
+ *   - Input images for edits are billed as input ($1.50 / 1M tokens): about $0.002 per edit.
+ */
+export const IMAGE_SIZE_TIERS = ['1K', '2K', '4K'] as const
+export type ImageSizeTier = (typeof IMAGE_SIZE_TIERS)[number]
+
+/**
+ * THE resolution cap. Every image request (generate and edit) is sent with exactly this size.
+ * Never raise it: screens above HD upscale with CSS `object-fit: cover` instead.
+ */
+export const MAX_IMAGE_SIZE: ImageSizeTier = '1K'
+
+/** Pixel size the model returns at 1K, per aspect ratio (same docs table, Nano Banana 2.1). */
+export const IMAGE_DIMENSIONS_1K = {
+  '1:1': { width: 1024, height: 1024 },
+  '3:4': { width: 896, height: 1200 },
+  '4:3': { width: 1200, height: 896 },
+  '9:16': { width: 768, height: 1376 },
+  '16:9': { width: 1376, height: 768 },
+} as const
+
+/** Longest edge any requested image may have (1K tier, 16:9 / 9:16). */
+export const MAX_IMAGE_LONG_EDGE = 1376
+
+/** Clamp a requested tier to MAX_IMAGE_SIZE (callers may ask for less, never for more). */
+export function capImageSize(requested?: string): ImageSizeTier {
+  const cap = IMAGE_SIZE_TIERS.indexOf(MAX_IMAGE_SIZE)
+  const index = IMAGE_SIZE_TIERS.indexOf(requested as ImageSizeTier)
+  return IMAGE_SIZE_TIERS[index < 0 ? cap : Math.min(index, cap)]!
+}
+
+/**
+ * What is stored after generation (bounding box in px, never upscaled). Backgrounds keep the
+ * model's 1K size; sprites and item icons are trimmed to their content and shrunk to the
+ * smallest size that stays sharp: a sprite is at most ~45% of a 1080p scene (~490 px) or
+ * ~250 CSS px (~750 device px) on a phone; hotbar icons show at 48–96 CSS px.
+ */
+export const ASSET_OUTPUT = {
+  background: { maxWidth: 1376, maxHeight: 1376, quality: 80 },
+  backgroundThumb: { maxWidth: 360, maxHeight: 360, quality: 70 },
+  sprite: { maxWidth: 768, maxHeight: 768, quality: 85 },
+  icon: { maxWidth: 256, maxHeight: 256, quality: 85 },
+} as const

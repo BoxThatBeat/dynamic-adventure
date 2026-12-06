@@ -52,6 +52,27 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([len, typeAndData, crc])
 }
 
+/** Encode raw RGBA pixels (row-major, 4 bytes per pixel) as a PNG. */
+export function encodePng(width: number, height: number, rgba: Uint8Array | Buffer): Buffer {
+  const stride = width * 4
+  const raw = Buffer.alloc((stride + 1) * height)
+  for (let y = 0; y < height; y++) {
+    raw[y * (stride + 1)] = 0 // filter: none
+    raw.set(rgba.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1)
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 6 // colour type RGBA
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw, { level: 3 })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
 /**
  * Encode a solid-colour RGBA PNG. With `transparentBorder`, a 1/4-width border is fully
  * transparent, so mock sprites exercise the alpha path in the renderer.
@@ -62,30 +83,14 @@ export function solidPng(
   rgba: [number, number, number, number],
   transparentBorder = false,
 ): Buffer {
-  const raw = Buffer.alloc((width * 4 + 1) * height)
+  const px = Buffer.alloc(width * height * 4)
   const bx = Math.floor(width / 4)
   const by = Math.floor(height / 4)
   for (let y = 0; y < height; y++) {
-    const row = y * (width * 4 + 1)
-    raw[row] = 0 // filter: none
     for (let x = 0; x < width; x++) {
       const inBorder = transparentBorder && (x < bx || x >= width - bx || y < by || y >= height - by)
-      const o = row + 1 + x * 4
-      raw[o] = rgba[0]
-      raw[o + 1] = rgba[1]
-      raw[o + 2] = rgba[2]
-      raw[o + 3] = inBorder ? 0 : rgba[3]
+      px.set([rgba[0], rgba[1], rgba[2], inBorder ? 0 : rgba[3]], (y * width + x) * 4)
     }
   }
-  const ihdr = Buffer.alloc(13)
-  ihdr.writeUInt32BE(width, 0)
-  ihdr.writeUInt32BE(height, 4)
-  ihdr[8] = 8 // bit depth
-  ihdr[9] = 6 // colour type RGBA
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', deflateSync(raw)),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ])
+  return encodePng(width, height, px)
 }

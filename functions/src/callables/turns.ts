@@ -7,6 +7,7 @@ import {
   currentRoom,
   ensureOrientation as ensureOrientationPure,
   imageRequestsOf,
+  missingImageRequests,
   type ClientPlayerAction,
   type EnsureOrientationResponse,
   type PlayerActionResponse,
@@ -193,8 +194,9 @@ export const playerAction = onCall<unknown, Promise<PlayerActionResponse>>(async
 
 /**
  * The device switched orientation (or the save was opened on another device): make sure the
- * current room has a background chain for it, so M3 can generate that variant. No-op while a
- * turn is in flight (the turn itself initialises the variant for its orientation).
+ * current room has a background chain for it (base + every scar replayed), queued for
+ * generation. Also repairs visible images that never got an asset id (saves from before M3).
+ * No-op while a turn is in flight (the turn itself initialises the variant for its orientation).
  */
 export const ensureOrientation = onCall<unknown, Promise<EnsureOrientationResponse>>(async (request) => {
   const uid = requireAuth(request)
@@ -204,7 +206,9 @@ export const ensureOrientation = onCall<unknown, Promise<EnsureOrientationRespon
     const doc = ownedAdventure(await tx.get(advRef), uid)
     if (lockActive(doc, Date.now(), TURN_LOCK_TTL_MS)) return { changed: false }
     const world = await loadWorld(input.adventureId, doc, tx)
-    const { world: next, requests } = ensureOrientationPure(world, input.orientation)
+    const ensured = ensureOrientationPure(world, input.orientation)
+    const next = ensured.world
+    const requests = ensured.requests.length ? ensured.requests : missingImageRequests(next, input.orientation)
     if (!requests.length) return { changed: false }
     const prepared = await prepareImageRequests(tx, next, requests)
     saveWorld(tx, {

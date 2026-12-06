@@ -7,6 +7,8 @@ import {
   OWNER_FIELD,
   RoomSchema,
   TurnRecordSchema,
+  assetIdAt,
+  currentBackgroundTarget,
   type AdventureDoc,
   type TurnRecord,
   type World,
@@ -22,7 +24,8 @@ import { consumeQuota, refundQuota } from './quota'
  *   adventures/{id}/rooms/{roomId}   Room
  *   adventures/{id}/characters/{id}  Character
  *   adventures/{id}/turns/{n}        TurnRecord (n = log sequence)
- *   users/{uid}                      { quota: { day, turns }, lastCreatedAtMs? }
+ *   users/{uid}                      { quota: { day, turns, images: { day, count } }, lastCreatedAtMs? }
+ *   assets/{hash}                    AssetDoc (global image cache, M3: functions/src/images/)
  */
 
 export const refs = {
@@ -32,6 +35,8 @@ export const refs = {
   rooms: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.rooms),
   characters: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.characters),
   turns: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.turns),
+  assets: () => db().collection(COLLECTIONS.assets),
+  asset: (id: string) => db().collection(COLLECTIONS.assets).doc(id),
 }
 
 /** Reads through a transaction when given one. */
@@ -121,6 +126,18 @@ export interface SaveOptions {
   record?: TurnRecord
 }
 
+/** Current room's shown background (landscape preferred: save cards are wide), for the saves screen. */
+export function thumbnailAssetId(world: World): string | null {
+  const room = world.rooms[world.adventure.currentRoomId]
+  if (!room) return null
+  for (const o of ['landscape', 'portrait'] as const) {
+    const target = currentBackgroundTarget(room, o)
+    const id = target ? assetIdAt(world, target) : null
+    if (id) return id
+  }
+  return null
+}
+
 /** Queue all writes for a save on a transaction. Call after every read in that transaction. */
 export function saveWorld(tx: Transaction, o: SaveOptions): void {
   const changed = changedDocs(o.before, o.after)
@@ -133,6 +150,7 @@ export function saveWorld(tx: Transaction, o: SaveOptions): void {
     logSeq: o.meta.logSeq,
     lock: o.meta.lock,
     lastError: o.meta.lastError,
+    thumbnailAssetId: thumbnailAssetId(o.after),
   } satisfies AdventureDoc
   tx.set(refs.adventure(o.adventureId), adventure)
   if (o.record) tx.set(refs.turns(o.adventureId).doc(String(o.record.n)), o.record)

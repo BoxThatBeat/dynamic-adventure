@@ -7,7 +7,7 @@ import {
   type GenerateContentResponse,
   type Part as GenAIPart,
 } from '@google/genai'
-import { DEFAULT_TTS_VOICE, MODELS } from '../config/models'
+import { DEFAULT_TTS_VOICE, MODELS, capImageSize } from '../config/models'
 import { pcmToWav } from './media'
 import {
   GeminiError,
@@ -113,7 +113,7 @@ export class RealGemini implements GeminiProvider {
   }
 
   editImage(req: ImageEditRequest): Promise<ImageResponse> {
-    return this.image(req.model ?? MODELS.imageEdit, req.prompt, [req.image, ...(req.referenceImages ?? [])], req.aspectRatio)
+    return this.image(req.model ?? MODELS.imageEdit, req.prompt, [req.image, ...(req.referenceImages ?? [])], req.aspectRatio, req.imageSize)
   }
 
   async textToSpeech(req: TtsRequest): Promise<TtsResponse> {
@@ -143,8 +143,10 @@ export class RealGemini implements GeminiProvider {
     prompt: string,
     images: ImageData[],
     aspectRatio?: string,
-    imageSize?: string,
+    requestedSize?: string,
   ): Promise<ImageResponse> {
+    // Always explicit and never above the HD cap (the API default is 1K today, but don't rely on it).
+    const imageSize = capImageSize(requestedSize)
     const res = await this.call({
       model,
       contents: [
@@ -158,9 +160,7 @@ export class RealGemini implements GeminiProvider {
       ],
       config: {
         responseModalities: [Modality.IMAGE],
-        ...((aspectRatio || imageSize) && {
-          imageConfig: { ...(aspectRatio && { aspectRatio }), ...(imageSize && { imageSize }) },
-        }),
+        imageConfig: { ...(aspectRatio && { aspectRatio }), imageSize },
       },
     })
     const parts = res.candidates?.[0]?.content?.parts ?? []

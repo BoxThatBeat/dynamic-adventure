@@ -6,6 +6,7 @@ import {
   currentRoom,
   ensureOrientation,
   imageRequestsOf,
+  missingImageRequests,
   withAssetId,
 } from '../index'
 import { newWorld, ok } from './fixtures'
@@ -79,5 +80,22 @@ describe('per-orientation backgrounds', () => {
     const sword = w.adventure.player.hotbar[0]!
     const icon = { owner: 'item' as const, ownerId: sword.id, slot: 'icon' as const, key: null, orientation: null }
     expect(assetIdAt(withAssetId(w, icon, 'icon-1')!, icon)).toBe('icon-1')
+  })
+})
+
+describe('missingImageRequests (pre-M3 saves)', () => {
+  it('finds everything visible without an asset id, chaining from the first missing link', () => {
+    let w = ok(newWorld(), { name: 'scar_room', args: { description: 'cracked', editPrompt: 'crack it' } }).world
+    const all = missingImageRequests(w, 'landscape')
+    expect(all.filter((q) => q.target.owner === 'room').map((q) => q.kind)).toEqual(['background', 'room_scar'])
+    expect(all.filter((q) => q.kind === 'item_icon').length).toBeGreaterThan(0)
+    expect(missingImageRequests(w, 'portrait').filter((q) => q.target.owner === 'room')).toEqual([]) // not shown in portrait yet
+
+    const base = currentBackgroundTarget(currentRoom(w), 'landscape')!
+    w = withAssetId(w, { ...base, slot: 'background', key: null }, 'base-id')!
+    const rest = missingImageRequests(w, 'landscape').filter((q) => q.target.owner === 'room')
+    expect(rest.map((q) => [q.kind, q.parent?.slot])).toEqual([['room_scar', 'background']])
+    for (const q of missingImageRequests(w, 'landscape')) w = withAssetId(w, q.target, `id-${q.target.ownerId}-${q.target.key}`) ?? w
+    expect(missingImageRequests(w, 'landscape')).toEqual([])
   })
 })

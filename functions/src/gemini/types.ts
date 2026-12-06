@@ -74,6 +74,7 @@ export interface ImageGenerateRequest {
   model?: string
   prompt: string
   aspectRatio?: AspectRatio
+  /** Clamped to MAX_IMAGE_SIZE (config/models.ts) by every provider; omit for the cap. */
   imageSize?: '1K' | '2K' | '4K'
   /** Optional style/character references. */
   referenceImages?: ImageData[]
@@ -88,6 +89,8 @@ export interface ImageEditRequest {
   image: ImageData
   referenceImages?: ImageData[]
   aspectRatio?: AspectRatio
+  /** Clamped to MAX_IMAGE_SIZE (config/models.ts); omit for the cap. */
+  imageSize?: '1K' | '2K' | '4K'
   tag?: string
 }
 

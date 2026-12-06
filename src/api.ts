@@ -5,6 +5,7 @@ import {
   OkResponseSchema,
   PingResponseSchema,
   PlayerActionResponseSchema,
+  RetryAssetResponseSchema,
   TakeTurnResponseSchema,
   type CallableName,
   type CreateAdventureRequest,
@@ -18,6 +19,8 @@ import {
   type PlayerActionRequest,
   type PlayerActionResponse,
   type RenameAdventureRequest,
+  type RetryAssetRequest,
+  type RetryAssetResponse,
   type TakeTurnRequest,
   type TakeTurnResponse,
 } from '@adventure/shared'
@@ -56,3 +59,5 @@ export const deleteAdventure = (request: DeleteAdventureRequest): Promise<OkResp
 
 export const ensureOrientation = (request: EnsureOrientationRequest): Promise<EnsureOrientationResponse> =>
   invoke(CALLABLES.ensureOrientation, EnsureOrientationResponseSchema, request)
+
+export const retryAsset = (request: RetryAssetRequest): Promise<RetryAssetResponse> => invoke(CALLABLES.retryAsset, RetryAssetResponseSchema, request)

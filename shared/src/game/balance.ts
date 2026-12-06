@@ -31,14 +31,17 @@ export const TEXT_LIMITS = {
 } as const
 
 /**
- * Default character slots for every room (x = sprite centre, y = feet baseline, 0–1).
- * Landscape: four across. Portrait: two in front, two smaller behind (narrow screen).
+ * Default character slots for every room (x = sprite centre, y = feet baseline, 0–1 of the
+ * background image; scale multiplies SPRITE_HEIGHT in ../assets.ts). Array order is fill order:
+ * two in front (left, right), then two smaller behind them nearer the centre.
+ * Portrait feet sit at half the image height: on a phone the scene fills the screen and the
+ * lower half is covered by the story panel; portrait background prompts keep that area as floor.
  */
 export const DEFAULT_SLOTS = [
-  { id: 'left', landscape: { x: 0.2, y: 0.9, scale: 1 }, portrait: { x: 0.25, y: 0.94, scale: 1 } },
-  { id: 'center-left', landscape: { x: 0.4, y: 0.88, scale: 1 }, portrait: { x: 0.33, y: 0.8, scale: 0.8 } },
-  { id: 'center-right', landscape: { x: 0.6, y: 0.88, scale: 1 }, portrait: { x: 0.67, y: 0.8, scale: 0.8 } },
-  { id: 'right', landscape: { x: 0.8, y: 0.9, scale: 1 }, portrait: { x: 0.75, y: 0.94, scale: 1 } },
+  { id: 'left', landscape: { x: 0.3, y: 0.9, scale: 1 }, portrait: { x: 0.28, y: 0.5, scale: 1 } },
+  { id: 'right', landscape: { x: 0.7, y: 0.9, scale: 1 }, portrait: { x: 0.72, y: 0.5, scale: 1 } },
+  { id: 'center-left', landscape: { x: 0.43, y: 0.82, scale: 0.8 }, portrait: { x: 0.4, y: 0.44, scale: 0.8 } },
+  { id: 'center-right', landscape: { x: 0.57, y: 0.82, scale: 0.8 }, portrait: { x: 0.6, y: 0.44, scale: 0.8 } },
 ] as const
 
 export const PLAYER_START_STATS: StatBlock = {

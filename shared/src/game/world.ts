@@ -198,6 +198,42 @@ export function ensureOrientation(world: World, orientation: Orientation): { wor
   return { world: requests.length ? copy : world, requests }
 }
 
+/**
+ * Image requests for anything the player can currently see that has no asset id: the current
+ * room's background chain in `orientation` (from the first missing link on), sprites of the
+ * characters present, and icons of carried and visible items. After M3 every request gets an id
+ * when it is persisted, so this only finds saves made before the image pipeline existed (or
+ * data repaired by hand). Pure; apply with M3's prepareImageRequests.
+ */
+export function missingImageRequests(world: World, orientation: Orientation): ImageRequest[] {
+  const art = world.adventure.artStyle
+  const room = currentRoom(world)
+  const out: ImageRequest[] = []
+  const v = room.background.variants[orientation]
+  if (v) {
+    if (!v.assetId) {
+      const copy = cloneJson(room)
+      copy.background.variants[orientation] = null
+      out.push(...initBackgroundVariant(copy, orientation, art))
+    } else {
+      let parent: AssetTarget = { owner: 'room', ownerId: room.id, slot: 'background', key: null, orientation }
+      let missing = false
+      for (const link of v.scars) {
+        const scar = room.background.scars.find((s) => s.id === link.scarId)
+        if (!scar) break
+        missing ||= !link.assetId
+        const req = scarRequest(room, scar, orientation, art, parent)
+        if (missing) out.push(req)
+        parent = req.target
+      }
+    }
+  }
+  for (const c of charactersInRoom(world)) if (!c.sprite.assetId) out.push(spriteRequest(c, art))
+  const items = [...hotbarItems(world), ...room.groundItems]
+  for (const it of items) if (!it.sprite.assetId) out.push(itemIconRequest(it, art))
+  return out
+}
+
 export function spriteRequest(c: Character, artStyle: string): ImageRequest {
   return {
     kind: 'sprite',

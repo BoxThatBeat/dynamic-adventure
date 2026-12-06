@@ -15,6 +15,7 @@ export const CALLABLES = {
   renameAdventure: 'renameAdventure',
   deleteAdventure: 'deleteAdventure',
   ensureOrientation: 'ensureOrientation',
+  retryAsset: 'retryAsset',
 } as const
 
 export type CallableName = (typeof CALLABLES)[keyof typeof CALLABLES]
@@ -136,3 +137,29 @@ export const EnsureOrientationResponseSchema = z.object({
   changed: z.boolean(),
 })
 export type EnsureOrientationResponse = z.infer<typeof EnsureOrientationResponseSchema>
+
+// ---------------------------------------------------------------- images (M3)
+
+/** Asset ids are lowercase hex hashes. */
+export const AssetIdSchema = z
+  .string()
+  .min(16)
+  .max(64)
+  .regex(/^[a-f0-9]+$/, 'invalid asset id')
+
+/** Ask for a failed or deferred image (or the failed/deferred ancestor it waits on) to be generated again. */
+export const RetryAssetRequestSchema = z.object({ assetId: AssetIdSchema }).strict()
+export type RetryAssetRequest = z.infer<typeof RetryAssetRequestSchema>
+
+export const RetryAssetResponseSchema = z.object({
+  /**
+   * queued: generation restarted (counts one image against today's limit);
+   * busy: already ready, queued or generating, nothing to do;
+   * daily_limit: the player's image limit for today is used up;
+   * exhausted: too many failed attempts recently, try again later.
+   */
+  result: z.enum(['queued', 'busy', 'daily_limit', 'exhausted']),
+  /** Asset that was actually re-queued (the failed parent when retrying a waiting edit). */
+  assetId: z.string().nullable(),
+})
+export type RetryAssetResponse = z.infer<typeof RetryAssetResponseSchema>

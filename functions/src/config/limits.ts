@@ -26,3 +26,28 @@ export const LLM_CALLABLE_TIMEOUT_SECONDS = 120
 
 /** Hard cap on narration stored per turn. */
 export const MAX_NARRATION_CHARS = 4000
+
+// ---------------------------------------------------------------- images (M3)
+
+/**
+ * New images (cache misses: generations and edits) one player may cause per UTC day.
+ * Counted in `users/{uid}.quota.images`; cache hits are free. At ~$0.034 per image this caps
+ * one player at about $2 a day. Over the limit the game keeps going: new assets are stored as
+ * `deferred` (placeholders with a message) until a later request or a retry tomorrow.
+ */
+export const DAILY_IMAGE_LIMIT = 60
+
+/** Generation attempts per asset before retries are refused for ASSET_RETRY_COOLDOWN_MS. */
+export const MAX_ASSET_ATTEMPTS = 3
+
+/** After this long, an asset that used up its attempts may be retried again (attempts reset). */
+export const ASSET_RETRY_COOLDOWN_MS = 6 * 60 * 60 * 1000
+
+/** A `generating` claim older than this is considered abandoned (crashed instance) and may be retried. */
+export const ASSET_CLAIM_TTL_MS = 6 * 60 * 1000
+
+/** Timeout of the generation trigger; must stay below ASSET_CLAIM_TTL_MS. */
+export const ASSET_TRIGGER_TIMEOUT_SECONDS = 300
+
+/** Bumping this re-keys every asset (new hashes): use after changing prompts, model or keying. */
+export const ASSET_PIPELINE_VERSION = 1
