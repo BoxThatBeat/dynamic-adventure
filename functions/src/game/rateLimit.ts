@@ -39,3 +39,19 @@ export function waitPhrase(ms: number): string {
   if (s < 90) return `${s} seconds`
   return `${Math.ceil(s / 60)} minutes`
 }
+
+/**
+ * Emulator-only relaxation for the browser end-to-end tests (`npm run test:e2e`): when the code
+ * runs inside the Functions emulator (`FUNCTIONS_EMULATOR=true`) and `EMULATOR_RATE_LIMIT_BURST`
+ * is a positive integer, every bucket may hold at least that many tokens. The refill rate stays
+ * as in production, so a bucket that is emptied still refuses calls with the real message and
+ * wait (the e2e rate-limit test relies on that). Deployed functions never run in the emulator,
+ * so production limits are untouched; unset, behaviour is exactly the production rule.
+ */
+export function effectiveRule(rule: RateRule, env: Record<string, string | undefined> = process.env): RateRule {
+  if (env.FUNCTIONS_EMULATOR !== 'true') return rule
+  const raw = env.EMULATOR_RATE_LIMIT_BURST?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return rule
+  const burst = Number(raw)
+  return burst > rule.burst ? { ...rule, burst } : rule
+}

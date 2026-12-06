@@ -20,7 +20,7 @@ import { HttpsError } from 'firebase-functions/v2/https'
 import { db } from '../firebase'
 import { RATE_LIMITS, type RateLimitName } from '../config/limits'
 import { consumeQuota, refundQuota } from './quota'
-import { takeToken, waitPhrase } from './rateLimit'
+import { effectiveRule, takeToken, waitPhrase } from './rateLimit'
 
 /**
  * Firestore load/save for adventures. Layout (see shared/src/firestore.ts):
@@ -206,7 +206,8 @@ export async function consumeQuotaTx(tx: Transaction, uid: string, nowMs: number
 export async function enforceRateLimit(uid: string, name: RateLimitName, nowMs = Date.now()): Promise<void> {
   // Integration tests switch limits off (RATE_LIMITS=off) except where they test them.
   if (process.env.RATE_LIMITS === 'off') return
-  const rule = RATE_LIMITS[name]
+  // The browser e2e suite raises the burst size in the emulator only (see effectiveRule).
+  const rule = effectiveRule(RATE_LIMITS[name])
   await db().runTransaction(async (tx) => {
     const ref = refs.user(uid)
     const user = await tx.get(ref)
