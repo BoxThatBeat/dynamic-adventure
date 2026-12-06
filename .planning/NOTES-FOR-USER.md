@@ -1,8 +1,87 @@
 # Notes for the user
 
-Running list of assumptions, deviations and things that need your attention. Appended by each milestone.
+## Start here
 
-- (setup) Java was not installed when the build started, so the Firestore emulator could not run. Milestones note where emulator integration tests were skipped or replaced by fakes.
+The game is complete through M8 and has only ever run on the local emulators with the mock Gemini provider. The README
+(`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the short version. The
+per-milestone notes below are the history of decisions; notes that no longer apply are marked **(obsolete)**.
+
+### (a) Before going live, in this order
+
+1. Firebase project `dynamic-adventure` on the **Blaze** plan.
+2. Console: enable **Google** sign-in (check the authorized domains); create **Firestore** and the default **Storage**
+   bucket; add a **Web app** and copy its config into `.env.local` (template: `.env.example`).
+3. Create a Gemini API key with billing on (pictures have no free tier), then
+   `firebase use dynamic-adventure && firebase functions:secrets:set GEMINI_API_KEY`.
+4. Bucket CORS for postcards: `gcloud storage buckets update gs://dynamic-adventure.firebasestorage.app --cors-file=cors.json`.
+5. A **budget alert** in Google Cloud Billing (alerts only; the per-player daily caps are the hard limits).
+6. `npm run build && npm test && npm run test:rules`, then `firebase deploy` (rules, functions, hosting; the predeploy
+   steps build both bundles). Accept the Artifact Registry cleanup policy prompt.
+7. Run the live smoke test in the README (about 15 minutes, a few cents) with the Functions logs open.
+8. Optional afterwards: App Check (not built; how-to in the README), promote the report-only CSP header in
+   `firebase.json` once the console shows no CSP reports, set `VITE_FIREBASE_AUTH_DOMAIN` to the Hosting domain if Safari
+   sign-in redirects misbehave.
+
+### (b) Never verified against the real API
+
+No real Gemini call was ever made. Expect to tune these at the first live run:
+
+- New-adventure setup in JSON mode (`responseJsonSchema` generated from zod): the model may reject a schema keyword.
+- The orchestrator's function-calling rounds (tool declarations, up to 4 rounds), story pacing, epilogues, memory
+  summaries, crafting proposals, enemy stats, when it scars rooms or changes looks.
+- Image request shape (`imageConfig.imageSize: '1K'`), edits with an inline source image, and **chroma keying** of real
+  sprite output (`functions/src/images/chroma.ts`).
+- **Hotspot placement**: the model places hotspots without seeing the picture; the other orientation is a computed guess.
+- **TTS**: request shape (`speechMetadata.style`), WAV parsing, whether voices fit characters (the low/high pitch tags
+  in `shared/src/game/voices.ts` come from the Chirp 3 HD list, not Gemini's docs), real cost per line.
+- Also never exercised for real: Web Share with files on a phone, the bucket CORS command, Hosting headers on the CDN,
+  Google sign-in on the real domain (popup and redirect fallback).
+
+### (c) Game-design defaults and where they live
+
+| Default | Value | Where |
+|---|---|---|
+| Daily story turns per player (failed turns refunded; combat buttons, drops free) | 300 | `functions/src/config/limits.ts` `DAILY_TURN_LIMIT` |
+| Daily picture generations per player (cache misses only) | 60 (≈ $2 max) | `limits.ts` `DAILY_IMAGE_LIMIT` |
+| Daily voice units per player (line = 1, narration = 1 per 500 chars, cache hits free) | 200 (≈ $0.90 max; $1.80 from 2027) | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` |
+| Short-window rate limits (e.g. turns: 5 at once, then 1 per 3 s) | per callable | `limits.ts` `RATE_LIMITS` |
+| Character voices on, narration off, not muted | defaults | `shared/src/settings.ts` `DEFAULT_SETTINGS` |
+| Narrator voice per preset | Sadaltager / Iapetus / Algenib / Enceladus | `functions/src/config/models.ts` `NARRATOR_VOICES` |
+| Saves per player | 5 | `shared/src/config.ts` `MAX_SAVES` |
+| Lives (third death ends in defeat) | 3 | `shared/src/game/balance.ts` `MAX_DEATHS` |
+| Story length: ending allowed from turn 25 in act 3; forced bittersweet at 45 | | `balance.ts` `PACING` |
+| Automatic "wounded" sprite edit at half HP | on | `balance.ts` `AUTO_WOUNDED_VARIANT` |
+| Drawn scars (3 per room, 8 per adventure), drawn looks (3 per character, 12 per adventure) | | `balance.ts` |
+| Player start: 20 HP, +1 stats, 10 gold; world limits (40 rooms, 4 characters per room, ...) | | `balance.ts` |
+| Art style fixed per preset (better cache hits) | | `functions/src/game/prompts.ts` |
+| Recipes shared by everyone, keyed by the two item names | | `shared/src/game/crafting.ts` `recipePairKey` |
+| Picture size cap | 1K | `models.ts` `MAX_IMAGE_SIZE` |
+| Postcard sizes and key-scene choice | 1080×1920, 1920×1080; 6 scenes | `src/lib/postcard/layout.ts`, `shared/src/recap.ts` |
+| Story log: newest 60 entries live, older ones 40 at a time | | `src/hooks/useAdventureLive.ts` `LOG_WINDOW`, `LOG_PAGE` |
+
+### (d) Known gaps (not built)
+
+- **M9**: the settings screen and character theme music (the settings module and audio engine are ready for them).
+- No App Check; the full CSP is report-only (only `object-src`, `base-uri`, `frame-ancestors` are enforced).
+- No cleanup of unused pictures or voice clips in Storage (all are immutable and shared; they only grow).
+- No service worker: the PWA manifest and icons make the app installable where the browser allows, but there is no
+  offline mode. Offline, a turn is not queued; the player sees a banner and retries.
+- A typed craft and a Combine-button craft of the same *new* pair in two adventures at the same moment both make an
+  item; the first stored recipe wins for later (harmless, not locked).
+- Allies fighting on your side; enemies using carried items as weapons; a separate enemy-turn animation.
+- Hotspots on the other orientation are an estimate (no second model call).
+- The epilogue is read aloud only if narration voice is on.
+- `ping` (a health check that does no work) has no rate limit; a limit would cost a Firestore write per call.
+- The enemy HP plates in a fight are 22 px tall (below the 24 px target guideline); the enemy sprite itself is the main,
+  larger tap target.
+- Character voice pitch tags are a best guess until checked by ear.
+
+---
+
+# History by milestone
+
+- (setup) **(obsolete)** Java was not installed when the build started, so the Firestore emulator could not run. Java was
+  installed later; since M3 the rules and integration tests run on the emulators.
 
 ## M0 — foundations
 
@@ -11,12 +90,12 @@ Running list of assumptions, deviations and things that need your attention. App
 - The image docs do not mention transparent output, so expect M3 to generate sprites on a chroma colour and key them out with `sharp`.
 - Local emulators run under the project id `demo-dynamic-adventure` (`npm run emulators`, `npm run dev:emulators`), so local runs can never touch the real project, and you need neither a login nor `.env.local` for them. The committed `.env.emulator` holds only dummy values.
 - Gemini calls go to `MockGemini` automatically inside the Functions emulator. To try the real API locally: put `GEMINI_API_KEY=...` in `functions/.secret.local` (gitignored) and start the emulators with `GEMINI_PROVIDER=real`.
-- Without Java, use `npm run emulators:nojava` (auth, functions, hosting). The Firestore/Storage emulators and the rules tests (`npm run test:rules`) have **not run yet**. Run them once Java (JDK 21+) is installed.
+- **(obsolete: Java is installed and the emulator tests run)** Without Java, use `npm run emulators:nojava` (auth, functions, hosting). The Firestore/Storage emulators and the rules tests (`npm run test:rules`) have **not run yet**. Run them once Java (JDK 21+) is installed.
 - Security rules follow the plan: clients read their own adventures (owner field `ownerUid`) and their subcollections, signed-in users read `assets` and `recipes`, Storage `assets/**` is public-read, and nothing is client-writable. `users/{uid}` is not client-readable. If you later want the UI to show quota counters straight from Firestore, that needs a one-line rule change.
 - `functions/` is a standalone npm package, not a workspace. This is deliberate: `firebase deploy` uploads only that folder. Shared code is bundled into `functions/lib` by esbuild in the functions `predeploy` step. A root `npm install` installs `functions/` too, through a postinstall script.
 - npm on this machine did not run dependency install scripts (it reports "install scripts not yet covered by allowScripts" for esbuild, protobufjs and @firebase/util). Everything works without them, but you can approve them with `npm install-scripts approve <pkg>` if you prefer.
 - TypeScript is pinned to 6.0.x rather than 7.x (the new native compiler) to keep tool compatibility. The functions emulator warns that it uses host Node 24 instead of 22. That is harmless locally, and the deploy runtime is `nodejs22`.
-- `README.md` is still the Vite template. M8 rewrites it.
+- **(obsolete)** `README.md` is still the Vite template. M8 rewrote it.
 
 ## M1 — rules engine
 
@@ -73,8 +152,8 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
 - **When the model fails**, nothing is saved, the typed text stays in the box (and is stored as `lastError` on the adventure so a
   reload still offers "Retry"), and the turn is not counted. If only the narrator fails, the turn is kept and the plain engine
   summaries are shown as the narration.
-- **Crafting** is refused by `playerAction` for now (it needs the model to propose the result; M5).
-- **Thumbnails** on the saves screen are not there yet (M3); slots show title, setting, act, turn and last played.
+- **(obsolete: M5 built crafting)** **Crafting** is refused by `playerAction` for now (it needs the model to propose the result; M5).
+- **(obsolete: M3 added thumbnails)** **Thumbnails** on the saves screen are not there yet (M3); slots show title, setting, act, turn and last played.
 - The emulator prints a harmless "Unable to access secret ... GEMINI_API_KEY" warning on the first story call; create
   `functions/.secret.local` with `GEMINI_API_KEY=unused` to silence it (the file is gitignored).
 - The M0 "Ping server" button is gone; the `ping` callable and its test remain.
@@ -82,7 +161,7 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
   `npm test` so that `npm test` keeps working on machines without Java.
 
 ## Orchestrating session, after M2
-- The integration test for two simultaneous turns failed about half the time. Cause: the losing request's transaction could be retried after the winner had finished, and without a turn number it was then played as a second turn. The real client always sends the turn number it expects, so it is refused as stale; the test now does the same. A client that omits `expectedTurn` can still double-play a duplicated submit.
+- The integration test for two simultaneous turns failed about half the time. Cause: the losing request's transaction could be retried after the winner had finished, and without a turn number it was then played as a second turn. The real client always sends the turn number it expects, so it is refused as stale; the test now does the same. A client that omits `expectedTurn` can still double-play a duplicated submit. **(obsolete: M8 made `expectedTurn` required.)**
 
 ## M3 — images
 
@@ -198,7 +277,7 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
   Only if that check succeeds can it make that enemy stand down (not bosses). Their trust rises to -40 (still wary). If it was
   the last enemy, the fight ends as a truce.
 - **Dying**: you wake at the checkpoint (where the story turn that killed you began) with that HP; a screen says how many lives
-  are left. After the third death the adventure ends in defeat (end screen; M7 can replace it with the ending/postcards).
+  are left. After the third death the adventure ends in defeat (end screen; M7 replaced it with the ending and postcards).
 - **Defeated characters stay where they fell**, slumped and grey (CSS only, no new picture), until someone else stands there.
 - **Sprite changes accumulate.** A new look (armour, a disguise, wounds) is an edit of the character's *current* picture, so
   "armoured" then "wounded" keeps the armour. The downside is drift after many edits, so each character gets at most 3 drawn
@@ -275,3 +354,63 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
   writes a good epilogue from the new prompts is untested; the guards keep the length inside 25–45 turns regardless. Web Share
   with files was only checked as "not available, falls back to download" (headless Chromium); the share sheet on a real phone
   is untested. The bucket CORS command was not run.
+
+## M8 — voices, hardening, docs
+
+- **Character voices are on by default** (narration voice off). Nothing plays before the player's first tap or key press
+  on the page (browsers require that), and audio never holds up a turn: lines are fetched after the turn has been shown.
+  The speaker button in the game header opens switches for character voices, narration and mute, plus "Stop reading".
+  Each speech bubble has a play/stop button. Voices stop when you change room or leave the game.
+- **How each character's voice is chosen**: once, when the character first appears, `pickVoice` in
+  `shared/src/game/voices.ts` picks one of Gemini's 30 prebuilt voices and stores it on the character, so it never
+  changes. (1) Pitch: gendered and pitch words (he/man/king/deep/bass vs she/woman/queen/witch/soprano) in the voice
+  description the storyteller wrote (counted double), the description, species, sprite prompt and personality decide
+  between the voices tagged low or high; a tie keeps all 30. (2) Fit: each voice has keywords from the docs' tone words
+  (firm, breathy, gravelly, bright, ...); matches in the voice description count 3, personality 2, everything else 1;
+  the best score wins. (3) Ties are broken by a stable hash of the character's name. Each line is sent with a delivery
+  style: the character's voice description plus the line's emotion. The narration voice is fixed per preset
+  (`NARRATOR_VOICES` in `functions/src/config/models.ts`).
+- **Cost per spoken line** (gemini-3.8-flash-lite-tts, $6.00 per 1M audio tokens until 2026-12-31, 25 tokens per second
+  of speech): a typical 3–6 s line costs $0.0005–0.001; 10 s ≈ $0.0015. From 2027-01-01 the price doubles ($12.00 per 1M).
+  Text input is negligible ($0.50 per 1M tokens). A line someone has already heard with the same voice and style is
+  served from the cache for free.
+- **Worst-case daily voice cost per player**: 200 units (`DAILY_TTS_LIMIT`); the most expensive unit is 500 characters
+  (≈ 30 s of speech ≈ 750 audio tokens ≈ $0.0045), so ≈ $0.90 a day, ≈ $1.80 from 2027. Normal play is far below: most
+  lines are one sentence, and repeated lines are cached across all players. Over the cap the story goes on in text; the
+  speaker button gets a small dot and its panel says when voices return. There is no error message.
+- **Voice clips** are 48 kbit/s mono MP3 (encoded in the function with the pure-JS `@breezystack/lamejs`, LGPL-3.0,
+  used unmodified as a dependency), stored at `assets/tts/{hash}.mp3`, cached by a hash of pipeline version, model, voice,
+  style and text (`ttsClips/{hash}` docs). The server only ever reads the text from the stored story log, so `speakLine`
+  cannot be used as a free text-to-speech service.
+- **Player settings module** (for M9): `shared/src/settings.ts` holds the zod schema and `DEFAULT_SETTINGS`; the doc is
+  `users/{uid}/private/settings` (owner may read; nobody may write); changes go through the `updateSettings` callable
+  with a partial patch. In the client, `useSettings()` returns `{ settings, ready, error, update(patch) }`; `update` is
+  optimistic and rolls back with a message if saving fails; the last settings are cached in localStorage for a fast start.
+  To add a setting: add the field with a default to the schema, then use it.
+- **Audio engine** (`src/lib/audio/engine.ts`): named channels ("speech" now, "music" for M9) under one master volume and
+  mute, unlocked on the first gesture, with fade in/out and looping ready for music.
+- **Rate limits**: every callable except `ping` checks a per-player token bucket first (`RATE_LIMITS` in
+  `functions/src/config/limits.ts`) and answers "You're going a little fast. Try again in N seconds." when exceeded.
+  A rate-limited turn costs no quota. The limits are generous for people; only scripts hit them (the emulator drive did,
+  because the demo storyteller answers in a second). Daily-limit messages now say when the allowance returns, in UTC and
+  in the player's own time.
+- **Stuck states**: a turn lock left by a crashed function is released after 150 s and the player is told the last action
+  did not finish (nothing was saved; Try again). A picture stuck in `pending` or `generating` (crashed instance) is
+  re-queued for free when someone asks again; a picture waiting on a failed parent picture fails cleanly instead of
+  waiting forever. Voice clips stuck in `generating` are redone after 90 s.
+- **Errors and retries**: a top-level error screen (Try again / Back to your adventures / Reload); an offline banner with
+  "Back online." when the connection returns; retry buttons on the saves list, end screen recap and postcard; sign-in falls
+  back to a redirect when the popup is blocked (and always uses a redirect in the installed app).
+- **Fixes from the emulator drive**: the Firebase SDK appends the HTTP status to every server message ("… [429]"); the
+  client now strips it. The "You fell" and fight-over cards no longer reappear after a reload (dismissal remembered per
+  adventure on the device). On phones the header was crowded after the speaker button was added: the log toggle is now
+  an icon and the "Auto-saved" text is hidden below 640 px.
+- **Security pass**: rules re-checked and extended tests (settings doc owner-read only, `ttsClips` and unknown collections
+  server-only, voice clips public-read but not writable). `expectedTurn` is now required on turns. The built `dist/`
+  contains only the Firebase web API key (a public identifier); the Gemini key exists only as a Functions secret.
+  Hosting sends security headers (nosniff, frame denial, referrer policy, permissions policy, HSTS, COOP for the sign-in
+  popup) and cache headers (hashed assets immutable for a year, `index.html` always revalidated).
+- **Prompt-injection posture**: player text and model output only ever reach the rules engine as tool proposals, which
+  are validated and clamped; the model cannot write to the database directly, cannot grant more than the engine allows,
+  and its text is rendered as plain text (no HTML).
+- **Not done** (see "Known gaps" at the top): App Check, an enforced full CSP, Storage cleanup, a service worker.
