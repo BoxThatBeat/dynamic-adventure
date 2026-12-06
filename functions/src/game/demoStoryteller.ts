@@ -412,6 +412,7 @@ function firstRound(ctx: Parsed) {
         personality: 'hungry',
         goal: 'drive intruders away',
         stats: { maxHp: 6, might: 0, agility: 0, wits: 0, armor: 0, damage: { count: 1, sides: 4 } },
+        inventory: [{ name: 'Lurker Fang', description: 'A long black tooth, cold as ice.', class: 'misc', tags: ['sharp', 'magic'], spritePrompt: 'a long curved black fang', value: 6 }],
       }),
     ]
   }
