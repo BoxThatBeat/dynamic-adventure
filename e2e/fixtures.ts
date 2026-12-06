@@ -272,33 +272,35 @@ interface Fixtures {
   game: Game
 }
 
+// (Fixture bodies call their second argument `provide`, not Playwright's usual `use`: the React
+// hooks lint rule would take `use(...)` for React's hook.)
 export const test = base.extend<Fixtures>({
-  context: async ({ context }, use) => {
+  context: async ({ context }, provide) => {
     await context.addInitScript(audioProbe)
-    await use(context)
+    await provide(context)
   },
   consoleErrors: [
-    async ({ page }, use) => {
+    async ({ page }, provide) => {
       const allowed = [...EXPECTED_CONSOLE_ERRORS]
       const errors: string[] = []
       page.on('console', (m) => {
         if (m.type() === 'error' && !allowed.some((re) => re.test(m.text()))) errors.push(m.text())
       })
       page.on('pageerror', (e) => errors.push(`uncaught: ${e.message}`))
-      await use({ allow: (re) => allowed.push(re) })
+      await provide({ allow: (re) => allowed.push(re) })
       expect(errors, 'console errors during the test').toEqual([])
     },
     { auto: true },
   ],
-  anon: async ({ page }, use, testInfo) => {
+  anon: async ({ page }, provide, testInfo) => {
     const game = new Game(page, testInfo.project.use.hasTouch === true, `${testInfo.project.name} ${testInfo.title}`)
     await page.goto('/')
     await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeVisible({ timeout: 30_000 })
-    await use(game)
+    await provide(game)
   },
-  game: async ({ anon }, use) => {
+  game: async ({ anon }, provide) => {
     await anon.signIn()
     await expect(anon.page.getByRole('heading', { name: 'Your adventures' })).toBeVisible()
-    await use(anon)
+    await provide(anon)
   },
 })
