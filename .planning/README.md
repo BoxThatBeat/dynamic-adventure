@@ -20,6 +20,7 @@ Decisions from clarification:
 | Music | Dropped. Keep optional `themeSongUrl` on characters. |
 | Language | TypeScript everywhere, shared types between client and Functions. |
 | Screens | Mobile-first; also supports HD desktop. Backgrounds come in two orientations (portrait for small screens, landscape for desktop), generated only for the orientation the player is actually using. Image generation is capped at the HD tier (about 1K on the long edge): never request 2K/4K, even on larger displays — scale up in CSS instead. |
+| Saves | Up to 5 saved games per player. Every turn auto-saves (state is persisted server-side on each step; there is no manual save). Players manage saves themselves: list, resume, rename, delete. |
 | Autonomy | Commit per milestone, emulators + mocked Gemini only. No deploys, no paid calls. |
 
 Defaults I am assuming (change before approval if wrong): adventure length about 25–40 turns;
@@ -91,6 +92,18 @@ Gemini text, image and TTS model ids from the official docs rather than from mem
 - Resolution cap: one constant in `functions/src/config/models.ts` pins image output to the HD
   tier (the model's ~1K size). No code path may request a larger size; screens above HD upscale
   with `object-fit: cover`. Sprites and item icons use the smallest size that looks sharp.
+
+**Saves**
+- A save is an `adventures/{id}` document; state is written at the end of every `takeTurn`, craft,
+  drop and combat action, so closing the tab never loses progress. The UI shows a small "saved"
+  indicator after each step.
+- Limit of 5 per player, enforced in `createAdventure` inside a transaction (constant
+  `MAX_SAVES = 5` in `shared/`). Finished adventures count toward the limit until deleted.
+- Saves screen (the signed-in home screen): each slot shows title, preset, act, turn count, last
+  played time and a thumbnail of the current room; actions are resume, rename and delete (with
+  confirmation). At 5 saves, "New adventure" is disabled with a prompt to delete one.
+- Callables: `renameAdventure`, `deleteAdventure` (owner only; deletes the adventure and its
+  subcollections; shared `assets/` and `recipes/` are kept because other players reuse them).
 
 **Firestore**
 - `users/{uid}` — profile, daily image/turn quota counters.
