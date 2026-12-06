@@ -56,6 +56,16 @@ const live = {
   turns: [turnRecord(3, { events: [spoke] })],
 }
 vi.mock('../hooks/useAdventureLive', () => ({ useAdventureLive: () => live }))
+// M7 ending flow: the signed-in user, their saves and the whole-story recap.
+vi.mock('../auth/authContext', () => ({ useAuth: () => ({ user: { uid: 'user-1' }, loading: false }) }))
+const savesState = { saves: [{ id: 'adv-1' }], loading: false, error: null }
+vi.mock('../hooks/useSaves', () => ({ useSaves: () => savesState }))
+const recapState = {
+  status: 'ready' as const,
+  error: null,
+  recap: { turns: [], rooms: {}, characters: {}, scenes: [], stats: { turns: 5, rooms: 3, characters: 2, fights: 1, crafts: 0, deaths: 3 }, epilogue: '' },
+}
+vi.mock('../hooks/useRecap', () => ({ useRecap: () => recapState }))
 
 const { GameScreen } = await import('./GameScreen')
 
@@ -295,13 +305,33 @@ describe('GameScreen combat (M6)', () => {
     expect(playerAction.mock.calls[0]![0]).toMatchObject({ action: { kind: 'pick_up', itemId: fang.id } })
   })
 
-  it('final defeat: the end screen, then the story stays readable', async () => {
+  it('final defeat: the end screen, then the story stays readable and read-only', async () => {
     fight({ combat: null, status: 'ended', ending: { outcome: 'defeat', summary: 'Lost in the dark.', turn: 5 } })
+    live.turns = [turnRecord(5, { events: [{ type: 'adventure_ended', summary: '', outcome: 'defeat', epilogue: 'Lost in the dark.', turn: 5 }], narration: 'You fall, and the dark keeps you.' })]
     await open()
+    const end = screen.getByTestId('ending-screen')
+    expect(end).toHaveAttribute('data-outcome', 'defeat')
     expect(screen.getByTestId('end-title')).toHaveTextContent('Defeated')
+    expect(screen.getByTestId('epilogue')).toHaveTextContent('You fall, and the dark keeps you.')
+    expect(screen.getByTestId('end-stats')).toHaveTextContent('places3')
     await userEvent.click(screen.getByRole('button', { name: 'Read the story' }))
-    expect(screen.queryByTestId('end-title')).toBeNull()
-    expect(screen.getByTestId('ended-card')).toBeInTheDocument()
+    expect(screen.queryByTestId('ending-screen')).toBeNull()
+    expect(screen.getByTestId('ended-card')).toHaveTextContent('defeated')
     expect(screen.queryByLabelText('Your action')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Attack' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Reply/ })).toBeNull()
+    expect(screen.getByTestId('progress-cue')).toHaveAccessibleName('The story has ended')
+    // The ending can be opened again from the card.
+    await userEvent.click(screen.getByRole('button', { name: 'See the ending' }))
+    expect(screen.getByTestId('ending-screen')).toBeInTheDocument()
+  })
+
+  it('a finished save opened from the saves screen on its postcard', async () => {
+    fight({ combat: null, status: 'ended', ending: { outcome: 'victory', summary: 'The bell rang.', turn: 30 } })
+    render(<GameScreen adventureId="adv-1" openPostcard />)
+    expect(screen.getByTestId('postcard-dialog')).toBeInTheDocument()
+    expect(screen.queryByTestId('ending-screen')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Close postcard' }))
+    expect(screen.getByTestId('ending-screen')).toHaveAttribute('data-outcome', 'victory')
   })
 })

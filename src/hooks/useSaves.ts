@@ -21,6 +21,7 @@ export interface SavesState {
 export function useSaves(uid: string): SavesState {
   const [state, setState] = useState<SavesState>({ saves: [], loading: true, error: null })
   useEffect(() => {
+    if (!uid) return
     const q = query(collection(db, COLLECTIONS.adventures), where(OWNER_FIELD, '==', uid))
     return onSnapshot(
       q,

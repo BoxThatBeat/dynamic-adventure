@@ -9,7 +9,7 @@ export default function App() {
   return (
     <AuthGate>
       <div className="min-h-dvh bg-slate-950 text-slate-100">
-        {route.name === 'play' ? <GameScreen key={route.adventureId} adventureId={route.adventureId} /> : route.name === 'new' ? <NewGameScreen /> : <SavesScreen />}
+        {route.name === 'play' ? <GameScreen key={route.adventureId} adventureId={route.adventureId} openPostcard={!!route.postcard} /> : route.name === 'new' ? <NewGameScreen /> : <SavesScreen />}
       </div>
     </AuthGate>
   )

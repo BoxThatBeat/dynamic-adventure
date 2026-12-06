@@ -1,4 +1,4 @@
-import { MAX_DEATHS, type AdventureDoc, type ClientPlayerAction, type EventOf, type Item } from '@adventure/shared'
+import { MAX_DEATHS, type ClientPlayerAction, type EventOf, type Item } from '@adventure/shared'
 import { useEffect, useRef, type ReactNode } from 'react'
 import type { DeathNotice } from '../../lib/combat'
 import { btn } from '../ui'
@@ -54,7 +54,7 @@ export function FightOverCard({
   )
 }
 
-/** Shared modal frame: dims the game, focuses its main button, Escape closes when allowed. */
+/** Modal frame: dims the game, focuses its main button, Escape closes when allowed. */
 function Modal({ label, children, onClose, tone }: { label: string; children: ReactNode; onClose?: () => void; tone: string }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -97,42 +97,6 @@ export function DeathScreen({ notice, roomName, onContinue }: { notice: DeathNot
       <button type="button" className={btn.primary} data-autofocus onClick={onContinue}>
         Get up
       </button>
-    </Modal>
-  )
-}
-
-const ENDING_TITLE: Record<string, string> = {
-  victory: 'Victory',
-  bittersweet: 'A bittersweet end',
-  tragedy: 'A tragic end',
-  defeat: 'Defeated',
-}
-
-/**
- * The adventure is over (M6: final defeat after the last life; the storyteller's endings too).
- * M7 hooks its postcard / ending screen here (same props: the ended adventure doc).
- */
-export function EndScreen({ adventure, onReadStory }: { adventure: AdventureDoc; onReadStory: () => void }) {
-  const outcome = adventure.ending?.outcome ?? 'defeat'
-  const defeat = outcome === 'defeat'
-  return (
-    <Modal label="The adventure has ended" onClose={onReadStory} tone={defeat ? 'border-red-500/50 bg-slate-950' : 'border-amber-500/50 bg-slate-950'}>
-      <h2 className={`text-2xl font-bold ${defeat ? 'text-red-300' : 'text-amber-200'}`} data-testid="end-title">
-        {ENDING_TITLE[outcome] ?? 'The end'}
-      </h2>
-      {defeat && <p className="text-sm text-slate-300">You fell for the last time.</p>}
-      {adventure.ending?.summary && <p className="text-sm text-slate-200">{adventure.ending.summary}</p>}
-      <p className="text-xs text-slate-400">
-        {adventure.title} · {adventure.turn} turns
-      </p>
-      <div className="flex flex-wrap justify-center gap-2">
-        <button type="button" className={btn.secondary} onClick={onReadStory}>
-          Read the story
-        </button>
-        <a href="#/" className={btn.primary} data-autofocus>
-          Back to your adventures
-        </a>
-      </div>
     </Modal>
   )
 }

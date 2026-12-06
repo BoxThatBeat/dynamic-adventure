@@ -1,4 +1,4 @@
-import { MAX_SAVES, MAX_TITLE_CHARS, PRESET_INFO } from '@adventure/shared'
+import { MAX_SAVES, MAX_TITLE_CHARS, OUTCOME_TITLES, PRESET_INFO } from '@adventure/shared'
 import { useState, type FormEvent } from 'react'
 import { timeAgo } from '../lib/time'
 import type { SaveSummary } from '../hooks/useSaves'
@@ -9,6 +9,8 @@ import { btn, input } from './ui'
 interface Props {
   saves: SaveSummary[]
   onResume: (id: string) => void
+  /** Finished saves (M7): open straight onto their postcard. */
+  onPostcard?: (id: string) => void
   onNew: () => void
   onRename: (id: string, title: string) => Promise<void>
   onDelete: (id: string) => Promise<void>
@@ -16,7 +18,7 @@ interface Props {
 }
 
 /** The signed-in home: up to MAX_SAVES slots (with a thumbnail of the current room) plus "New adventure". */
-export function SaveList({ saves, onResume, onNew, onRename, onDelete, now }: Props) {
+export function SaveList({ saves, onResume, onPostcard, onNew, onRename, onDelete, now }: Props) {
   const full = saves.length >= MAX_SAVES
   const [renaming, setRenaming] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<SaveSummary | null>(null)
@@ -70,6 +72,7 @@ export function SaveList({ saves, onResume, onNew, onRename, onDelete, now }: Pr
               now={now}
               renaming={renaming === s.id}
               onResume={() => onResume(s.id)}
+              onPostcard={onPostcard ? () => onPostcard(s.id) : undefined}
               onStartRename={() => setRenaming(s.id)}
               onCancelRename={() => setRenaming(null)}
               onRename={async (title) => {
@@ -103,17 +106,22 @@ interface CardProps {
   now?: number
   renaming: boolean
   onResume: () => void
+  onPostcard?: () => void
   onStartRename: () => void
   onCancelRename: () => void
   onRename: (title: string) => Promise<void>
   onDelete: () => void
 }
 
-function SaveCard({ save, now, renaming, onResume, onStartRename, onCancelRename, onRename, onDelete }: CardProps) {
+function SaveCard({ save, now, renaming, onResume, onPostcard, onStartRename, onCancelRename, onRename, onDelete }: CardProps) {
   const a = save.adventure
   const ended = a.status === 'ended'
   return (
-    <article className="flex h-full flex-col gap-3 overflow-hidden rounded-xl border border-slate-700 bg-slate-900/80 p-4" aria-label={a.title}>
+    <article
+      className={`flex h-full flex-col gap-3 overflow-hidden rounded-xl border bg-slate-900/80 p-4 ${ended ? 'border-amber-500/30' : 'border-slate-700'}`}
+      aria-label={a.title}
+      data-status={a.status}
+    >
       <AssetThumb assetId={a.thumbnailAssetId} preset={a.preset} className="-mx-4 -mt-4 aspect-[16/7] sm:aspect-[16/8]" />
       {renaming ? (
         <RenameForm initial={a.title} onCancel={onCancelRename} onSave={onRename} />
@@ -123,17 +131,28 @@ function SaveCard({ save, now, renaming, onResume, onStartRename, onCancelRename
             {a.title}
           </h2>
           <p className="text-sm text-slate-400">
-            {PRESET_INFO[a.preset].label} · Act {a.act} · Turn {a.turn}
-            {ended && <span className="ml-2 rounded bg-slate-700 px-1.5 py-0.5 text-xs text-slate-200">Finished</span>}
+            {PRESET_INFO[a.preset].label} · {ended ? `${a.turn} turns` : `Act ${a.act} · Turn ${a.turn}`}
           </p>
+          {ended && (
+            <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs" data-testid="finished-badge">
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-semibold text-amber-200">Finished</span>
+              {a.ending && <span className="text-slate-300">{OUTCOME_TITLES[a.ending.outcome]}</span>}
+              <span className="text-slate-500">· still uses a slot until deleted</span>
+            </p>
+          )}
           <p className="text-xs text-slate-500">Last played {timeAgo(a.updatedAtMs, now)}</p>
         </div>
       )}
       {!renaming && (
-        <div className="mt-auto flex gap-2">
+        <div className="mt-auto flex flex-wrap gap-2">
           <button type="button" className={`${btn.primary} flex-1`} onClick={onResume}>
-            {ended ? 'View' : 'Resume'}
+            {ended ? 'View ending' : 'Resume'}
           </button>
+          {ended && onPostcard && (
+            <button type="button" className={`${btn.secondary} flex-1`} onClick={onPostcard} aria-label={`Postcard of ${a.title}`}>
+              Postcard
+            </button>
+          )}
           <button type="button" className={btn.secondary} onClick={onStartRename} aria-label={`Rename ${a.title}`}>
             Rename
           </button>

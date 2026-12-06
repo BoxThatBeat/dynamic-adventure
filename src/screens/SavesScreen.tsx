@@ -34,6 +34,7 @@ export function SavesScreen() {
             saves={saves}
             onNew={() => navigate({ name: 'new' })}
             onResume={(id) => navigate({ name: 'play', adventureId: id })}
+            onPostcard={(id) => navigate({ name: 'play', adventureId: id, postcard: true })}
             onRename={(id, title) => wrap(() => renameAdventure({ adventureId: id, title }))}
             onDelete={(id) => wrap(() => deleteAdventure({ adventureId: id }))}
           />

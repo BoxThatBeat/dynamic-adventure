@@ -9,7 +9,7 @@ import { adventureDoc } from '../../test/fixtures'
 import { combatState, dagger, enemy, potion, sword, tonic } from '../../test/combatFixtures'
 import { SceneGeometryContext, makeGeometry } from '../scene/sceneGeometry'
 import { CombatControls } from './CombatControls'
-import { DeathScreen, EndScreen, FightOverCard } from './CombatOutcome'
+import { DeathScreen, FightOverCard } from './CombatOutcome'
 import { CombatOverlay, HP_PLATE_HEIGHT } from './CombatOverlay'
 
 const ghoul = enemy('char-5-ghoul', 'Ghoul', { stats: { ...enemy('x', 'x').stats, hp: 5, maxHp: 8 } })
@@ -196,15 +196,5 @@ describe('fight outcomes', () => {
     expect(screen.getByRole('button', { name: 'Get up' })).toHaveFocus()
     await userEvent.click(screen.getByRole('button', { name: 'Get up' }))
     expect(onContinue).toHaveBeenCalled()
-  })
-
-  it('end screen after the final defeat', async () => {
-    const onRead = vi.fn<() => void>()
-    render(<EndScreen adventure={adventureDoc({ status: 'ended', ending: { outcome: 'defeat', summary: 'The bell tolls for you.', turn: 9 } })} onReadStory={onRead} />)
-    expect(screen.getByTestId('end-title')).toHaveTextContent('Defeated')
-    expect(screen.getByRole('dialog')).toHaveTextContent('The bell tolls for you.')
-    expect(screen.getByRole('link', { name: 'Back to your adventures' })).toHaveAttribute('href', '#/')
-    await userEvent.click(screen.getByRole('button', { name: 'Read the story' }))
-    expect(onRead).toHaveBeenCalled()
   })
 })

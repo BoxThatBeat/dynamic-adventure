@@ -1,6 +1,6 @@
 import {
+  OUTCOME_TITLES,
   PLAYER_ID,
-  PRESET_INFO,
   examineCharacterText,
   hotspotActionText,
   itemUseText,
@@ -14,10 +14,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { craftItems, ensureOrientation, playerAction, takeTurn } from '../api'
 import { Spinner } from '../components/Spinner'
 import { CombatControls } from '../components/combat/CombatControls'
-import { DeathScreen, EndScreen, FightOverCard } from '../components/combat/CombatOutcome'
+import { DeathScreen, FightOverCard } from '../components/combat/CombatOutcome'
+import { EndingFlow, type EndView } from '../components/ending/EndingFlow'
 import { CombatOverlay, HP_PLATE_LIFT } from '../components/combat/CombatOverlay'
 import { HpBar } from '../components/combat/HpBar'
 import { PlayerPanel } from '../components/game/PlayerPanel'
+import { ProgressCue } from '../components/game/ProgressCue'
 import { SavedIndicator } from '../components/game/SavedIndicator'
 import { StoryLog } from '../components/game/StoryLog'
 import { TurnInput } from '../components/game/TurnInput'
@@ -61,7 +63,7 @@ const ACTION_LABELS: Partial<Record<ClientPlayerAction['kind'], string>> = {
 const HIT_FEEDBACK_MS = 1600
 type Failure = { error: CallError; retry: (() => void) | null } | null
 
-export function GameScreen({ adventureId }: { adventureId: string }) {
+export function GameScreen({ adventureId, openPostcard = false }: { adventureId: string; openPostcard?: boolean }) {
   const live = useAdventureLive(adventureId)
   const orientation = useOrientation()
   const [text, setText] = useState('')
@@ -108,7 +110,9 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
   const death = deathNotice(newest)
   const ending = combatEnding(newest)
   const [dismissedEntry, setDismissedEntry] = useState<number | null>(null)
-  const [endClosed, setEndClosed] = useState(false)
+  // M7: the end screen opens by itself on an ended adventure (also when resumed from the saves);
+  // closing it leaves the story readable with a small ended card in the sheet.
+  const [endView, setEndView] = useState<EndView>(openPostcard ? 'postcard' : 'ending')
   const enemyIds = useMemo(() => new Set(enemies.map((e) => e.id)), [enemies])
   const charNames = useMemo(() => Object.fromEntries([...characters, ...fallen].map((c) => [c.id, c.name])), [characters, fallen])
 
@@ -273,9 +277,8 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
         <div className="min-w-0 flex-1">
           <h1 className="truncate font-semibold leading-tight">{adventure.title}</h1>
           <p className="flex min-w-0 items-center gap-x-2 text-xs text-slate-300 wide:text-slate-400">
-            <span className="truncate">
-              {PRESET_INFO[adventure.preset].label} · Act {adventure.act} · Turn {adventure.turn}
-            </span>
+            <ProgressCue adventure={adventure} />
+            <span className="hidden shrink-0 sm:inline">Turn {adventure.turn}</span>
             <SavedIndicator flashAt={savedAt} updatedAtMs={adventure.updatedAtMs} />
           </p>
         </div>
@@ -352,14 +355,16 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
               onTarget={busy ? undefined : setTargetId}
             />
           )}
-          <SpeechBubbles
-            headLift={combat ? HP_PLATE_LIFT : 0}
-            lines={speech}
-            slotOf={slotOf}
-            insets={insets}
-            onReply={talkTo}
-            onDismiss={(key) => setDismissed((d) => new Set(d).add(key))}
-          />
+          {!ended && (
+            <SpeechBubbles
+              headLift={combat ? HP_PLATE_LIFT : 0}
+              lines={speech}
+              slotOf={slotOf}
+              insets={insets}
+              onReply={talkTo}
+              onDismiss={(key) => setDismissed((d) => new Set(d).add(key))}
+            />
+          )}
           {selected && slotOf[selected.id] && (
             <CharacterCard
               character={selected}
@@ -436,11 +441,21 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
 
             {ended ? (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3" data-testid="ended-card">
-                <p className="font-semibold text-amber-200">The adventure has ended{adventure.ending ? ` — ${adventure.ending.outcome}` : ''}.</p>
-                {adventure.ending?.summary && <p className="mt-1 text-sm text-slate-200">{adventure.ending.summary}</p>}
-                <a href="#/" className={`${btn.secondary} mt-2`}>
-                  Back to your adventures
-                </a>
+                <p className="font-semibold text-amber-200">
+                  The adventure has ended{adventure.ending ? ` — ${OUTCOME_TITLES[adventure.ending.outcome].toLowerCase()}` : ''}.
+                </p>
+                <p className="mt-1 text-sm text-slate-300">This story is finished and can no longer be played. You can still read it, make its postcard or delete it.</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button type="button" className={btn.primary} onClick={() => setEndView('ending')}>
+                    See the ending
+                  </button>
+                  <button type="button" className={btn.secondary} onClick={() => setEndView('postcard')}>
+                    Postcard
+                  </button>
+                  <a href="#/" className={btn.secondary}>
+                    Back to your adventures
+                  </a>
+                </div>
               </div>
             ) : (
               <>
@@ -525,7 +540,7 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
       </section>
 
       {showDeath && death && <DeathScreen notice={death} roomName={room?.name ?? null} onContinue={dismissEntry} />}
-      {ended && !endClosed && <EndScreen adventure={adventure} onReadStory={() => setEndClosed(true)} />}
+      {ended && <EndingFlow adventureId={adventureId} adventure={adventure} turns={turns} view={endView} onView={setEndView} />}
     </div>
   )
 }
