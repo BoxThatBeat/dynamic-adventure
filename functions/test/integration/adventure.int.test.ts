@@ -313,8 +313,11 @@ describe('concurrency and failures', () => {
     const after = await adventure(adventureId)
     expect(after).toMatchObject({ turn: 1, lock: null, title: 'Renamed Mid-Turn', logSeq: 2 })
 
-    // Truly simultaneous submissions: exactly one is played.
-    const both = await Promise.allSettled([call.turn('carol', adventureId, 'listen'), call.turn('carol', adventureId, 'listen')])
+    // Truly simultaneous submissions: exactly one is played. Both carry expectedTurn, as the
+    // client always does: if the loser's claim transaction is retried only after the winner has
+    // committed, it is refused as stale instead of being played as a second turn.
+    const dup = () => call.turn('carol', adventureId, 'listen', { expectedTurn: 1 })
+    const both = await Promise.allSettled([dup(), dup()])
     expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
     expect((await adventure(adventureId)).turn).toBe(2)
 

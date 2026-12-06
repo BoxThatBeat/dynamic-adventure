@@ -80,3 +80,6 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
 - The M0 "Ping server" button is gone; the `ping` callable and its test remain.
 - Integration tests are a separate command: `npm run test:integration` (needs Java, like `npm run test:rules`). They are not part of
   `npm test` so that `npm test` keeps working on machines without Java.
+
+## Orchestrating session, after M2
+- The integration test for two simultaneous turns failed about half the time. Cause: the losing request's transaction could be retried after the winner had finished, and without a turn number it was then played as a second turn. The real client always sends the turn number it expects, so it is refused as stale; the test now does the same. A client that omits `expectedTurn` can still double-play a duplicated submit.
