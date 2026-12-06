@@ -17,7 +17,8 @@ Decisions from clarification:
 | World | Private world per adventure; global shared asset cache and crafting recipes. |
 | Auth | Google sign-in only. |
 | Setting | Player picks a preset (fantasy, sci-fi, noir, horror-lite) plus optional free-text premise; one art style per adventure. |
-| Music | Dropped. Keep optional `themeSongUrl` on characters. |
+| Music | Character themes via Google Lyria (clip model) on the same Gemini key, on by default, generated once per named character and cached. Added as M9. |
+| Settings | One settings screen; most player-facing behaviour is configurable (audio, display, play, optional generation). Server caps stay in code. Added as M9. |
 | Language | TypeScript everywhere, shared types between client and Functions. |
 | Screens | Mobile-first; also supports HD desktop. Backgrounds come in two orientations (portrait for small screens, landscape for desktop), generated only for the orientation the player is actually using. Image generation is capped at the HD tier (about 1K on the long edge): never request 2K/4K, even on larger displays — scale up in CSS instead. |
 | Saves | Up to 5 saved games per player. Every turn auto-saves (state is persisted server-side on each step; there is no manual save). Players manage saves themselves: list, resume, rename, delete. |
@@ -140,4 +141,4 @@ Functions** (admin SDK). Storage: public read under `assets/`, no client writes.
 
 ## Milestone files
 
-M0-foundations.md, M1-rules-engine.md, M2-orchestrator.md, M3-images.md, M4-characters.md, M5-items.md, M6-combat-scars.md, M7-endings.md, M8-polish.md — run in order. Each ends with a Handoff section filled in by whoever implements it.
+M0-foundations.md, M1-rules-engine.md, M2-orchestrator.md, M3-images.md, M4-characters.md, M5-items.md, M6-combat-scars.md, M7-endings.md, M8-polish.md, M9-music-settings.md — run in order. Each ends with a Handoff section filled in by whoever implements it.
