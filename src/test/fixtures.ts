@@ -29,6 +29,7 @@ export function adventureDoc(overrides: Partial<AdventureDoc> = {}): AdventureDo
     ending: null,
     rng: { seed: 's', state: [1, 2, 3, 4], draws: 0 },
     checkSucceededTurn: null,
+    themesRequested: 0,
     seq: 1,
     createdAtMs: 1,
     updatedAtMs: Date.now() - 5 * 60_000,

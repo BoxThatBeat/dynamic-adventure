@@ -183,7 +183,7 @@ export function damageCharacter(ctx: Ctx, c: Character, amount: number, cause: s
     return
   }
   const half = c.stats.maxHp / 2
-  if (AUTO_WOUNDED_VARIANT && before > half && c.stats.hp <= half) {
+  if (AUTO_WOUNDED_VARIANT && ctx.draw.wounded && before > half && c.stats.hp <= half) {
     addVariant(ctx, c, 'wounded', `${c.name} is visibly wounded`, 'add visible wounds, torn clothing and exhaustion; keep identity, pose and framing identical', true)
   }
 }
@@ -212,10 +212,11 @@ export function addVariant(ctx: Ctx, c: Character, key: string, description: str
     if (auto) return null
     reject('capacity', `${c.name} already has ${MAX_VARIANTS_PER_CHARACTER} appearance changes`)
   }
-  const drawn = variantEditsLeft(ctx.world, c.id) > 0
+  const allowed = auto ? ctx.draw.wounded : ctx.draw.appearance
+  const drawn = allowed && variantEditsLeft(ctx.world, c.id) > 0
   if (!drawn) {
     if (auto) return null
-    ctx.clamp('drawn', true, false, 'picture edit limit reached: the change is kept in the story but not drawn')
+    ctx.clamp('drawn', true, false, allowed ? 'picture edit limit reached: the change is kept in the story but not drawn' : 'the player switched character picture edits off: the change is kept in the story but not drawn')
   }
   const parent = currentSpriteTarget(c)
   c.sprite.variants.push({

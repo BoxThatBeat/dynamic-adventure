@@ -20,6 +20,7 @@ export const CALLABLES = {
   craftItems: 'craftItems',
   speakLine: 'speakLine',
   updateSettings: 'updateSettings',
+  getAllowances: 'getAllowances',
 } as const
 
 export type CallableName = (typeof CALLABLES)[keyof typeof CALLABLES]
@@ -244,6 +245,27 @@ export type UpdateSettingsRequest = z.infer<typeof UpdateSettingsRequestSchema>
 
 export const UpdateSettingsResponseSchema = z.object({ settings: SettingsDocSchema })
 export type UpdateSettingsResponse = z.infer<typeof UpdateSettingsResponseSchema>
+
+// ---------------------------------------------------------------- daily allowances (M9)
+
+/** Read-only view of the player's daily allowances for the settings screen. No input. */
+export const GetAllowancesRequestSchema = z.object({}).strict()
+export type GetAllowancesRequest = z.infer<typeof GetAllowancesRequestSchema>
+
+const AllowanceSchema = z.object({ used: z.int().min(0), limit: z.int().min(0) })
+export const GetAllowancesResponseSchema = z.object({
+  /** Story turns and new adventures. */
+  turns: AllowanceSchema,
+  /** New pictures (cache misses). */
+  images: AllowanceSchema,
+  /** Voice units (a line = 1; narration 1 per 500 characters). */
+  voice: AllowanceSchema,
+  /** New character themes. */
+  music: AllowanceSchema,
+  /** When all of them reset (next UTC midnight). */
+  resetsAtMs: z.number(),
+})
+export type GetAllowancesResponse = z.infer<typeof GetAllowancesResponseSchema>
 
 // ---------------------------------------------------------------- errors (M8)
 

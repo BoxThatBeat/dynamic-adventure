@@ -559,6 +559,7 @@ export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOpti
     ending: null,
     rng: seedRng(opts.seed),
     checkSucceededTurn: null,
+    themesRequested: 0,
     seq,
     createdAtMs: opts.nowMs,
     updatedAtMs: opts.nowMs,

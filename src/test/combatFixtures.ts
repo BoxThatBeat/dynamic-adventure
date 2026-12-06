@@ -20,6 +20,7 @@ export function enemy(id: string, name: string, over: Partial<Character> = {}): 
     notes: [],
     voice: null,
     themeSongUrl: null,
+    themeId: null,
     sprite: { prompt: name, assetId: `sprite-${id}`, variants: [], activeVariant: null },
     ...over,
   } as unknown as Character

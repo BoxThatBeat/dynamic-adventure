@@ -10,6 +10,8 @@ export const COLLECTIONS = {
   recipes: 'recipes',
   /** Global voice-clip cache (M8, server-only): `ttsClips/{hash}`. */
   ttsClips: 'ttsClips',
+  /** Global character-theme cache (M9): `themes/{hash}`; signed-in clients may read. */
+  themes: 'themes',
 } as const
 
 /** Per-player private docs under `users/{uid}/private/{doc}` (owner may read; no client writes). */

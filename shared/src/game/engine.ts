@@ -29,7 +29,7 @@ import {
   applyHealingItem,
   type CombatAction,
 } from './combat'
-import { Ctx, RuleRejection, reject } from './context'
+import { Ctx, RuleRejection, reject, type DrawOptions } from './context'
 import { recipePairKey } from './crafting'
 import { rollD20, type DiceRoll } from './dice'
 import {
@@ -74,6 +74,11 @@ import {
 export interface EngineOptions {
   /** The client's current screen orientation (backgrounds are generated for it only). */
   orientation: Orientation
+  /**
+   * Paid picture edits the player's settings allow (M9; default: all). Switched-off edits are
+   * recorded as text only (`drawn: false`) and request no image.
+   */
+  draw?: DrawOptions
 }
 
 /** Result of every engine entry point. `world` is a new object; the input is never mutated. */
@@ -307,6 +312,7 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
       sprite: { prompt: text(ctx, args.spritePrompt || args.description, TEXT_LIMITS.prompt, 'spritePrompt'), assetId: null, variants: [], activeVariant: null },
       voice: { ttsVoice: null, style: text(ctx, args.voiceStyle ?? '', 120, 'voiceStyle') },
       themeSongUrl: null,
+      themeId: null,
       createdTurn: ctx.adv.turn,
       clamped: false,
     }
@@ -534,8 +540,8 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     if (room.background.scars.length >= MAX_SCARS_PER_ROOM) reject('capacity', `${room.name} already has ${MAX_SCARS_PER_ROOM} lasting changes`)
     // Paid-edit caps (M6): past them the change is still recorded (the story sees it in the
     // room's context) but the picture is not edited.
-    const drawn = scarEditsLeft(ctx.world, room.id) > 0
-    if (!drawn) ctx.clamp('drawn', true, false, 'picture edit limit reached: the change is kept in the story but not drawn')
+    const drawn = ctx.draw.scenes && scarEditsLeft(ctx.world, room.id) > 0
+    if (!drawn) ctx.clamp('drawn', true, false, ctx.draw.scenes ? 'picture edit limit reached: the change is kept in the story but not drawn' : 'the player switched room picture edits off: the change is kept in the story but not drawn')
     const scar = {
       id: `scar-${room.background.scars.length + 1}`,
       description: text(ctx, description, 300, 'description'),
@@ -760,7 +766,7 @@ function finish(input: World, ctx: Ctx, outcomes: CallOutcome[]): Resolution {
  * player dies or the story ends are rejected as superseded. Pure: returns a new world.
  */
 export function applyToolCalls(world: World, calls: readonly RawToolCall[], opts: EngineOptions): Resolution {
-  const ctx = new Ctx(world, opts.orientation)
+  const ctx = new Ctx(world, opts.orientation, opts.draw)
   const outcomes = calls.map((raw, index) => {
     const parsed = parseToolCall(raw)
     if (!parsed.ok) {
@@ -786,14 +792,14 @@ export function applyToolCalls(world: World, calls: readonly RawToolCall[], opts
  * made no combat action, so the enemies still act. A no-op resolution outside the player's turn.
  */
 export function applyCombatPass(world: World, opts: EngineOptions): Resolution {
-  const ctx = new Ctx(world, opts.orientation)
+  const ctx = new Ctx(world, opts.orientation, opts.draw)
   const outcome = runOne(ctx, 0, 'combat_pass', () => passCombatTurn(ctx))
   return finish(world, ctx, [outcome])
 }
 
 /** Apply one direct player action (drop, pick up, swap, consume, craft, combat choice). */
 export function applyPlayerAction(world: World, action: PlayerAction, opts: EngineOptions): Resolution {
-  const ctx = new Ctx(world, opts.orientation)
+  const ctx = new Ctx(world, opts.orientation, opts.draw)
   const parsed = PlayerActionSchema.safeParse(action)
   const outcome = parsed.success
     ? runOne(ctx, 0, action.kind, () => applyPlayerActionTo(ctx, parsed.data))
@@ -807,7 +813,7 @@ export function applyPlayerAction(world: World, action: PlayerAction, opts: Engi
  * input (or use `runTurn`).
  */
 export function startTurn(world: World, opts: EngineOptions): Resolution {
-  const ctx = new Ctx(world, opts.orientation)
+  const ctx = new Ctx(world, opts.orientation, opts.draw)
   const outcome = runOne(ctx, 0, 'start_turn', () => {
     ctx.adv.turn += 1
     ctx.emit({ type: 'turn_started', summary: `Turn ${ctx.adv.turn} (act ${ctx.adv.act}).`, turn: ctx.adv.turn, act: ctx.adv.act })
@@ -826,7 +832,7 @@ export function startTurn(world: World, opts: EngineOptions): Resolution {
  * epilogue. Rejected (no change) if the adventure is already over.
  */
 export function forceEnding(world: World, opts: EngineOptions): Resolution {
-  const ctx = new Ctx(world, opts.orientation)
+  const ctx = new Ctx(world, opts.orientation, opts.draw)
   const outcome = runOne(ctx, 0, 'force_ending', () => {
     const goal = ctx.adv.outline.acts[2]?.goal?.trim().replace(/[.!?]+$/, '')
     const who = ctx.adv.player.name

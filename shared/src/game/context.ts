@@ -4,6 +4,21 @@ import { Rng, type RngState } from './rng'
 import type { Adventure, Orientation, World } from './state'
 import { cloneJson, slugify } from './util'
 
+/**
+ * Which paid picture edits this request may ask for (M9 player settings, "Optional generation").
+ * Off: the change is still recorded as text (`drawn: false`), no image request is emitted.
+ */
+export interface DrawOptions {
+  /** Automatic wounded sprite at half health. */
+  wounded: boolean
+  /** scar_room background edits. */
+  scenes: boolean
+  /** alter_character_appearance sprite edits. */
+  appearance: boolean
+}
+
+export const DRAW_ALL: DrawOptions = { wounded: true, scenes: true, appearance: true }
+
 /** Thrown by handlers to reject the current call; the engine rolls the call back. */
 export class RuleRejection extends Error {
   constructor(
@@ -47,9 +62,12 @@ export class Ctx {
 
   /** Client orientation for this request; decides which background variant gets generated. */
   readonly orientation: Orientation
+  /** Paid picture edits allowed by the player's settings (M9). */
+  readonly draw: DrawOptions
 
-  constructor(world: World, orientation: Orientation) {
+  constructor(world: World, orientation: Orientation, draw: DrawOptions = DRAW_ALL) {
     this.orientation = orientation
+    this.draw = draw
     this.world = cloneJson(world)
     this.rng = new Rng(this.world.adventure.rng)
   }

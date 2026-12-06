@@ -201,7 +201,14 @@ export const CharacterSchema = z.object({
   notes: z.array(z.string().max(300)).max(12).default([]),
   sprite: CharacterSpriteSchema,
   voice: VoiceSchema,
+  /**
+   * Character theme music (M9). `themeId` is set when a theme is requested for this character (it
+   * names the global `themes/{id}` doc, generated in the background); `themeSongUrl` is the
+   * public MP3 once known (filled in by the server when the theme is ready at a later save, so
+   * clients may also resolve it by listening to `themes/{themeId}`). Both null: no theme.
+   */
   themeSongUrl: z.string().max(500).nullable(),
+  themeId: z.string().max(64).nullable().default(null),
   createdTurn: z.int().min(0),
   clamped: z.boolean(),
 })
@@ -401,6 +408,11 @@ export const AdventureSchema = z.object({
    * one in the same turn, so a hostile character is only talked down after the dice agree (M6).
    */
   checkSucceededTurn: z.int().min(0).nullable().default(null),
+  /**
+   * New character themes this adventure has paid for (M9; cache hits are free and not counted).
+   * Server bookkeeping for MAX_THEMES_PER_ADVENTURE; the engine never changes it.
+   */
+  themesRequested: z.int().min(0).default(0),
   /** Counter for engine-generated ids. */
   seq: z.int().min(0),
   createdAtMs: z.number(),
