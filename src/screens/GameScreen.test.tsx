@@ -10,8 +10,10 @@ vi.mock('firebase/firestore', () => firestoreMock.module)
 vi.mock('../firebase', () => ({ db: {} }))
 vi.mock('../lib/orientation', () => ({ useOrientation: () => 'portrait' }))
 const takeTurn = vi.fn<(req: unknown) => Promise<{ n: number; turn: number; narration: string; status: 'active' }>>(async () => ({ n: 9, turn: 4, narration: 'ok', status: 'active' }))
+const craftItems = vi.fn<(req: unknown) => Promise<unknown>>(async () => ({ status: 'crafted', n: 10, itemId: 'item-9-grapple', itemName: 'Grapple', cached: false, reason: null, narration: 'ok' }))
 vi.mock('../api', () => ({
   takeTurn: (req: unknown) => takeTurn(req),
+  craftItems: (req: unknown) => craftItems(req),
   playerAction: vi.fn<() => Promise<never>>(),
   ensureOrientation: vi.fn<() => Promise<{ changed: boolean }>>(async () => ({ changed: false })),
   retryAsset: vi.fn<() => Promise<never>>(),
@@ -120,5 +122,60 @@ describe('GameScreen scene interactions (M4)', () => {
     await open()
     await userEvent.click(screen.getByRole('button', { name: "Dismiss Mira's words" }))
     expect(screen.queryByTestId('speech-bubble')).toBeNull()
+  })
+})
+
+describe('GameScreen select-to-use and crafting (M5)', () => {
+  const tool = (id: string, name: string) => ({
+    id,
+    name,
+    description: '',
+    class: 'tool' as const,
+    tags: [],
+    attributes: { damage: null, attackBonus: 0, armor: 0, heal: 0, uses: null, value: 0, keyId: null },
+    sprite: { prompt: name, assetId: null },
+    origin: 'start' as const,
+    createdTurn: 0,
+    clamped: false,
+  })
+  beforeEach(() => {
+    live.adventure.player.hotbar = live.adventure.player.hotbar.map((_, i) => (i === 0 ? tool('item-1-rope', 'Coil of Rope') : i === 1 ? tool('item-2-hook', 'Rusty Hook') : null))
+    craftItems.mockClear()
+  })
+
+  it('a selected item is used by the next typed line, a hotspot tap, or Use on a character card', async () => {
+    await open()
+    await userEvent.click(screen.getByRole('button', { name: 'Coil of Rope' }))
+    expect(screen.getByTestId('using-item')).toHaveTextContent('Using Coil of Rope')
+    await userEvent.type(screen.getByLabelText('What you do with the Coil of Rope'), 'lasso the chimney{Enter}')
+    await waitFor(() => expect(takeTurn).toHaveBeenCalledTimes(1))
+    expect(takeTurn.mock.calls[0]![0]).toMatchObject({ text: 'lasso the chimney', via: { kind: 'use', itemId: 'item-1-rope' } })
+    await waitFor(() => expect(screen.queryByTestId('using-item')).toBeNull()) // used: deselected
+
+    await userEvent.click(screen.getByRole('button', { name: 'Coil of Rope' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Look for things to examine' }))
+    fireEvent.click(screen.getByRole('button', { name: 'I use the Coil of Rope on the rusty lever' }), { detail: 1 })
+    await waitFor(() => expect(takeTurn).toHaveBeenCalledTimes(2))
+    expect(takeTurn.mock.calls[1]![0]).toMatchObject({ text: 'I use the Coil of Rope on the rusty lever', via: { kind: 'use', itemId: 'item-1-rope', hotspotId: 'lever', tap: true } })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Rusty Hook' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Mira: talk or examine' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Use Rusty Hook on Mira' }))
+    await waitFor(() => expect(takeTurn).toHaveBeenCalledTimes(3))
+    expect(takeTurn.mock.calls[2]![0]).toMatchObject({ text: 'I use the Rusty Hook on Mira', via: { kind: 'use', itemId: 'item-2-hook', characterId: mira.id, tap: true } })
+  })
+
+  it('free text without a selection stays a plain turn; Combine sends both items to craftItems', async () => {
+    await open()
+    await userEvent.type(screen.getByLabelText('Your action'), 'I wedge the hook in the gears{Enter}')
+    await waitFor(() => expect(takeTurn).toHaveBeenCalledTimes(1))
+    expect(takeTurn.mock.calls[0]![0]).not.toHaveProperty('via')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Coil of Rope' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Combine…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Rusty Hook' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Combine' }))
+    await waitFor(() => expect(craftItems).toHaveBeenCalledTimes(1))
+    expect(craftItems.mock.calls[0]![0]).toEqual({ adventureId: 'adv-1', itemIdA: 'item-1-rope', itemIdB: 'item-2-hook', orientation: 'portrait' })
   })
 })

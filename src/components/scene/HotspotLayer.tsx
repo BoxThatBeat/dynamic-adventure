@@ -1,4 +1,4 @@
-import { hotspotActionText, hotspotVerb, type Hotspot } from '@adventure/shared'
+import { hotspotActionText, hotspotVerb, itemUseText, type Hotspot } from '@adventure/shared'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { hitBox } from '../../lib/sceneLayout'
 import { useSceneGeometry } from './sceneGeometry'
@@ -11,6 +11,8 @@ interface Props {
   onActivate: (hotspot: Hotspot) => void
   /** Px of the scene hidden under the header: labels go below hotspots that reach into it. */
   topInset?: number
+  /** Name of the selected hotbar item (M5): tapping a hotspot uses it there. */
+  usingItem?: string | null
 }
 
 /**
@@ -20,7 +22,7 @@ interface Props {
  * Tap areas are at least 44 px even when the painted feature is small. Acting submits the text
  * equivalent ("I examine the rusty lever") as a normal turn, marked as a hotspot tap.
  */
-export function HotspotLayer({ hotspots, revealed, disabled, onActivate, topInset = 0 }: Props) {
+export function HotspotLayer({ hotspots, revealed, disabled, onActivate, topInset = 0, usingItem = null }: Props) {
   const geometry = useSceneGeometry()
   const [armed, setArmed] = useState<string | null>(null)
   const [hovered, setHovered] = useState<string | null>(null)
@@ -57,7 +59,8 @@ export function HotspotLayer({ hotspots, revealed, disabled, onActivate, topInse
     <div ref={layerRef} data-testid="hotspot-layer" className="absolute inset-0">
       {items.map(({ h, box, hit }) => {
         const shown = revealed || armed === h.id || hovered === h.id
-        const action = hotspotActionText(h)
+        const action = usingItem ? itemUseText(usingItem, { label: h.label }) : hotspotActionText(h)
+        const verb = usingItem ? `Use ${usingItem} on` : hotspotVerb(h.kind)
         const labelAbove = box.top - 30 > topInset
         // Keep the label on screen near the left/right edges.
         const cx = hit.left + hit.width / 2
@@ -92,7 +95,7 @@ export function HotspotLayer({ hotspots, revealed, disabled, onActivate, topInse
                 className="pointer-events-none absolute z-10 whitespace-nowrap rounded-full bg-slate-950/85 px-2.5 py-1 text-xs font-semibold text-amber-100 shadow"
                 style={{ ...align, ...(labelAbove ? { bottom: hit.top + hit.height - box.top + 4 } : { top: box.top - hit.top + box.height + 4 }) }}
               >
-                {armed === h.id && !revealed ? `Tap again: ${hotspotVerb(h.kind)} ${h.label}` : `${hotspotVerb(h.kind)} ${h.label}`}
+                {armed === h.id && !revealed ? `Tap again: ${verb} ${h.label}` : `${verb} ${h.label}`}
               </span>
             )}
           </button>

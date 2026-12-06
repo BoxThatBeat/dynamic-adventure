@@ -11,7 +11,7 @@ import {
   newRecipe,
   recipePairKey,
   usableRecipe,
-  useItemText,
+  itemUseText,
   type Act,
   type ItemProposal,
   type World,
@@ -141,8 +141,8 @@ describe('select-to-use contract (M5)', () => {
   })
 
   it('writes tap texts for using an item', () => {
-    expect(useItemText('Coil of Rope', { label: 'the rusty lever' })).toBe('I use the Coil of Rope on the rusty lever')
-    expect(useItemText('Bitter Tonic', { label: 'Mira', character: true })).toBe('I use the Bitter Tonic on Mira')
-    expect(useItemText('Torch')).toBe('I use the Torch')
+    expect(itemUseText('Coil of Rope', { label: 'the rusty lever' })).toBe('I use the Coil of Rope on the rusty lever')
+    expect(itemUseText('Bitter Tonic', { label: 'Mira', character: true })).toBe('I use the Bitter Tonic on Mira')
+    expect(itemUseText('Torch')).toBe('I use the Torch')
   })
 })

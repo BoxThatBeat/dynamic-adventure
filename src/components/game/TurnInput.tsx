@@ -1,5 +1,5 @@
 import { MAX_INPUT_CHARS } from '@adventure/shared'
-import type { FormEvent, KeyboardEvent, RefObject } from 'react'
+import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from 'react'
 import { Spinner } from '../Spinner'
 
 interface Props {
@@ -12,11 +12,42 @@ interface Props {
   /** Character the next line is addressed to (speech bubble Reply / character Talk). */
   addressee?: { name: string } | null
   onClearAddressee?: () => void
+  /** Selected hotbar item the next line uses (M5). */
+  item?: { name: string } | null
+  onClearItem?: () => void
   inputRef?: RefObject<HTMLTextAreaElement | null>
 }
 
+function Chip({ children, onClear, clearLabel, testId }: { children: ReactNode; onClear?: () => void; clearLabel: string; testId: string }) {
+  return (
+    <p className="flex min-w-0 items-center gap-1 rounded-full bg-amber-500/15 py-0.5 pl-3 text-sm text-amber-100" data-testid={testId}>
+      <span className="truncate">{children}</span>
+      <button
+        type="button"
+        onClick={onClear}
+        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-lg leading-none hover:bg-amber-500/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+        aria-label={clearLabel}
+      >
+        ×
+      </button>
+    </p>
+  )
+}
+
 /** Bottom input bar. Enter sends (Shift+Enter for a new line); text is kept until the turn succeeds. */
-export function TurnInput({ value, onChange, onSubmit, disabled, pending, placeholder = 'What do you do?', addressee = null, onClearAddressee, inputRef }: Props) {
+export function TurnInput({
+  value,
+  onChange,
+  onSubmit,
+  disabled,
+  pending,
+  placeholder = 'What do you do?',
+  addressee = null,
+  onClearAddressee,
+  item = null,
+  onClearItem,
+  inputRef,
+}: Props) {
   const text = value.trim()
   const send = (e?: FormEvent) => {
     e?.preventDefault()
@@ -25,28 +56,31 @@ export function TurnInput({ value, onChange, onSubmit, disabled, pending, placeh
   }
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) send(e)
-    if (e.key === 'Escape' && addressee) onClearAddressee?.()
+    if (e.key === 'Escape') {
+      if (item) onClearItem?.()
+      else if (addressee) onClearAddressee?.()
+    }
   }
+  const hint = item ? `What do you do with the ${item.name}?` : addressee ? `Say something to ${addressee.name}…` : placeholder
   return (
     <form onSubmit={send} className="flex flex-col gap-1.5">
-      {addressee && (
-        <p className="flex items-center gap-1 self-start rounded-full bg-amber-500/15 py-0.5 pl-3 text-sm text-amber-100" data-testid="addressee">
-          <span>
-            Talking to <strong>{addressee.name}</strong>
-          </span>
-          <button
-            type="button"
-            onClick={onClearAddressee}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full text-lg leading-none hover:bg-amber-500/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
-            aria-label={`Stop talking to ${addressee.name}`}
-          >
-            ×
-          </button>
-        </p>
+      {(addressee || item) && (
+        <div className="flex min-w-0 flex-wrap gap-1.5">
+          {item && (
+            <Chip testId="using-item" onClear={onClearItem} clearLabel={`Stop using ${item.name}`}>
+              Using <strong>{item.name}</strong>
+            </Chip>
+          )}
+          {addressee && (
+            <Chip testId="addressee" onClear={onClearAddressee} clearLabel={`Stop talking to ${addressee.name}`}>
+              Talking to <strong>{addressee.name}</strong>
+            </Chip>
+          )}
+        </div>
       )}
       <div className="flex items-end gap-2">
       <label htmlFor="turn-input" className="sr-only">
-        {addressee ? `Say something to ${addressee.name}` : 'Your action'}
+        {item ? `What you do with the ${item.name}` : addressee ? `Say something to ${addressee.name}` : 'Your action'}
       </label>
       <textarea
         ref={inputRef}
@@ -56,7 +90,7 @@ export function TurnInput({ value, onChange, onSubmit, disabled, pending, placeh
         maxLength={MAX_INPUT_CHARS}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
-        placeholder={addressee ? `Say something to ${addressee.name}…` : placeholder}
+        placeholder={hint}
         disabled={disabled}
         enterKeyHint="send"
         autoComplete="off"

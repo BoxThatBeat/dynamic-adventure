@@ -1,12 +1,10 @@
-import { MAX_DEATHS, type AdventureDoc, type ClientPlayerAction, type Item, type Room } from '@adventure/shared'
-import { useState } from 'react'
+import { MAX_DEATHS, type AdventureDoc, type Room } from '@adventure/shared'
 import { btn } from '../ui'
 
 interface Props {
   adventure: AdventureDoc
   room: Room | null
   disabled: boolean
-  onAction: (action: ClientPlayerAction) => void
   /** Put a suggested text action into the input (exits). */
   onSuggest: (text: string) => void
 }
@@ -26,24 +24,12 @@ export function HealthBar({ hp, maxHp }: { hp: number; maxHp: number }) {
   )
 }
 
-function itemHint(it: Item): string {
-  const a = it.attributes
-  const bits: string[] = [it.class]
-  if (a.damage) bits.push(`${a.damage.count}d${a.damage.sides}${a.damage.bonus ? `+${a.damage.bonus}` : ''}`)
-  if (a.heal) bits.push(`heals ${a.heal}`)
-  if (a.uses !== null) bits.push(`${a.uses} left`)
-  if (a.armor) bits.push(`armour ${a.armor}`)
-  return bits.join(' · ')
-}
-
 /**
- * Minimal text UI for the player's state until the hotbar (M5) and hotspots (M4) exist:
- * health, gold, items with use/drop, things on the ground, and exits as suggestions.
+ * The player's status (health, gold, lives) and the room's ways out as input suggestions.
+ * Items live in the hotbar and the ground tray (M5: components/items).
  */
-export function PlayerPanel({ adventure, room, disabled, onAction, onSuggest }: Props) {
+export function PlayerPanel({ adventure, room, disabled, onSuggest }: Props) {
   const p = adventure.player
-  const [open, setOpen] = useState<string | null>(null)
-  const items = p.hotbar.filter((it): it is Item => it !== null)
   const inCombat = !!adventure.combat
   return (
     <div className="flex flex-col gap-2 text-sm">
@@ -55,75 +41,17 @@ export function PlayerPanel({ adventure, room, disabled, onAction, onSuggest }: 
         </span>
       </div>
 
-      <div>
-        <h3 className="sr-only">Items</h3>
-        {items.length === 0 ? (
-          <p className="text-slate-500">You carry nothing.</p>
-        ) : (
-          <ul className="flex gap-2 overflow-x-auto pb-1" aria-label="Your items">
-            {items.map((it) => (
-              <li key={it.id} className="shrink-0">
-                <button
-                  type="button"
-                  className={`${btn.chip} ${open === it.id ? 'border-amber-400' : ''}`}
-                  aria-expanded={open === it.id}
-                  onClick={() => setOpen(open === it.id ? null : it.id)}
-                  title={itemHint(it)}
-                >
-                  {it.name}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {open &&
-          (() => {
-            const it = items.find((i) => i.id === open)
-            if (!it) return null
-            return (
-              <div className="mt-1 flex flex-wrap items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 p-2" data-testid="item-menu">
-                <span className="mr-auto text-slate-300">
-                  <strong className="text-slate-100">{it.name}</strong> — {itemHint(it)}
-                  {it.description && <span className="block text-xs text-slate-500">{it.description}</span>}
-                </span>
-                {it.attributes.heal > 0 && (
-                  <button type="button" className={btn.secondary} disabled={disabled} onClick={() => (setOpen(null), onAction(inCombat ? { kind: 'combat_use_item', itemId: it.id } : { kind: 'consume', itemId: it.id }))}>
-                    Use
-                  </button>
-                )}
-                {!inCombat && (
-                  <button type="button" className={btn.secondary} disabled={disabled} onClick={() => (setOpen(null), onAction({ kind: 'drop', itemId: it.id }))}>
-                    Drop
-                  </button>
-                )}
-                <button type="button" className={btn.ghost} disabled={disabled} onClick={() => (setOpen(null), onSuggest(`use the ${it.name.toLowerCase()} to `))}>
-                  Use on…
-                </button>
-              </div>
-            )
-          })()}
-      </div>
-
-      {room && room.groundItems.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-slate-400">On the ground:</span>
-          {room.groundItems.map((it) => (
-            <button key={it.id} type="button" className={btn.chip} disabled={disabled || inCombat} onClick={() => onAction({ kind: 'pick_up', itemId: it.id })} aria-label={`Pick up ${it.name}`}>
-              + {it.name}
-            </button>
-          ))}
-        </div>
-      )}
-
       {room && room.exits.length > 0 && !inCombat && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-slate-400">Ways out:</span>
-          {room.exits.map((e) => (
-            <button key={e.id} type="button" className={btn.chip} disabled={disabled} onClick={() => onSuggest(`go ${e.id}`)} title={e.label}>
-              {e.id}
-              {e.locked && <span className="text-xs text-slate-400">(locked)</span>}
-            </button>
-          ))}
+        <div className="flex items-center gap-2">
+          <span className="shrink-0 text-xs text-slate-400">Ways out</span>
+          <div className="-my-0.5 flex min-w-0 flex-1 gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none]">
+            {room.exits.map((e) => (
+              <button key={e.id} type="button" className={`${btn.chip} shrink-0`} disabled={disabled} onClick={() => onSuggest(`go ${e.id}`)} title={e.label}>
+                {e.id}
+                {e.locked && <span className="text-xs text-slate-400">(locked)</span>}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>

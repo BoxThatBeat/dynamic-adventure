@@ -89,14 +89,10 @@ const torch = {
   createdTurn: 0,
   clamped: false,
 }
-const tonic = { ...torch, id: 'item-3-tonic', name: 'Tonic', class: 'consumable' as const, attributes: { ...torch.attributes, heal: 5, uses: 2 } }
 
 describe('PlayerPanel', () => {
-  it('offers use/drop for items and pick-up for ground items', async () => {
-    const onAction = vi.fn<(a: ClientPlayerAction) => void>()
+  it('shows health, gold and lives, and exits as input suggestions', async () => {
     const adv = adventureDoc()
-    adv.player.hotbar[0] = torch
-    adv.player.hotbar[1] = tonic
     const room = {
       id: 'room-1-square',
       name: 'Square',
@@ -104,24 +100,16 @@ describe('PlayerPanel', () => {
       exits: [{ id: 'north', label: 'Lane', targetRoomId: null, locked: false, keyId: null }],
       hotspots: [],
       slots: [],
-      groundItems: [{ ...torch, id: 'item-4-rope', name: 'Rope' }],
+      groundItems: [],
       background: { prompt: '', scars: [], variants: { portrait: null, landscape: null } },
       createdTurn: 0,
       createdAct: 1 as const,
       visits: 1,
     }
     const onSuggest = vi.fn<(t: string) => void>()
-    render(<PlayerPanel adventure={adv} room={room} disabled={false} onAction={onAction} onSuggest={onSuggest} />)
+    render(<PlayerPanel adventure={adv} room={room} disabled={false} onSuggest={onSuggest} />)
     expect(screen.getByLabelText('Health 14 of 20')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Tonic' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Use' }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'consume', itemId: 'item-3-tonic' })
-    await userEvent.click(screen.getByRole('button', { name: 'Torch' }))
-    expect(screen.queryByRole('button', { name: 'Use' })).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Drop' }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'drop', itemId: 'item-2-torch' })
-    await userEvent.click(screen.getByRole('button', { name: 'Pick up Rope' }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'pick_up', itemId: 'item-4-rope' })
+    expect(screen.getByText('10 gold')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /north/ }))
     expect(onSuggest).toHaveBeenCalledWith('go north')
   })

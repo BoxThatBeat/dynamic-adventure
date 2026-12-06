@@ -1,5 +1,6 @@
 import {
   CALLABLES,
+  CraftItemsResponseSchema,
   CreateAdventureResponseSchema,
   EnsureOrientationResponseSchema,
   OkResponseSchema,
@@ -8,6 +9,8 @@ import {
   RetryAssetResponseSchema,
   TakeTurnResponseSchema,
   type CallableName,
+  type CraftItemsRequest,
+  type CraftItemsResponse,
   type CreateAdventureRequest,
   type CreateAdventureResponse,
   type DeleteAdventureRequest,
@@ -61,3 +64,7 @@ export const ensureOrientation = (request: EnsureOrientationRequest): Promise<En
   invoke(CALLABLES.ensureOrientation, EnsureOrientationResponseSchema, request)
 
 export const retryAsset = (request: RetryAssetRequest): Promise<RetryAssetResponse> => invoke(CALLABLES.retryAsset, RetryAssetResponseSchema, request)
+
+/** Crafting may ask the model on a recipe-cache miss: same timeout as story calls. */
+export const craftItems = (request: CraftItemsRequest): Promise<CraftItemsResponse> =>
+  invoke(CALLABLES.craftItems, CraftItemsResponseSchema, request, LLM_TIMEOUT_MS)

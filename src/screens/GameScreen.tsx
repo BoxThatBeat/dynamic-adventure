@@ -1,12 +1,24 @@
-import { PRESET_INFO, examineCharacterText, hotspotActionText, type ClientPlayerAction, type Hotspot, type TurnVia } from '@adventure/shared'
+import {
+  PRESET_INFO,
+  examineCharacterText,
+  hotspotActionText,
+  itemUseText,
+  type ClientPlayerAction,
+  type Hotspot,
+  type Item,
+  type TurnVia,
+} from '@adventure/shared'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ensureOrientation, playerAction, takeTurn } from '../api'
+import { craftItems, ensureOrientation, playerAction, takeTurn } from '../api'
 import { Spinner } from '../components/Spinner'
 import { CombatPanel } from '../components/game/CombatPanel'
 import { PlayerPanel } from '../components/game/PlayerPanel'
 import { SavedIndicator } from '../components/game/SavedIndicator'
 import { StoryLog } from '../components/game/StoryLog'
 import { TurnInput } from '../components/game/TurnInput'
+import { GroundItems } from '../components/items/GroundItems'
+import { Hotbar } from '../components/items/Hotbar'
+import { ItemPanel } from '../components/items/ItemPanel'
 import { CharacterCard } from '../components/scene/CharacterCard'
 import { HotspotLayer } from '../components/scene/HotspotLayer'
 import { Scene } from '../components/scene/Scene'
@@ -16,6 +28,7 @@ import { btn } from '../components/ui'
 import { useAdventureLive } from '../hooks/useAdventureLive'
 import { currentSpeech } from '../lib/dialogue'
 import { toCallError, type CallError } from '../lib/errors'
+import { IDLE, pruneSelection, usingItem, type HotbarSelection } from '../lib/hotbarSelection'
 import { useOrientation } from '../lib/orientation'
 import { useNow } from '../lib/time'
 
@@ -26,6 +39,14 @@ const TURN_LOCK_TTL_MS = 150_000
 const clock = () => Date.now()
 
 type Pending = { kind: 'turn' | 'action'; label: string } | null
+
+const ACTION_LABELS: Partial<Record<ClientPlayerAction['kind'], string>> = {
+  drop: 'Dropping',
+  pick_up: 'Picking up',
+  swap_slots: 'Moving',
+  consume: 'Using',
+  combat_use_item: 'Using',
+}
 type Failure = { error: CallError; retry: (() => void) | null } | null
 
 export function GameScreen({ adventureId }: { adventureId: string }) {
@@ -46,6 +67,11 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [lookMode, setLookMode] = useState(false)
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set())
+  // M5 hotbar: selected item (select-to-use), combine and move modes.
+  const [rawSelection, setSelection] = useState<HotbarSelection>(IDLE)
+  const hotbar = useMemo(() => adventure?.player.hotbar ?? [], [adventure])
+  const selection = pruneSelection(rawSelection, hotbar)
+  const using = usingItem(selection, hotbar)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const headerRef = useRef<HTMLElement>(null)
   const sceneRef = useRef<HTMLDivElement>(null)
@@ -82,6 +108,8 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
       await takeTurn({ adventureId, text: input, orientation, expectedTurn: adventure.turn, ...(via ? { via } : {}) })
       if (via?.kind !== 'hotspot' && via?.kind !== 'examine') setText((current) => (current.trim() === input ? '' : current))
       if (via?.kind === 'reply') setAddresseeId((cur) => (cur === via.characterId ? null : cur))
+      // An item use is done once played; the player picks it again for another go.
+      if (via?.kind === 'use') setSelection((cur) => (cur.mode === 'use' && cur.itemId === via.itemId ? IDLE : cur))
       setSavedAt(clock())
     } catch (err) {
       const error = toCallError(err)
@@ -91,8 +119,15 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
     }
   }
 
-  /** Typed text: addressed to a character if one was picked (bubble Reply / card Talk). */
+  /**
+   * Typed text: uses the selected item if there is one (on the addressee, if talking to
+   * someone), else addressed to a character if one was picked (bubble Reply / card Talk).
+   */
   function submitTyped(input: string) {
+    if (using) {
+      void submitTurn(input, { kind: 'use', itemId: using.id, ...(addressee ? { characterId: addressee.id } : {}) })
+      return
+    }
     void submitTurn(input, addressee ? { kind: 'reply', characterId: addressee.id } : undefined)
   }
 
@@ -104,11 +139,35 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
 
   function tapHotspot(h: Hotspot) {
     setLookMode(false)
+    if (using) {
+      void submitTurn(itemUseText(using.name, { label: h.label }), { kind: 'use', itemId: using.id, hotspotId: h.id, tap: true })
+      return
+    }
     void submitTurn(hotspotActionText(h), { kind: 'hotspot', hotspotId: h.id })
   }
 
+  async function submitCraft(a: Item, b: Item) {
+    setPending({ kind: 'action', label: `Combining ${a.name} and ${b.name}` })
+    setFailure(null)
+    setNotice(null)
+    try {
+      const res = await craftItems({ adventureId, itemIdA: a.id, itemIdB: b.id, orientation })
+      if (res.status === 'crafted') {
+        setSelection(res.itemId ? { mode: 'use', itemId: res.itemId } : IDLE)
+        setSavedAt(clock())
+      } else {
+        setNotice(res.narration)
+      }
+    } catch (err) {
+      const error = toCallError(err)
+      setFailure({ error, retry: error.retryable ? () => void submitCraft(a, b) : null })
+    } finally {
+      setPending(null)
+    }
+  }
+
   async function submitAction(action: ClientPlayerAction) {
-    setPending({ kind: 'action', label: action.kind.replace(/_/g, ' ') })
+    setPending({ kind: 'action', label: ACTION_LABELS[action.kind] ?? action.kind.replace(/_/g, ' ') })
     setFailure(null)
     setNotice(null)
     try {
@@ -195,7 +254,11 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
           preset={adventure.preset}
           selectedCharacterId={selectedId}
           onCharacterSelect={ended ? undefined : (c) => setSelectedId((cur) => (cur === c.id ? null : c.id))}
-          below={!ended && room ? <HotspotLayer hotspots={room.hotspots} revealed={lookMode} disabled={busy} onActivate={tapHotspot} topInset={insets.top} /> : null}
+          below={
+            !ended && room ? (
+              <HotspotLayer hotspots={room.hotspots} revealed={lookMode} disabled={busy} onActivate={tapHotspot} topInset={insets.top} usingItem={using?.name ?? null} />
+            ) : null
+          }
         >
           <SpeechBubbles
             lines={speech}
@@ -215,6 +278,12 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
               onExamine={() => {
                 setSelectedId(null)
                 void submitTurn(examineCharacterText(selected.name), { kind: 'examine', characterId: selected.id })
+              }}
+              usingItem={using?.name ?? null}
+              onUseItem={() => {
+                if (!using) return
+                setSelectedId(null)
+                void submitTurn(itemUseText(using.name, { label: selected.name, character: true }), { kind: 'use', itemId: using.id, characterId: selected.id, tap: true })
               }}
             />
           )}
@@ -282,21 +351,41 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
             ) : (
               <>
                 {adventure.combat && <CombatPanel adventure={adventure} characters={characters} disabled={busy} onAction={(a) => void submitAction(a)} />}
-                <PlayerPanel adventure={adventure} room={room} disabled={busy} onAction={(a) => void submitAction(a)} onSuggest={setText} />
+                <PlayerPanel adventure={adventure} room={room} disabled={busy} onSuggest={setText} />
+                <GroundItems
+                  items={room?.groundItems ?? []}
+                  hotbarFull={hotbar.every((it) => it !== null)}
+                  disabled={busy || !!adventure.combat}
+                  onAction={(a) => void submitAction(a)}
+                />
               </>
             )}
           </div>
           {!ended && (
-            <TurnInput
-              value={text}
-              onChange={setText}
-              onSubmit={submitTyped}
-              disabled={otherTabBusy}
-              pending={!!pending}
-              addressee={addressee}
-              onClearAddressee={() => setAddresseeId(null)}
-              inputRef={inputRef}
-            />
+            <>
+              <ItemPanel
+                hotbar={hotbar}
+                selection={selection}
+                onSelectionChange={setSelection}
+                onAction={(a) => void submitAction(a)}
+                onCombine={(a, b) => void submitCraft(a, b)}
+                inCombat={!!adventure.combat}
+                disabled={busy}
+              />
+              <Hotbar hotbar={hotbar} selection={selection} onSelectionChange={setSelection} onAction={(a) => void submitAction(a)} disabled={busy} />
+              <TurnInput
+                value={text}
+                onChange={setText}
+                onSubmit={submitTyped}
+                disabled={otherTabBusy}
+                pending={!!pending}
+                addressee={addressee}
+                onClearAddressee={() => setAddresseeId(null)}
+                item={using}
+                onClearItem={() => setSelection(IDLE)}
+                inputRef={inputRef}
+              />
+            </>
           )}
         </div>
       </section>

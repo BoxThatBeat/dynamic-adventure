@@ -75,7 +75,7 @@ export type CreateAdventureResponse = z.infer<typeof CreateAdventureResponseSche
  *  - examine: the player tapped a character's Examine (text = examineCharacterText);
  *  - use:     a hotbar item was selected (M5): the text uses `itemId`, optionally on a tapped
  *             hotspot (`hotspotId`) or a character (`characterId`: card "Use", or typed while
- *             talking to them). Typed text keeps the player's words; taps use useItemText.
+ *             talking to them). Typed text keeps the player's words; taps use itemUseText.
  * A target that is no longer present when the turn runs is ignored (the text still plays); an
  * item no longer in the hotbar drops the whole `via`.
  */
@@ -89,7 +89,7 @@ export const TurnViaSchema = z.discriminatedUnion('kind', [
       itemId: IdSchema,
       hotspotId: z.string().min(1).max(40).optional(),
       characterId: IdSchema.optional(),
-      /** True when the text is a tap's (useItemText), false/absent when the player typed it. */
+      /** True when the text is a tap's (itemUseText), false/absent when the player typed it. */
       tap: z.boolean().optional(),
     })
     .strict(),

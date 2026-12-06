@@ -2,6 +2,7 @@ import type { TurnRecord } from '@adventure/shared'
 import { useEffect, useMemo, useRef } from 'react'
 import { characterNames, speechOf } from '../../lib/dialogue'
 import { Spinner } from '../Spinner'
+import { DiceResults } from './DiceResults'
 
 interface Props {
   turns: TurnRecord[]
@@ -22,12 +23,16 @@ function Entry({ t, names }: { t: TurnRecord; names: Record<string, string> }) {
   const lines = details(t)
   const speech = speechOf(t)
   const to = t.input.to ? (names[t.input.to] ?? 'them') : null
+  // Typed with a selected item (M5): name it from the turn's events when it was used.
+  const used = t.input.item && t.input.kind === 'text' ? t.events.find((e) => e.type === 'item_used' && e.itemId === t.input.item) : undefined
+  const withItem = used?.type === 'item_used' ? used.itemName : null
   return (
     <li className="flex flex-col gap-1.5" data-testid="log-entry">
       {t.input.kind === 'text' && (
         <p className="self-end rounded-2xl rounded-br-sm bg-amber-500/15 px-3 py-1.5 text-amber-100">
           <span className="sr-only">You: </span>
           {to && <span className="mr-1 text-xs font-semibold text-amber-300">To {to}:</span>}
+          {withItem && <span className="mr-1 text-xs font-semibold text-amber-300">With {withItem}:</span>}
           {t.input.text}
         </p>
       )}
@@ -39,6 +44,7 @@ function Entry({ t, names }: { t: TurnRecord; names: Record<string, string> }) {
       )}
       {t.input.kind === 'action' && <p className="self-end text-sm italic text-slate-400">{t.input.text}</p>}
       <p className="whitespace-pre-line leading-relaxed text-slate-100">{t.narration}</p>
+      <DiceResults events={t.events} />
       {speech.map((l) => (
         <p key={l.key} className="border-l-2 border-amber-400/60 pl-3 leading-relaxed text-slate-100" data-testid="log-speech">
           <span className="font-semibold text-amber-200">

@@ -47,7 +47,7 @@ export function examineCharacterText(name: string): string {
  * Text of using a selected hotbar item on a target (M5): "I use the coil of rope on the rusty
  * lever" / "I use the tonic on Mira" / "I use the coil of rope". Item names keep their case.
  */
-export function useItemText(itemName: string, target?: { label: string; character?: boolean } | null): string {
+export function itemUseText(itemName: string, target?: { label: string; character?: boolean } | null): string {
   const item = bare(itemName)
   if (!target) return `I use the ${item}`
   return `I use the ${item} on ${target.character ? target.label.trim() || 'them' : `the ${bare(target.label)}`}`

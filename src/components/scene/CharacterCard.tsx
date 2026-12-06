@@ -13,6 +13,9 @@ interface Props {
   onTalk: () => void
   onExamine: () => void
   onClose: () => void
+  /** Selected hotbar item (M5): offers "Use <item> on <name>" first. */
+  usingItem?: string | null
+  onUseItem?: () => void
 }
 
 const MOOD_COLOURS = { bad: 'bg-red-400', neutral: 'bg-slate-300', good: 'bg-emerald-400' } as const
@@ -22,7 +25,7 @@ const MOOD_COLOURS = { bad: 'bg-red-400', neutral: 'bg-slate-300', good: 'bg-eme
  * light-touch attitude (a word, a five-step meter and what it means for help and prices; the
  * raw trust score is never shown), with Talk (address them) and Examine (a story turn).
  */
-export function CharacterCard({ character, slotId, insets, busy, onTalk, onExamine, onClose }: Props) {
+export function CharacterCard({ character, slotId, insets, busy, onTalk, onExamine, onClose, usingItem = null, onUseItem }: Props) {
   const geometry = useSceneGeometry()
   const { heights, ref } = useMeasuredHeights()
   const cardRef = useRef<HTMLElement | null>(null)
@@ -101,6 +104,18 @@ export function CharacterCard({ character, slotId, insets, busy, onTalk, onExami
           {a.prices ? ` · ${a.prices}` : ''}
         </p>
       </div>
+      {usingItem && onUseItem && (
+        <button
+          type="button"
+          onClick={onUseItem}
+          disabled={busy}
+          className="mt-2 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-amber-500 px-3 font-semibold text-slate-950 hover:bg-amber-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-200 disabled:opacity-50"
+        >
+          <span className="truncate">
+            Use {usingItem} on {character.name}
+          </span>
+        </button>
+      )}
       <div className="mt-2 grid grid-cols-2 gap-2">
         <button
           type="button"
