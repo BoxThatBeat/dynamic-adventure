@@ -199,10 +199,24 @@ async function defaultEdit(req: ImageEditRequest): Promise<ImageResponse> {
   return { image: { mimeType: 'image/png', data: await mockEdit(req.prompt, req.image) }, text: `mock:${hash.slice(0, 12)}` }
 }
 
-/** Default: silent 24 kHz mono WAV, 40 ms per character (max 10 s). */
-function defaultTts(req: TtsRequest): TtsResponse {
+/**
+ * Default: an audible 24 kHz mono WAV, so the voice path can be heard in the emulator: one soft
+ * "syllable" beep per word (at most 14), pitched by the voice name, with short gaps.
+ */
+export function defaultTts(req: TtsRequest): TtsResponse {
   const sampleRate = 24000
-  const seconds = Math.min(10, Math.max(0.1, req.text.length * 0.04))
-  const pcm = Buffer.alloc(Math.round(seconds * sampleRate) * 2)
+  const words = Math.min(14, Math.max(1, req.text.trim().split(/\s+/).filter(Boolean).length))
+  const base = 180 + (parseInt(sha256('voice', req.voice ?? 'default').slice(0, 4), 16) % 260)
+  const beep = Math.round(0.11 * sampleRate)
+  const gap = Math.round(0.05 * sampleRate)
+  const pcm = Buffer.alloc((beep + gap) * words * 2)
+  for (let w = 0; w < words; w++) {
+    const freq = base * (1 + 0.12 * Math.sin(w * 1.7))
+    for (let i = 0; i < beep; i++) {
+      const envelope = Math.sin((Math.PI * i) / beep)
+      const sample = Math.round(Math.sin((2 * Math.PI * freq * i) / sampleRate) * envelope * 6000)
+      pcm.writeInt16LE(sample, ((beep + gap) * w + i) * 2)
+    }
+  }
   return { audio: pcmToWav(pcm, sampleRate), mimeType: 'audio/wav', sampleRate }
 }

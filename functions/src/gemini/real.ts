@@ -117,10 +117,10 @@ export class RealGemini implements GeminiProvider {
   }
 
   async textToSpeech(req: TtsRequest): Promise<TtsResponse> {
-    const text = req.style ? `Say this ${req.style}: ${req.text}` : req.text
+    // The docs (speech-generation, 2026-12) read `text` verbatim; delivery goes in speechMetadata.style.
     const res = await this.call({
       model: req.model ?? MODELS.tts,
-      contents: [{ role: 'user', parts: [{ text }] }],
+      contents: [{ role: 'user', parts: [{ text: req.text, ...(req.style && { speechMetadata: { style: req.style } }) }] }],
       config: {
         responseModalities: [Modality.AUDIO],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: req.voice ?? DEFAULT_TTS_VOICE } } },

@@ -24,7 +24,7 @@ import { proposeRecipe, type RecipeOutcome } from '../game/crafting'
 import { prepareImageRequests } from '../game/images'
 import { StorytellerError, actionNarration } from '../game/pipeline'
 import { storyteller } from '../game/provider'
-import { consumeQuotaTx, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
+import { consumeQuotaTx, enforceRateLimit, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
 import { parseInput, requireAuth } from './util'
 
@@ -50,6 +50,7 @@ export const craftItems = onCall<unknown, Promise<CraftItemsResponse>>(
   async (request) => {
     const uid = requireAuth(request)
     const input = parseInput(CraftItemsRequestSchema, request.data)
+    await enforceRateLimit(uid, 'craft')
     const advRef = refs.adventure(input.adventureId)
     const token = randomUUID()
     const startedAtMs = Date.now()

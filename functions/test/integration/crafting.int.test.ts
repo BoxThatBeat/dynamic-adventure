@@ -43,7 +43,8 @@ const create = async (uid: string) => {
 }
 const craft = (uid: string, adventureId: string, itemIdA: string, itemIdB: string) => craftItems.run(req({ adventureId, itemIdA, itemIdB, orientation: ORIENTATION }, uid))
 const action = (uid: string, adventureId: string, a: unknown) => playerAction.run(req({ adventureId, action: a, orientation: ORIENTATION }, uid))
-const turn = (uid: string, adventureId: string, text: string, via?: unknown) => takeTurn.run(req({ adventureId, text, orientation: ORIENTATION, ...(via ? { via } : {}) }, uid))
+const turn = async (uid: string, adventureId: string, text: string, via?: unknown) =>
+  takeTurn.run(req({ adventureId, text, orientation: ORIENTATION, expectedTurn: ((await db().doc(`adventures/${adventureId}`).get()).get('turn') as number | undefined) ?? 0, ...(via ? { via } : {}) }, uid))
 const adventure = async (id: string): Promise<AdventureDoc> => AdventureDocSchema.parse((await db().doc(`adventures/${id}`).get()).data())
 const items = async (id: string): Promise<Item[]> => (await adventure(id)).player.hotbar.filter((it): it is Item => !!it)
 const item = async (id: string, name: string): Promise<Item> => (await items(id)).find((it) => it.name === name)!

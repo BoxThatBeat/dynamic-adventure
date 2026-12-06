@@ -1,6 +1,7 @@
 rules_version = '2';
 
-// Generated images/audio are uploaded by Cloud Functions (Admin SDK) under assets/.
+// Generated images (assets/{id}.webp) and voice clips (assets/tts/{id}.mp3, M8) are uploaded by
+// Cloud Functions (Admin SDK) under assets/. File names are content hashes.
 // Anyone may read them; no client may write anywhere. The raw model outputs kept as edit
 // sources (asset-sources/) fall under the final deny-all rule: server-only.
 service firebase.storage {

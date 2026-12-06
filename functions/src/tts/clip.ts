@@ -1,0 +1,184 @@
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { MAX_TTS_CHARS, TTS_CHARS_PER_UNIT, TTS_CLAIM_TTL_MS, TTS_PIPELINE_VERSION, TTS_WAIT_MS } from '../config/limits'
+import { MODELS } from '../config/models'
+import { db } from '../firebase'
+import { nextUtcMidnight, refs } from '../game/store'
+import { allocateTts, refundTts } from '../game/quota'
+import { getGemini, type GeminiProvider } from '../gemini'
+import { sha256 } from '../gemini/media'
+import { firebaseAssetStore, type AssetFileStore } from '../images/storage'
+import { wavToMp3 } from './encode'
+
+/**
+ * Global voice-clip cache (M8): `ttsClips/{id}` (server-only) + `assets/tts/{id}.mp3` (public,
+ * immutable). The id is a hash of what is said and how — pipeline version, model, voice, style
+ * and the normalised text — never of who asked, so the same line in the same voice is generated
+ * once for everyone. Only a cache miss costs the player voice units (`DAILY_TTS_LIMIT`).
+ *
+ *   miss:  claim (generating + token, units charged) → model → MP3 → upload → ready
+ *   hit:   ready → URL, free
+ *   busy:  someone else is generating it → wait for them (up to TTS_WAIT_MS)
+ *   error: failed (units refunded); the next request may try again
+ */
+
+export interface ClipSpec {
+  text: string
+  voice: string
+  style: string
+}
+
+export const TtsClipDocSchema = z.object({
+  id: z.string(),
+  status: z.enum(['generating', 'ready', 'failed']),
+  voice: z.string(),
+  style: z.string(),
+  model: z.string(),
+  version: z.int(),
+  chars: z.int(),
+  path: z.string().nullable(),
+  url: z.string().nullable(),
+  bytes: z.int().nullable(),
+  durationMs: z.int().nullable(),
+  claim: z.object({ token: z.string(), atMs: z.number() }).nullable(),
+  error: z.string().nullable(),
+  createdAtMs: z.number(),
+  updatedAtMs: z.number(),
+})
+export type TtsClipDoc = z.infer<typeof TtsClipDocSchema>
+
+export const ttsPaths = { clip: (id: string) => `assets/tts/${id}.mp3` }
+
+/** Whitespace-normalised, length-capped text: what is actually read (and hashed). */
+export function normaliseSpeech(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, MAX_TTS_CHARS)
+}
+
+export function clipId(spec: ClipSpec, model: string = MODELS.tts): string {
+  return sha256(JSON.stringify([TTS_PIPELINE_VERSION, model, spec.voice, spec.style.trim().toLowerCase(), normaliseSpeech(spec.text)])).slice(0, 40)
+}
+
+/** Voice units a clip costs: 1 per started TTS_CHARS_PER_UNIT characters. */
+export function clipUnits(text: string): number {
+  return Math.max(1, Math.ceil(normaliseSpeech(text).length / TTS_CHARS_PER_UNIT))
+}
+
+export type ClipResult =
+  | { status: 'ready'; url: string; cached: boolean }
+  | { status: 'daily_limit'; resetsAtMs: number }
+  | { status: 'unavailable'; reason: string }
+
+export interface ClipDeps {
+  gemini: GeminiProvider
+  store: AssetFileStore
+  now: () => number
+  sleep: (ms: number) => Promise<void>
+}
+
+export function defaultClipDeps(): ClipDeps {
+  return { gemini: getGemini(), store: firebaseAssetStore(), now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }
+}
+
+function parseClip(data: unknown): TtsClipDoc | null {
+  const parsed = TtsClipDocSchema.safeParse(data)
+  return parsed.success ? parsed.data : null
+}
+
+/** Return a playable URL for the clip, generating it (and charging the player) on a miss. */
+export async function synthesiseClip(uid: string, spec: ClipSpec, deps: ClipDeps = defaultClipDeps()): Promise<ClipResult> {
+  const text = normaliseSpeech(spec.text)
+  if (!text) return { status: 'unavailable', reason: 'nothing to read' }
+  const id = clipId(spec)
+  const ref = refs.ttsClip(id)
+  const units = clipUnits(text)
+  const token = randomUUID()
+  const startedAtMs = deps.now()
+
+  type Claim = { kind: 'hit'; url: string } | { kind: 'wait' } | { kind: 'limit' } | { kind: 'generate'; day: string }
+  const claim = await db().runTransaction(async (tx): Promise<Claim> => {
+    const doc = parseClip((await tx.get(ref)).data())
+    if (doc?.status === 'ready' && doc.url) return { kind: 'hit', url: doc.url }
+    if (doc?.status === 'generating' && doc.claim && startedAtMs - doc.claim.atMs < TTS_CLAIM_TTL_MS) return { kind: 'wait' }
+    const user = await tx.get(refs.user(uid))
+    const alloc = allocateTts(user.get('quota'), startedAtMs, units)
+    if (!alloc.granted) return { kind: 'limit' }
+    const next: TtsClipDoc = {
+      id,
+      status: 'generating',
+      voice: spec.voice,
+      style: spec.style,
+      model: MODELS.tts,
+      version: TTS_PIPELINE_VERSION,
+      chars: text.length,
+      path: null,
+      url: null,
+      bytes: null,
+      durationMs: null,
+      claim: { token, atMs: startedAtMs },
+      error: null,
+      createdAtMs: doc?.createdAtMs ?? startedAtMs,
+      updatedAtMs: startedAtMs,
+    }
+    tx.set(ref, next)
+    tx.set(refs.user(uid), { quota: { tts: alloc.quota } }, { merge: true })
+    return { kind: 'generate', day: alloc.quota.day }
+  })
+
+  if (claim.kind === 'hit') return { status: 'ready', url: claim.url, cached: true }
+  if (claim.kind === 'limit') return { status: 'daily_limit', resetsAtMs: nextUtcMidnight(startedAtMs) }
+  if (claim.kind === 'wait') return waitForClip(id, deps)
+
+  try {
+    const speech = await deps.gemini.textToSpeech({ model: MODELS.tts, text, voice: spec.voice, style: spec.style, tag: 'tts' })
+    const mp3 = wavToMp3(speech.audio)
+    const path = ttsPaths.clip(id)
+    const url = await deps.store.savePublic(path, mp3.data, mp3.mimeType)
+    const done = await db().runTransaction(async (tx) => {
+      const doc = parseClip((await tx.get(ref)).data())
+      if (doc?.claim?.token !== token) return doc?.status === 'ready' && doc.url ? doc.url : url
+      tx.update(ref, { status: 'ready', path, url, bytes: mp3.data.length, durationMs: mp3.durationMs, claim: null, error: null, updatedAtMs: deps.now() })
+      return url
+    })
+    return { status: 'ready', url: done, cached: false }
+  } catch (err) {
+    console.warn('voice clip failed', id, err)
+    await failClip(id, token, err, deps.now())
+    await refundUnits(uid, claim.day, units)
+    return { status: 'unavailable', reason: 'the voice model failed' }
+  }
+}
+
+async function waitForClip(id: string, deps: ClipDeps): Promise<ClipResult> {
+  const deadline = deps.now() + TTS_WAIT_MS
+  while (deps.now() < deadline) {
+    await deps.sleep(500)
+    const doc = parseClip((await refs.ttsClip(id).get()).data())
+    if (doc?.status === 'ready' && doc.url) return { status: 'ready', url: doc.url, cached: true }
+    if (!doc || doc.status === 'failed') return { status: 'unavailable', reason: 'the voice model failed' }
+  }
+  return { status: 'unavailable', reason: 'timed out waiting for the clip' }
+}
+
+async function failClip(id: string, token: string, err: unknown, nowMs: number): Promise<void> {
+  try {
+    await db().runTransaction(async (tx) => {
+      const ref = refs.ttsClip(id)
+      const doc = parseClip((await tx.get(ref)).data())
+      if (doc?.claim?.token === token) tx.update(ref, { status: 'failed', claim: null, error: String(err instanceof Error ? err.message : err).slice(0, 300), updatedAtMs: nowMs })
+    })
+  } catch (e) {
+    console.error('could not mark voice clip failed', id, e)
+  }
+}
+
+async function refundUnits(uid: string, day: string, units: number): Promise<void> {
+  try {
+    await db().runTransaction(async (tx) => {
+      const user = await tx.get(refs.user(uid))
+      const q = refundTts(user.get('quota'), day, units)
+      if (q) tx.set(refs.user(uid), { quota: { tts: q } }, { merge: true })
+    })
+  } catch (err) {
+    console.warn('voice refund failed', uid, err)
+  }
+}

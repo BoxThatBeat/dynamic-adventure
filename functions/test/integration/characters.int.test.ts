@@ -28,7 +28,8 @@ const create = async (uid: string) => {
   mock.queueText(MockGemini.textReply(JSON.stringify(demoSetup('fantasy', ORIENTATION))))
   return (await createAdventure.run(req({ preset: 'fantasy', orientation: ORIENTATION }, uid))).adventureId
 }
-const turn = (uid: string, adventureId: string, text: string, via?: unknown) => takeTurn.run(req({ adventureId, text, orientation: ORIENTATION, ...(via ? { via } : {}) }, uid))
+const turn = async (uid: string, adventureId: string, text: string, via?: unknown) =>
+  takeTurn.run(req({ adventureId, text, orientation: ORIENTATION, expectedTurn: ((await db().doc(`adventures/${adventureId}`).get()).get('turn') as number | undefined) ?? 0, ...(via ? { via } : {}) }, uid))
 const record = async (id: string, n: number) => TurnRecordSchema.parse((await db().doc(`adventures/${id}/turns/${n}`).get()).data())
 const characterDoc = async (id: string, charId: string): Promise<Character> => CharacterSchema.parse((await db().doc(`adventures/${id}/characters/${charId}`).get()).data())
 const contextOf = (r: TextRequest) => (r.messages[0]!.parts[0] as { text: string }).text

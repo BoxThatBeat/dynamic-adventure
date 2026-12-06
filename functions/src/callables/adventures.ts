@@ -19,7 +19,7 @@ import { generateSetup } from '../game/pipeline'
 import { PRESET_STYLES } from '../game/prompts'
 import { storyteller } from '../game/provider'
 import { db } from '../firebase'
-import { assertOwner, consumeQuotaTx, refs, refundQuotaFor, saveWorld } from '../game/store'
+import { assertOwner, consumeQuotaTx, enforceRateLimit, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
 import { parseInput, requireAuth } from './util'
 
@@ -40,6 +40,7 @@ export const createAdventure = onCall<unknown, Promise<CreateAdventureResponse>>
   async (request) => {
     const uid = requireAuth(request)
     const input = parseInput(CreateAdventureRequestSchema, request.data)
+    await enforceRateLimit(uid, 'create')
     const nowMs = Date.now()
 
     // Cheap pre-check so a full slot list never costs an LLM call (authoritative check below).
@@ -93,6 +94,7 @@ export const createAdventure = onCall<unknown, Promise<CreateAdventureResponse>>
 export const renameAdventure = onCall<unknown, Promise<OkResponse>>(async (request) => {
   const uid = requireAuth(request)
   const input = parseInput(RenameAdventureRequestSchema, request.data)
+  await enforceRateLimit(uid, 'manage')
   await db().runTransaction(async (tx) => {
     const ref = refs.adventure(input.adventureId)
     assertOwner(await tx.get(ref), uid)
@@ -109,6 +111,7 @@ export const renameAdventure = onCall<unknown, Promise<OkResponse>>(async (reque
 export const deleteAdventure = onCall<unknown, Promise<OkResponse>>(async (request) => {
   const uid = requireAuth(request)
   const input = parseInput(DeleteAdventureRequestSchema, request.data)
+  await enforceRateLimit(uid, 'manage')
   const ref = refs.adventure(input.adventureId)
   assertOwner(await ref.get(), uid)
   await db().recursiveDelete(ref)

@@ -1,4 +1,4 @@
-import { DAILY_IMAGE_LIMIT, DAILY_TURN_LIMIT } from '../config/limits'
+import { DAILY_IMAGE_LIMIT, DAILY_TTS_LIMIT, DAILY_TURN_LIMIT } from '../config/limits'
 
 /** `users/{uid}.quota`: LLM-backed actions taken on one UTC day. */
 export interface TurnQuota {
@@ -72,4 +72,34 @@ export function allocateImages(
   const used = current && current.day === day ? current.count : 0
   const granted = Math.max(0, Math.min(wanted, limit - used))
   return { granted, quota: granted > 0 ? { day, count: used + granted } : null }
+}
+
+// ---------------------------------------------------------------- voices (M8)
+
+/** `users/{uid}.quota.tts`: voice units used on one UTC day (see DAILY_TTS_LIMIT). */
+export interface TtsQuota {
+  day: string
+  count: number
+}
+
+function readTtsQuota(raw: unknown): TtsQuota | null {
+  if (!raw || typeof raw !== 'object') return null
+  const tts = (raw as { tts?: Partial<TtsQuota> }).tts
+  return tts && typeof tts.day === 'string' && typeof tts.count === 'number' ? { day: tts.day, count: tts.count } : null
+}
+
+/** Take `units` voice units today, all or nothing. `quota` is what to store when granted. */
+export function allocateTts(raw: unknown, nowMs: number, units: number, limit = DAILY_TTS_LIMIT): { granted: boolean; quota: TtsQuota } {
+  const day = utcDay(nowMs)
+  const current = readTtsQuota(raw)
+  const used = current && current.day === day ? current.count : 0
+  if (used + units > limit) return { granted: false, quota: { day, count: used } }
+  return { granted: true, quota: { day, count: used + units } }
+}
+
+/** Give voice units back after a failed clip (same UTC day only). */
+export function refundTts(raw: unknown, day: string, units: number): TtsQuota | null {
+  const current = readTtsQuota(raw)
+  if (!current || current.day !== day || current.count <= 0) return null
+  return { day, count: Math.max(0, current.count - units) }
 }

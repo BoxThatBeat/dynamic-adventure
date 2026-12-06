@@ -14,6 +14,7 @@
     "test:emulator": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "@google/genai": "^3.7.0",
     "firebase-admin": "^14.5.1",
     "firebase-functions": "^7.4.0",

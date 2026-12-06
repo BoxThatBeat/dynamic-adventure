@@ -51,3 +51,62 @@ export const ASSET_TRIGGER_TIMEOUT_SECONDS = 300
 
 /** Bumping this re-keys every asset (new hashes): use after changing prompts, model or keying. */
 export const ASSET_PIPELINE_VERSION = 1
+
+// ---------------------------------------------------------------- short-window rate limits (M8)
+
+/**
+ * Per-player burst limits, enforced server-side on every callable (token buckets stored in
+ * `users/{uid}.rate.<name>`). `burst` calls may be made at once; one more becomes available
+ * every `refillMs`. These stop scripted hammering and runaway clients; normal play never hits
+ * them (a story turn takes several seconds anyway). Daily caps above are separate.
+ */
+export const RATE_LIMITS = {
+  /** takeTurn: 5 at once, then one every 3 s (20 a minute). */
+  turn: { burst: 5, refillMs: 3_000 },
+  /** playerAction (drop, pick up, combat buttons; free, no model call). */
+  action: { burst: 12, refillMs: 500 },
+  /** craftItems. */
+  craft: { burst: 5, refillMs: 3_000 },
+  /** createAdventure: 2 at once, then one a minute. */
+  create: { burst: 2, refillMs: 60_000 },
+  /** retryAsset. */
+  retryAsset: { burst: 6, refillMs: 5_000 },
+  /** speakLine (a turn can bring several lines plus narration). */
+  tts: { burst: 12, refillMs: 1_000 },
+  /** ensureOrientation (device rotation). */
+  orientation: { burst: 6, refillMs: 5_000 },
+  /** renameAdventure / deleteAdventure. */
+  manage: { burst: 10, refillMs: 2_000 },
+  /** updateSettings (toggles). */
+  settings: { burst: 20, refillMs: 500 },
+} as const satisfies Record<string, { burst: number; refillMs: number }>
+
+export type RateLimitName = keyof typeof RATE_LIMITS
+
+// ---------------------------------------------------------------- voices / TTS (M8)
+
+/**
+ * Voice units one player may use per UTC day (`users/{uid}.quota.tts`). A character line costs 1
+ * unit; narration costs 1 unit per started 500 characters. Cache hits are free. At the
+ * gemini-3.8-flash-lite-tts list price (see config/models.ts) a unit is roughly $0.001–0.002,
+ * so this caps one player at well under $0.50 a day. Over the cap the game goes on silently.
+ */
+export const DAILY_TTS_LIMIT = 200
+
+/** Characters per voice unit (narration is billed per started block). */
+export const TTS_CHARS_PER_UNIT = 500
+
+/** Longest text ever sent to the voice model in one clip (narration is capped at 4000 anyway). */
+export const MAX_TTS_CHARS = 4000
+
+/** A `generating` voice clip older than this is abandoned (crashed instance) and may be redone. */
+export const TTS_CLAIM_TTL_MS = 90_000
+
+/** How long a request waits for another request already generating the same clip. */
+export const TTS_WAIT_MS = 25_000
+
+/** Timeout of the speakLine callable. */
+export const TTS_CALLABLE_TIMEOUT_SECONDS = 60
+
+/** Bumping this re-keys every voice clip (after changing voices, styles or encoding). */
+export const TTS_PIPELINE_VERSION = 1

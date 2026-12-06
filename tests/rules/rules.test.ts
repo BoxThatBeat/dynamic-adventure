@@ -28,7 +28,12 @@ beforeAll(async () => {
     await setDoc(doc(db, 'assets/h1'), { status: 'ready' })
     await setDoc(doc(db, 'recipes/a+b'), { result: 'c' })
     await setDoc(doc(db, 'users/alice'), { quota: 1 })
+    await setDoc(doc(db, 'users/alice/private/settings'), { voice: { characters: true } })
+    await setDoc(doc(db, 'users/alice/other/x'), { secret: true })
+    await setDoc(doc(db, 'ttsClips/t1'), { status: 'ready', url: 'u' })
+    await setDoc(doc(db, 'somethingNew/x'), { a: 1 })
     await uploadString(ref(ctx.storage(), 'assets/h1.png'), 'png')
+    await uploadString(ref(ctx.storage(), 'assets/tts/t1.mp3'), 'mp3')
     await uploadString(ref(ctx.storage(), 'asset-sources/h1'), 'raw model output')
   })
 })
@@ -86,7 +91,46 @@ describe('firestore rules', () => {
   })
 })
 
+describe('firestore rules, final layout (M8)', () => {
+  it('a player reads only their own settings, and never writes them from the client', async () => {
+    const alice = env.authenticatedContext('alice').firestore()
+    await assertSucceeds(getDoc(doc(alice, 'users/alice/private/settings')))
+    await assertFails(setDoc(doc(alice, 'users/alice/private/settings'), { voice: { characters: false } }))
+    await assertFails(getDoc(doc(alice, 'users/alice/other/x')))
+    const bob = env.authenticatedContext('bob').firestore()
+    await assertFails(getDoc(doc(bob, 'users/alice/private/settings')))
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), 'users/alice/private/settings')))
+  })
+
+  it('the voice-clip cache and unknown collections are server-only', async () => {
+    const alice = env.authenticatedContext('alice').firestore()
+    await assertFails(getDoc(doc(alice, 'ttsClips/t1')))
+    await assertFails(setDoc(doc(alice, 'ttsClips/t2'), { status: 'ready' }))
+    await assertFails(getDoc(doc(alice, 'somethingNew/x')))
+    await assertFails(setDoc(doc(alice, 'somethingNew/y'), {}))
+  })
+
+  it('anonymous callers read nothing at all', async () => {
+    const anon = env.unauthenticatedContext().firestore()
+    await assertFails(getDoc(doc(anon, 'assets/h1')))
+    await assertFails(getDoc(doc(anon, 'recipes/a+b')))
+    await assertFails(getDocs(query(collection(anon, 'adventures'), where('ownerUid', '==', 'alice'))))
+  })
+
+  it('an adventure cannot be claimed by writing ownerUid, nor its subcollections written', async () => {
+    const bob = env.authenticatedContext('bob').firestore()
+    await assertFails(setDoc(doc(bob, 'adventures/a1'), { ownerUid: 'bob' }))
+    await assertFails(setDoc(doc(bob, 'adventures/a1/turns/2'), { n: 2 }))
+    await assertFails(setDoc(doc(bob, 'adventures/new'), { ownerUid: 'bob' }))
+  })
+})
+
 describe('storage rules', () => {
+  it('voice clips under assets/tts/ are public-read and not client-writable (M8)', async () => {
+    await assertSucceeds(getBytes(ref(env.unauthenticatedContext().storage(), 'assets/tts/t1.mp3')))
+    await assertFails(uploadString(ref(env.authenticatedContext('alice').storage(), 'assets/tts/evil.mp3'), 'x'))
+  })
+
   it('anyone reads assets/, nobody writes', async () => {
     const anon = env.unauthenticatedContext().storage()
     await assertSucceeds(getBytes(ref(anon, 'assets/h1.png')))

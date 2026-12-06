@@ -101,7 +101,7 @@ export const TOOL_SCHEMAS = {
     goal: text(200, 'What they want'),
     stats: StatsProposalSchema,
     trust: num('Starting trust toward the player, -100..100').optional(),
-    voiceStyle: text(120, 'How they sound').optional(),
+    voiceStyle: text(120, "How they sound, e.g. 'low gravelly man\u2019s voice, slow' or 'bright young woman, quick'").optional(),
     slotId: z.string().max(20).optional().describe('Preferred slot: left, center-left, center-right, right'),
     inventory: z.array(ItemProposalSchema).max(4).optional(),
   }),

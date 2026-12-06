@@ -1,18 +1,12 @@
+import { ERROR_REASONS } from '@adventure/shared'
 import { HttpsError } from 'firebase-functions/v2/https'
 import { StorytellerError } from '../game/pipeline'
 
-/** Machine-readable reasons in HttpsError.details.reason (the client switches on these). */
-export const ERROR_REASONS = {
-  savesFull: 'saves_full',
-  dailyQuota: 'daily_quota', // thrown from game/store.ts consumeQuotaTx
-  turnInProgress: 'turn_in_progress',
-  staleTurn: 'stale_turn',
-  ended: 'adventure_ended',
-  storyteller: 'storyteller_unavailable',
-} as const
+/** Machine-readable reasons in HttpsError.details.reason (shared with the client). */
+export { ERROR_REASONS }
 
-export function fail(code: ConstructorParameters<typeof HttpsError>[0], message: string, reason?: string): HttpsError {
-  return new HttpsError(code, message, reason ? { reason } : undefined)
+export function fail(code: ConstructorParameters<typeof HttpsError>[0], message: string, reason?: string, extra?: Record<string, number | string>): HttpsError {
+  return new HttpsError(code, message, reason ? { reason, ...extra } : undefined)
 }
 
 /** Map anything thrown in a handler to an HttpsError the client can show. */

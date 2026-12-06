@@ -35,7 +35,14 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Everything else (including users/{uid}) is server-only.
+    // Player settings (M8): only the player may read them; written by the updateSettings callable.
+    match /users/{uid}/private/settings {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Everything else is server-only: users/{uid} (quotas, rate buckets), ttsClips/{hash}
+    // (voice-clip cache; clients get clip URLs from the speakLine callable), anything new.
     match /{document=**} {
       allow read, write: if false;
     }

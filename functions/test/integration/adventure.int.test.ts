@@ -39,12 +39,18 @@ function req(data: unknown, uid?: string): CallableRequest {
 
 const call = {
   create: (uid: string, data: Record<string, unknown> = {}) => createAdventure.run(req({ preset: 'fantasy', orientation: ORIENTATION, ...data }, uid)),
-  turn: (uid: string, adventureId: string, text: string, extra: Record<string, unknown> = {}) =>
-    takeTurn.run(req({ adventureId, text, orientation: ORIENTATION, ...extra }, uid)),
+  turn: async (uid: string, adventureId: string, text: string, extra: Record<string, unknown> = {}) =>
+    takeTurn.run(req({ adventureId, text, orientation: ORIENTATION, expectedTurn: await currentTurn(adventureId), ...extra }, uid)),
   action: (uid: string, adventureId: string, action: unknown) => playerAction.run(req({ adventureId, action, orientation: ORIENTATION }, uid)),
   rename: (uid: string, adventureId: string, title: string) => renameAdventure.run(req({ adventureId, title }, uid)),
   remove: (uid: string, adventureId: string) => deleteAdventure.run(req({ adventureId }, uid)),
   orient: (uid: string, adventureId: string, orientation: Orientation) => ensureOrientation.run(req({ adventureId, orientation }, uid)),
+}
+
+/** The story turn the client would send as `expectedTurn` (0 for a missing adventure). */
+async function currentTurn(id: string): Promise<number> {
+  const snap = await db().doc(`adventures/${id}`).get()
+  return (snap.get('turn') as number | undefined) ?? 0
 }
 
 async function adventure(id: string): Promise<AdventureDoc> {

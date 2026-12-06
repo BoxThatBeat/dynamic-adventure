@@ -26,7 +26,7 @@ describe('callable wrappers', () => {
     callable.mockResolvedValue({ data: { ok: true } })
     await expect(api.ping()).rejects.toThrow(/ok|uid|echo|serverTime/)
     callable.mockResolvedValue({ data: { n: 1 } })
-    await expect(api.takeTurn({ adventureId: 'a1', text: 'look', orientation: 'portrait' })).rejects.toThrow(/expected/i)
+    await expect(api.takeTurn({ adventureId: 'a1', text: 'look', orientation: 'portrait', expectedTurn: 0 })).rejects.toThrow(/expected/i)
   })
 
   it('story callables get a long timeout; others use the default', async () => {

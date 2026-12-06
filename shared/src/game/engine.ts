@@ -52,6 +52,7 @@ import {
 } from './effects'
 import type { CallOutcome, RejectionCode, ResolvedEvent } from './events'
 import { checkEnd, turnsInAct } from './pacing'
+import { pickVoice } from './voices'
 import { PLAYER_ID, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
 import { ItemProposalSchema, parseToolCall, type ItemProposal, type ToolArgs, type ToolCall, type ToolName } from './tools'
 import { applyTrustDelta, priceFor, trustChangeSummary, trustEffects, trustTier } from './trust'
@@ -310,6 +311,8 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
       clamped: false,
     }
     c.clamped = ctx.clamps.length > before || ctx.clamps.some((cl) => cl.field.startsWith('stats.'))
+    // A stable TTS voice that suits them (M8), chosen once here and never re-rolled.
+    c.voice.ttsVoice = pickVoice({ name: c.name, description: c.description, voiceStyle: c.voice.style, personality: c.attributes.personality, species: c.attributes.species, spritePrompt: c.sprite.prompt })
     slot.characterId = id
     ctx.world.characters[id] = c
     ctx.emit({

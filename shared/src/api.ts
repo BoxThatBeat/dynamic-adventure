@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { PlayerActionSchema } from './game/engine'
 import { IdSchema, OrientationSchema, PresetSchema } from './game/state'
+import { SettingsDocSchema, SettingsPatchSchema } from './settings'
 
 /**
  * Callable contract between client and functions. Every callable gets:
@@ -17,6 +18,8 @@ export const CALLABLES = {
   ensureOrientation: 'ensureOrientation',
   retryAsset: 'retryAsset',
   craftItems: 'craftItems',
+  speakLine: 'speakLine',
+  updateSettings: 'updateSettings',
 } as const
 
 export type CallableName = (typeof CALLABLES)[keyof typeof CALLABLES]
@@ -101,8 +104,11 @@ export const TakeTurnRequestSchema = z
     adventureId: AdventureIdSchema,
     text: z.string().trim().min(1, 'Type what you want to do.').max(MAX_INPUT_CHARS),
     orientation: OrientationSchema,
-    /** `adventure.turn` the client saw; a mismatch means another tab moved on (rejected). */
-    expectedTurn: z.int().min(0).optional(),
+    /**
+     * `adventure.turn` the client saw; a mismatch means another tab moved on (rejected). Required
+     * (M8): without it a duplicated submit could be played twice.
+     */
+    expectedTurn: z.int().min(0),
     via: TurnViaSchema.optional(),
   })
   .strict()
@@ -229,3 +235,29 @@ export const RetryAssetResponseSchema = z.object({
   assetId: z.string().nullable(),
 })
 export type RetryAssetResponse = z.infer<typeof RetryAssetResponseSchema>
+
+// ---------------------------------------------------------------- settings (M8)
+
+/** Change some player settings (see settings.ts); returns the complete stored settings. */
+export const UpdateSettingsRequestSchema = z.object({ patch: SettingsPatchSchema }).strict()
+export type UpdateSettingsRequest = z.infer<typeof UpdateSettingsRequestSchema>
+
+export const UpdateSettingsResponseSchema = z.object({ settings: SettingsDocSchema })
+export type UpdateSettingsResponse = z.infer<typeof UpdateSettingsResponseSchema>
+
+// ---------------------------------------------------------------- errors (M8)
+
+/**
+ * Machine-readable reasons in HttpsError.details.reason. The client switches on these; limits
+ * also carry `details.retryAfterMs` (rate_limited) or `details.resetsAtMs` (daily_quota).
+ */
+export const ERROR_REASONS = {
+  savesFull: 'saves_full',
+  dailyQuota: 'daily_quota',
+  rateLimited: 'rate_limited',
+  turnInProgress: 'turn_in_progress',
+  staleTurn: 'stale_turn',
+  ended: 'adventure_ended',
+  storyteller: 'storyteller_unavailable',
+} as const
+export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS]

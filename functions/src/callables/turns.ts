@@ -24,7 +24,7 @@ import { prepareImageRequests } from '../game/images'
 import type { ResolvedVia } from '../game/context'
 import { actionNarration, runStoryTurn } from '../game/pipeline'
 import { storyteller } from '../game/provider'
-import { consumeQuotaTx, loadOwnedWorld, loadRecentTurns, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
+import { consumeQuotaTx, enforceRateLimit, loadOwnedWorld, loadRecentTurns, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
 import { parseInput, requireAuth } from './util'
 
@@ -51,6 +51,7 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
   async (request) => {
     const uid = requireAuth(request)
     const input = parseInput(TakeTurnRequestSchema, request.data)
+    await enforceRateLimit(uid, 'turn')
     const advRef = refs.adventure(input.adventureId)
     const token = randomUUID()
     const startedAtMs = Date.now()
@@ -59,7 +60,7 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
       const doc = ownedAdventure(await tx.get(advRef), uid)
       if (doc.status !== 'active') throw fail('failed-precondition', 'This adventure has ended.', ERROR_REASONS.ended)
       if (lockActive(doc, startedAtMs, TURN_LOCK_TTL_MS)) throw fail('aborted', busyMessage, ERROR_REASONS.turnInProgress)
-      if (input.expectedTurn !== undefined && input.expectedTurn !== doc.turn) {
+      if (input.expectedTurn !== doc.turn) {
         throw fail('failed-precondition', 'The story moved on in another window. Your view has been refreshed.', ERROR_REASONS.staleTurn)
       }
       const day = await consumeQuotaTx(tx, uid, startedAtMs)
@@ -191,6 +192,7 @@ export function describeAction(action: ClientPlayerAction, world: World): string
 export const playerAction = onCall<unknown, Promise<PlayerActionResponse>>(async (request) => {
   const uid = requireAuth(request)
   const input = parseInput(PlayerActionRequestSchema, request.data)
+  await enforceRateLimit(uid, 'action')
   const action = input.action as ClientPlayerAction
   const advRef = refs.adventure(input.adventureId)
   return db().runTransaction(async (tx) => {
@@ -238,6 +240,7 @@ export const playerAction = onCall<unknown, Promise<PlayerActionResponse>>(async
 export const ensureOrientation = onCall<unknown, Promise<EnsureOrientationResponse>>(async (request) => {
   const uid = requireAuth(request)
   const input = parseInput(EnsureOrientationRequestSchema, request.data)
+  await enforceRateLimit(uid, 'orientation')
   const advRef = refs.adventure(input.adventureId)
   return db().runTransaction(async (tx) => {
     const doc = ownedAdventure(await tx.get(advRef), uid)

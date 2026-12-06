@@ -8,7 +8,12 @@ export const COLLECTIONS = {
   adventures: 'adventures',
   assets: 'assets',
   recipes: 'recipes',
+  /** Global voice-clip cache (M8, server-only): `ttsClips/{hash}`. */
+  ttsClips: 'ttsClips',
 } as const
+
+/** Per-player private docs under `users/{uid}/private/{doc}` (owner may read; no client writes). */
+export const USER_PRIVATE = { collection: 'private', settings: 'settings' } as const
 
 export const ADVENTURE_SUBCOLLECTIONS = {
   rooms: 'rooms',
@@ -30,4 +35,5 @@ export const paths = {
     `${COLLECTIONS.adventures}/${adventureId}/${ADVENTURE_SUBCOLLECTIONS.turns}/${turnNumber}`,
   asset: (assetId: string) => `${COLLECTIONS.assets}/${assetId}`,
   recipe: (pairKey: string) => `${COLLECTIONS.recipes}/${pairKey}`,
+  settings: (uid: string) => `${COLLECTIONS.users}/${uid}/${USER_PRIVATE.collection}/${USER_PRIVATE.settings}`,
 }

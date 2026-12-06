@@ -2,7 +2,7 @@ import { AssetDocSchema, RetryAssetRequestSchema, type AssetDoc, type RetryAsset
 import { onCall } from 'firebase-functions/v2/https'
 import { db } from '../firebase'
 import { allocateImages } from '../game/quota'
-import { refs } from '../game/store'
+import { enforceRateLimit, refs } from '../game/store'
 import { retryDecision, revivePatch } from '../images/lifecycle'
 import { parseInput, requireAuth } from './util'
 
@@ -17,6 +17,7 @@ const MAX_CHAIN = 12
 export const retryAsset = onCall<unknown, Promise<RetryAssetResponse>>(async (request) => {
   const uid = requireAuth(request)
   const input = parseInput(RetryAssetRequestSchema, request.data)
+  await enforceRateLimit(uid, 'retryAsset')
   return db().runTransaction(async (tx) => {
     const nowMs = Date.now()
     const read = async (id: string): Promise<AssetDoc | null> => {
@@ -39,6 +40,11 @@ export const retryAsset = onCall<unknown, Promise<RetryAssetResponse>>(async (re
     const decision = retryDecision(doc, nowMs)
     if (decision === 'busy') return { result: 'busy', assetId: null }
     if (decision === 'exhausted') return { result: 'exhausted', assetId: null }
+    if (decision === 'requeue') {
+      // Stuck in pending (the trigger never ran): writing it again fires the trigger. Free.
+      tx.update(refs.asset(doc.id), { updatedAtMs: nowMs, claim: null })
+      return { result: 'queued', assetId: doc.id }
+    }
     const user = await tx.get(refs.user(uid))
     const { granted, quota } = allocateImages(user.get('quota'), nowMs, 1)
     if (!granted || !quota) return { result: 'daily_limit', assetId: null }

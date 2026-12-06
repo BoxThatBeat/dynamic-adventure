@@ -4,7 +4,9 @@ import {
   AdventureSchema,
   CharacterSchema,
   COLLECTIONS,
+  ERROR_REASONS,
   OWNER_FIELD,
+  USER_PRIVATE,
   RoomSchema,
   TurnRecordSchema,
   assetIdAt,
@@ -16,7 +18,9 @@ import {
 import type { DocumentReference, DocumentSnapshot, Query, QuerySnapshot, Transaction } from 'firebase-admin/firestore'
 import { HttpsError } from 'firebase-functions/v2/https'
 import { db } from '../firebase'
+import { RATE_LIMITS, type RateLimitName } from '../config/limits'
 import { consumeQuota, refundQuota } from './quota'
+import { takeToken, waitPhrase } from './rateLimit'
 
 /**
  * Firestore load/save for adventures. Layout (see shared/src/firestore.ts):
@@ -24,7 +28,9 @@ import { consumeQuota, refundQuota } from './quota'
  *   adventures/{id}/rooms/{roomId}   Room
  *   adventures/{id}/characters/{id}  Character
  *   adventures/{id}/turns/{n}        TurnRecord (n = log sequence)
- *   users/{uid}                      { quota: { day, turns, images: { day, count } }, lastCreatedAtMs? }
+ *   users/{uid}                      { quota: { day, turns, images: { day, count }, tts: { day, count } }, rate: { <name>: { tokens, atMs } }, lastCreatedAtMs? }
+ *   users/{uid}/private/settings     SettingsDoc (owner-readable; written by updateSettings)
+ *   ttsClips/{hash}                  voice clip cache (M8, server-only: callables/speech.ts)
  *   assets/{hash}                    AssetDoc (global image cache, M3: functions/src/images/)
  *   recipes/{pairKey}                Recipe (global crafting cache, M5: callables/crafting.ts)
  */
@@ -39,6 +45,8 @@ export const refs = {
   assets: () => db().collection(COLLECTIONS.assets),
   asset: (id: string) => db().collection(COLLECTIONS.assets).doc(id),
   recipe: (pairKey: string) => db().collection(COLLECTIONS.recipes).doc(pairKey),
+  settings: (uid: string) => refs.user(uid).collection(USER_PRIVATE.collection).doc(USER_PRIVATE.settings),
+  ttsClip: (hash: string) => db().collection(COLLECTIONS.ttsClips).doc(hash),
 }
 
 /** Reads through a transaction when given one. */
@@ -160,17 +168,55 @@ export function saveWorld(tx: Transaction, o: SaveOptions): void {
 
 // ---------------------------------------------------------------- daily quota (users/{uid}.quota)
 
+/** Start of the next UTC day (when every daily quota resets). */
+export function nextUtcMidnight(nowMs: number): number {
+  const d = new Date(nowMs)
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)
+}
+
+/** "midnight UTC, in 5 h 12 min" for daily-limit messages. */
+export function resetPhrase(nowMs: number): string {
+  const mins = Math.max(1, Math.ceil((nextUtcMidnight(nowMs) - nowMs) / 60_000))
+  const h = Math.floor(mins / 60)
+  const m = mins % 60
+  return `midnight UTC, in ${h ? `${h} h ` : ''}${m} min`
+}
+
 /** Inside a transaction: count one LLM action for today or throw resource-exhausted. Returns the day. */
 export async function consumeQuotaTx(tx: Transaction, uid: string, nowMs: number): Promise<string> {
   const user = await tx.get(refs.user(uid))
   const q = consumeQuota(user.get('quota'), nowMs)
   if (!q.ok) {
-    throw new HttpsError('resource-exhausted', `You have used all ${q.quota.turns} turns for today. Come back tomorrow (resets at midnight UTC).`, {
-      reason: 'daily_quota',
+    throw new HttpsError('resource-exhausted', `You have used all ${q.quota.turns} story turns for today. They reset at ${resetPhrase(nowMs)}. Your progress is saved.`, {
+      reason: ERROR_REASONS.dailyQuota,
+      resetsAtMs: nextUtcMidnight(nowMs),
     })
   }
   tx.set(refs.user(uid), { quota: q.quota }, { merge: true })
   return q.quota.day
+}
+
+/**
+ * Short-window rate limit (M8): one token from the player's `name` bucket, in its own small
+ * transaction at the start of a callable, or `resource-exhausted` (reason `rate_limited`,
+ * `retryAfterMs`). Nothing else has happened yet when it throws, so there is nothing to refund.
+ */
+export async function enforceRateLimit(uid: string, name: RateLimitName, nowMs = Date.now()): Promise<void> {
+  // Integration tests switch limits off (RATE_LIMITS=off) except where they test them.
+  if (process.env.RATE_LIMITS === 'off') return
+  const rule = RATE_LIMITS[name]
+  await db().runTransaction(async (tx) => {
+    const ref = refs.user(uid)
+    const user = await tx.get(ref)
+    const res = takeToken(user.get(`rate.${name}`), nowMs, rule)
+    if (!res.ok) {
+      throw new HttpsError('resource-exhausted', `You're going a little fast. Try again in ${waitPhrase(res.retryAfterMs)}.`, {
+        reason: ERROR_REASONS.rateLimited,
+        retryAfterMs: res.retryAfterMs,
+      })
+    }
+    tx.set(ref, { rate: { [name]: res.bucket } }, { merge: true })
+  })
 }
 
 /** Give one action back after a failure (best effort, same UTC day only). */

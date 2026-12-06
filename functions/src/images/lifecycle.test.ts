@@ -25,6 +25,11 @@ describe('asset retry rules', () => {
     expect(retryDecision(stale, NOW)).toBe('revive')
   })
 
+  it('a pending asset no trigger picked up is re-queued for free once stale (M8)', () => {
+    expect(retryDecision(doc('pending', { updatedAtMs: NOW - ASSET_CLAIM_TTL_MS - 1 }), NOW)).toBe('requeue')
+    expect(retryDecision(doc('pending', { updatedAtMs: NOW - 1000 }), NOW)).toBe('busy')
+  })
+
   it('bounds failed retries, then allows them again after the cooldown with attempts reset', () => {
     const spent = doc('failed', { attempts: MAX_ASSET_ATTEMPTS })
     expect(retryDecision(spent, NOW)).toBe('exhausted')

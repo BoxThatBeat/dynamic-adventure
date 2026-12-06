@@ -17,6 +17,6 @@ export default defineConfig({
     fileParallelism: false,
     testTimeout: 60000,
     hookTimeout: 30000,
-    env: { GEMINI_PROVIDER: 'mock', GCLOUD_PROJECT: 'demo-dynamic-adventure' },
+    env: { GEMINI_PROVIDER: 'mock', GCLOUD_PROJECT: 'demo-dynamic-adventure', RATE_LIMITS: 'off' },
   },
 })

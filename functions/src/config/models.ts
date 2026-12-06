@@ -37,6 +37,34 @@ export type ModelRole = keyof typeof MODELS
 /** Default prebuilt voice (others listed in the TTS docs: Puck, Zephyr, Charon, Fenrir, Aoede…). */
 export const DEFAULT_TTS_VOICE = 'Kore'
 
+// ---------------------------------------------------------------- voices / TTS (M8)
+
+/**
+ * Text-to-speech, checked 2026-12-06 (not from memory):
+ *   - https://aistudio.google.com/docs/speech-generation
+ *       TTS models gemini-3.8-flash-tts and gemini-3.8-flash-lite-tts (text in, audio out);
+ *       30 prebuilt voices (names + tone words in shared/src/game/voices.ts); a non-streaming
+ *       response is WAV (audio/wav, RIFF header), 24 kHz, mono, 16-bit PCM (streaming gives raw
+ *       audio/l16). The `text` is read verbatim: delivery goes in a separate style field
+ *       (generateContent: `Part.speechMetadata.style`, SDK 3.7), not in the transcript.
+ *       Language is detected automatically (100+ languages on Flash-Lite TTS).
+ *   - https://aistudio.google.com/docs/pricing
+ *       gemini-3.8-flash-lite-tts: free tier; paid $0.50 / 1M text input tokens and $6.00 / 1M
+ *       audio output tokens through 2026-12-31, then $1.00 and $12.00 from 2027-01-01.
+ *       Audio is 25 tokens per second, so 10 s of speech ≈ $0.0015 (from 2027: $0.003).
+ *       gemini-3.8-flash-tts (higher fidelity) is $9 / $18 per 1M audio tokens.
+ * Clips are stored as 48 kbit/s mono MP3 (tts/encode.ts) and cached globally by a hash of
+ * (pipeline version, model, voice, style, text), so a repeated line is never paid twice.
+ */
+
+/** Narrator voice and delivery per preset (only used when the player turns on narration). */
+export const NARRATOR_VOICES = {
+  fantasy: { voice: 'Sadaltager', style: 'a warm storyteller by the fire, unhurried' },
+  scifi: { voice: 'Iapetus', style: 'a calm, clear ship\'s-log narrator' },
+  noir: { voice: 'Algenib', style: 'a weary hard-boiled detective, low and dry' },
+  horror: { voice: 'Enceladus', style: 'hushed and slow, telling a ghost story' },
+} as const satisfies Record<string, { voice: string; style: string }>
+
 // ---------------------------------------------------------------- image output size (M3)
 
 /**
