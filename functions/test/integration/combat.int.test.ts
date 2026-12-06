@@ -85,7 +85,7 @@ async function fightWith(uid: string, id: string, next: (adv: AdventureDoc) => u
     const adv = await adventure(id)
     if (!adv.combat || adv.status !== 'active') return
     const res = await action(uid, id, next(adv))
-    expect(res.status, res.reason ?? '').not.toBe('rejected')
+    if (res.status === 'rejected') throw new Error(`combat action rejected: ${res.reason}`)
   }
   throw new Error('the fight did not end')
 }
