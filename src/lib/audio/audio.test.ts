@@ -1,0 +1,187 @@
+import { describe, expect, it, vi } from 'vitest'
+import { AudioEngine, type MediaLike } from './engine'
+import { SpeechQueue, type ClipLookup, type SpeechItem } from './speechQueue'
+
+class FakeMedia implements MediaLike {
+  src = ''
+  volume = 1
+  muted = false
+  loop = false
+  preload = ''
+  played: string[] = []
+  private handlers: Record<string, (() => void)[]> = {}
+  play() {
+    this.played.push(this.src)
+    return Promise.resolve()
+  }
+  pause() {}
+  addEventListener(type: string, l: () => void) {
+    ;(this.handlers[type] ??= []).push(l)
+  }
+  removeEventListener() {}
+  fire(type: 'ended' | 'error') {
+    for (const l of this.handlers[type] ?? []) l()
+  }
+}
+
+function engine() {
+  const media: FakeMedia[] = []
+  const e = new AudioEngine(() => {
+    const m = new FakeMedia()
+    media.push(m)
+    return m
+  })
+  return { e, media }
+}
+
+describe('AudioEngine', () => {
+  it('plays nothing before the first gesture, then unlocks every channel inside it', async () => {
+    const { e, media } = engine()
+    const ch = e.channel('speech')
+    await expect(ch.play('a.mp3')).resolves.toBe('stopped')
+    expect(media[0]!.played).toEqual([])
+    const target = new EventTarget()
+    e.installUnlock(target as unknown as Window)
+    target.dispatchEvent(new Event('pointerdown'))
+    expect(e.unlocked).toBe(true)
+    expect(media[0]!.played[0]).toMatch(/^data:audio\/wav/)
+    // A channel made later is unlocked on creation.
+    e.channel('music')
+    expect(media[1]!.played[0]).toMatch(/^data:audio\/wav/)
+  })
+
+  it('resolves a play when it ends or is stopped; one clip per channel', async () => {
+    const { e, media } = engine()
+    e.unlock()
+    const ch = e.channel('speech')
+    const first = ch.play('one.mp3')
+    expect(ch.playing).toBe('one.mp3')
+    const second = ch.play('two.mp3')
+    await expect(first).resolves.toBe('stopped')
+    media[0]!.fire('ended')
+    await expect(second).resolves.toBe('ended')
+    expect(ch.playing).toBeNull()
+    const third = ch.play('three.mp3')
+    ch.stop()
+    await expect(third).resolves.toBe('stopped')
+  })
+
+  it('master volume and mute apply to every channel', () => {
+    const { e, media } = engine()
+    const ch = e.channel('speech')
+    ch.setVolume(0.5)
+    e.setMaster({ muted: false, volume: 0.5 })
+    expect(media[0]!.volume).toBe(0.25)
+    e.setMaster({ muted: true, volume: 0.5 })
+    expect(media[0]!.muted).toBe(true)
+  })
+
+  it('fades in and out (for M9 themes)', async () => {
+    vi.useFakeTimers()
+    const { e, media } = engine()
+    e.unlock()
+    const ch = e.channel('music')
+    const done = ch.play('theme.mp3', { fadeInMs: 200 })
+    expect(media[0]!.volume).toBe(0)
+    vi.advanceTimersByTime(250)
+    expect(media[0]!.volume).toBe(1)
+    ch.stop(200)
+    vi.advanceTimersByTime(100)
+    expect(media[0]!.volume).toBeLessThan(1)
+    vi.advanceTimersByTime(200)
+    await expect(done).resolves.toBe('stopped')
+    vi.useRealTimers()
+  })
+})
+
+/** Output that "plays" until told to finish. */
+function fakeOutput() {
+  const played: string[] = []
+  let finish: ((r: 'ended' | 'stopped') => void) | null = null
+  return {
+    played,
+    output: {
+      play: (url: string) => {
+        played.push(url)
+        return new Promise<'ended' | 'stopped'>((r) => (finish = r))
+      },
+      stop: () => finish?.('stopped'),
+    },
+    end: () => finish?.('ended'),
+  }
+}
+const flush = () => new Promise((r) => setTimeout(r, 0))
+const item = (key: string, lookup: ClipLookup = { kind: 'url', url: `${key}.mp3` }, calls?: string[]): SpeechItem => ({
+  key,
+  resolve: async () => {
+    calls?.push(key)
+    return lookup
+  },
+})
+
+describe('SpeechQueue', () => {
+  it('plays in order, fetching at most two ahead, and skips clips that cannot be had', async () => {
+    const out = fakeOutput()
+    const calls: string[] = []
+    const keys: (string | null)[] = []
+    const q = new SpeechQueue(out.output, { onChange: (k) => keys.push(k) })
+    q.enqueue([item('1:a', undefined, calls), item('1:b', { kind: 'none' }, calls), item('1:c', undefined, calls), item('1:d', undefined, calls)])
+    await flush()
+    expect(out.played).toEqual(['1:a.mp3'])
+    expect(calls).toEqual(['1:a', '1:b', '1:c'])
+    out.end()
+    await flush()
+    expect(out.played).toEqual(['1:a.mp3', '1:c.mp3'])
+    out.end()
+    await flush()
+    out.end()
+    await flush()
+    expect(out.played).toEqual(['1:a.mp3', '1:c.mp3', '1:d.mp3'])
+    expect(keys.at(-1)).toBeNull()
+  })
+
+  it('stop() clears everything; playNow() replaces the queue; duplicates are ignored', async () => {
+    const out = fakeOutput()
+    const q = new SpeechQueue(out.output)
+    q.enqueue([item('1:a'), item('1:b')])
+    q.enqueue([item('1:b')])
+    expect(q.pending).toEqual(['1:a', '1:b'])
+    await flush()
+    q.stop()
+    expect(q.current).toBeNull()
+    expect(q.pending).toEqual([])
+    q.playNow(item('2:x'))
+    await flush()
+    expect(out.played).toEqual(['1:a.mp3', '2:x.mp3'])
+  })
+
+  it('the daily cap stops the queue quietly and reports once', async () => {
+    const out = fakeOutput()
+    const onLimit = vi.fn<(at: number | null) => void>()
+    const q = new SpeechQueue(out.output, { onLimit })
+    q.enqueue([item('1:a', { kind: 'limit', resetsAtMs: 123 }), item('1:b')])
+    await flush()
+    expect(onLimit).toHaveBeenCalledWith(123)
+    expect(out.played).toEqual([])
+    expect(q.pending).toEqual([])
+  })
+
+  it('a failing lookup is skipped, never thrown', async () => {
+    const out = fakeOutput()
+    const q = new SpeechQueue(out.output)
+    q.enqueue([{ key: '1:a', resolve: () => Promise.reject(new Error('offline')) }, item('1:b')])
+    await flush()
+    expect(out.played).toEqual(['1:b.mp3'])
+  })
+
+  it('retain() drops lines of older entries (room change) and goes on with the rest', async () => {
+    const out = fakeOutput()
+    const q = new SpeechQueue(out.output)
+    q.enqueue([item('3:a'), item('3:b'), item('4:c')])
+    await flush()
+    expect(q.current).toBe('3:a')
+    q.retain((k) => Number(k.split(':')[0]) >= 4)
+    await flush()
+    expect(out.played).toEqual(['3:a.mp3', '4:c.mp3'])
+  })
+})

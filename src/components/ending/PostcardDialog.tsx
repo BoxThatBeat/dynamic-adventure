@@ -4,6 +4,8 @@ import type { Recap, RecapState } from '../../hooks/useRecap'
 import { buildPostcardContent, reportNotes, type AssetSource, type BuildReport } from '../../lib/postcard/build'
 import type { PostcardFormat } from '../../lib/postcard/layout'
 import { canShareFile, downloadBlob, postcardFilename, renderPostcardPng, sharePostcard } from '../../lib/postcard/share'
+import { useFocusTrap } from '../../lib/focusTrap'
+import { errorText } from '../../lib/errors'
 import { Spinner } from '../Spinner'
 import { btn } from '../ui'
 
@@ -32,6 +34,9 @@ export function PostcardDialog({ adventure, recap, initialFormat, source, onClos
   const [error, setError] = useState<string | null>(null)
   const [status, setStatus] = useState<string | null>(null)
   const ref = useRef<HTMLDivElement>(null)
+  useFocusTrap(ref)
+  // Bumped by "Try again" after a failed build.
+  const [attempt, setAttempt] = useState(0)
   const recapData: Recap | null = recap.status === 'ready' ? recap.recap : null
 
   useEffect(() => {
@@ -70,14 +75,14 @@ export function PostcardDialog({ adventure, recap, initialFormat, source, onClos
         url = URL.createObjectURL(blob)
         setBuilt({ format, blob, url, report })
       } catch (err) {
-        if (live) setError(err instanceof Error ? err.message : String(err))
+        if (live) setError(errorText(err))
       }
     })()
     return () => {
       live = false
       if (url) URL.revokeObjectURL(url)
     }
-  }, [recapData, adventure, format, source, render])
+  }, [recapData, adventure, format, source, render, attempt])
 
   const ready = built && built.format === format ? built : null
   const filename = postcardFilename(adventure.title, format)
@@ -133,13 +138,21 @@ export function PostcardDialog({ adventure, recap, initialFormat, source, onClos
                 className={`h-auto rounded-lg shadow-lg ${format === 'portrait' ? 'max-h-[60dvh] w-auto max-w-full' : 'max-h-[60dvh] w-full object-contain'}`}
               />
             ) : error ? (
-              <p role="alert" className="p-4 text-center text-sm text-red-300">
-                The postcard could not be made: {error}
-              </p>
+              <div role="alert" className="flex flex-col items-center gap-2 p-4 text-center text-sm text-red-300">
+                <p>The postcard could not be made: {error}</p>
+                <button type="button" className={btn.secondary} onClick={() => setAttempt((a) => a + 1)}>
+                  Try again
+                </button>
+              </div>
             ) : recap.status === 'error' ? (
-              <p role="alert" className="p-4 text-center text-sm text-red-300">
-                The story could not be read: {recap.error}
-              </p>
+              <div role="alert" className="flex flex-col items-center gap-2 p-4 text-center text-sm text-red-300">
+                <p>The story could not be read: {recap.error}</p>
+                {recap.retry && (
+                  <button type="button" className={btn.secondary} onClick={recap.retry}>
+                    Try again
+                  </button>
+                )}
+              </div>
             ) : (
               <p className="flex items-center gap-2 p-4 text-sm text-slate-300" aria-live="polite">
                 <Spinner /> {recap.status === 'ready' ? `Painting your postcard${progress ? ` (${progress.done}/${progress.total})` : ''}…` : 'Reading your story…'}

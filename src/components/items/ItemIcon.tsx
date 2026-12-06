@@ -41,8 +41,9 @@ export function ItemIcon({ item, className = 'h-full w-full' }: Props) {
           key={url}
           src={url}
           alt=""
-          draggable={false}
+          loading="lazy"
           decoding="async"
+          draggable={false}
           onLoad={() => setLoaded(url)}
           className={`relative h-full w-full object-contain drop-shadow-[0_2px_3px_rgba(0,0,0,0.55)] transition-opacity duration-200 ${loaded === url ? 'opacity-100' : 'opacity-0'}`}
         />

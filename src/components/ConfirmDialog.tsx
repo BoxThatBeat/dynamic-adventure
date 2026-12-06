@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { useFocusTrap } from '../lib/focusTrap'
 import { btn } from './ui'
 
 interface Props {
@@ -13,6 +14,8 @@ interface Props {
 /** Modal confirmation (bottom sheet on phones, centred card on wider screens). */
 export function ConfirmDialog({ title, children, confirmLabel, busy, onConfirm, onCancel }: Props) {
   const cancelRef = useRef<HTMLButtonElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  useFocusTrap(boxRef)
   useEffect(() => {
     cancelRef.current?.focus()
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onCancel()
@@ -22,6 +25,7 @@ export function ConfirmDialog({ title, children, confirmLabel, busy, onConfirm, 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center" onClick={onCancel}>
       <div
+        ref={boxRef}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="confirm-title"

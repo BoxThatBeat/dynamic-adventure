@@ -84,7 +84,7 @@ export function SaveList({ saves, onResume, onPostcard, onNew, onRename, onDelet
           </li>
         ))}
         {Array.from({ length: Math.max(0, MAX_SAVES - saves.length) }, (_, i) => (
-          <li key={`empty-${i}`} aria-hidden="true" className="hidden min-h-24 items-center justify-center rounded-xl border border-dashed border-slate-700 text-sm text-slate-600 md:flex">
+          <li key={`empty-${i}`} aria-hidden="true" className="hidden h-24 items-center justify-center self-start rounded-xl border border-dashed border-slate-700 text-sm text-slate-500 md:flex">
             Empty slot
           </li>
         ))}

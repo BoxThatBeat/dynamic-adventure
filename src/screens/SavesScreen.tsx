@@ -3,13 +3,14 @@ import { useAuth } from '../auth/authContext'
 import { AppHeader } from '../components/AppHeader'
 import { SaveList } from '../components/SaveList'
 import { Spinner } from '../components/Spinner'
+import { btn } from '../components/ui'
 import { useSaves } from '../hooks/useSaves'
 import { toCallError } from '../lib/errors'
 import { navigate } from '../lib/route'
 
 export function SavesScreen() {
   const { user } = useAuth()
-  const { saves, loading, error } = useSaves(user!.uid)
+  const { saves, loading, error, retry } = useSaves(user!.uid)
   const wrap = async (fn: () => Promise<unknown>) => {
     try {
       await fn()
@@ -26,9 +27,12 @@ export function SavesScreen() {
             <Spinner /> Loading your adventures…
           </p>
         ) : error ? (
-          <p role="alert" className="text-red-400">
-            Could not load your adventures: {error}
-          </p>
+          <div role="alert" className="flex flex-col items-start gap-3 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-red-200">
+            <p>Could not load your adventures: {error}</p>
+            <button type="button" className={btn.secondary} onClick={retry}>
+              Try again
+            </button>
+          </div>
         ) : (
           <SaveList
             saves={saves}

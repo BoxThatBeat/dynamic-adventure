@@ -1,7 +1,8 @@
 import { AdventureDocSchema, COLLECTIONS, OWNER_FIELD, type AdventureDoc } from '@adventure/shared'
 import { collection, onSnapshot, query, where } from 'firebase/firestore'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { db } from '../firebase'
+import { errorText } from '../lib/errors'
 
 export interface SaveSummary {
   id: string
@@ -12,6 +13,8 @@ export interface SavesState {
   saves: SaveSummary[]
   loading: boolean
   error: string | null
+  /** Listen again after a failure (M8). */
+  retry: () => void
 }
 
 /**
@@ -19,7 +22,12 @@ export interface SavesState {
  * sorting happens client-side (no composite index needed).
  */
 export function useSaves(uid: string): SavesState {
-  const [state, setState] = useState<SavesState>({ saves: [], loading: true, error: null })
+  const [state, setState] = useState<Omit<SavesState, 'retry'>>({ saves: [], loading: true, error: null })
+  const [attempt, setAttempt] = useState(0)
+  const retry = useCallback(() => {
+    setState({ saves: [], loading: true, error: null })
+    setAttempt((a) => a + 1)
+  }, [])
   useEffect(() => {
     if (!uid) return
     const q = query(collection(db, COLLECTIONS.adventures), where(OWNER_FIELD, '==', uid))
@@ -35,8 +43,8 @@ export function useSaves(uid: string): SavesState {
         saves.sort((a, b) => b.adventure.updatedAtMs - a.adventure.updatedAtMs)
         setState({ saves, loading: false, error: null })
       },
-      (err) => setState({ saves: [], loading: false, error: err.message }),
+      (err) => setState({ saves: [], loading: false, error: errorText(err) }),
     )
-  }, [uid])
-  return state
+  }, [uid, attempt])
+  return useMemo(() => ({ ...state, retry }), [state, retry])
 }

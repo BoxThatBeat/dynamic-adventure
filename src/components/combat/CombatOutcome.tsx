@@ -2,6 +2,7 @@ import { MAX_DEATHS, type ClientPlayerAction, type EventOf, type Item } from '@a
 import { useEffect, useRef, type ReactNode } from 'react'
 import type { DeathNotice } from '../../lib/combat'
 import { btn } from '../ui'
+import { useFocusTrap } from '../../lib/focusTrap'
 
 /**
  * After a fight (M6): "Victory!" (or "You got away" / "They stand down") with the loot the
@@ -57,6 +58,7 @@ export function FightOverCard({
 /** Modal frame: dims the game, focuses its main button, Escape closes when allowed. */
 function Modal({ label, children, onClose, tone }: { label: string; children: ReactNode; onClose?: () => void; tone: string }) {
   const ref = useRef<HTMLDivElement>(null)
+  useFocusTrap(ref)
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>('[data-autofocus]')?.focus()
     if (!onClose) return

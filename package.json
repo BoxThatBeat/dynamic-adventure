@@ -13,6 +13,7 @@
     "emulators": "npm --prefix functions run build && firebase emulators:start --project demo-dynamic-adventure",
     "emulators:nojava": "npm --prefix functions run build && firebase emulators:start --only auth,functions,hosting --project demo-dynamic-adventure",
     "build": "npm run typecheck && vite build && npm --prefix functions run build",
+    "build:web": "tsc -p tsconfig.app.json --noEmit && tsc -p shared/tsconfig.json --noEmit && vite build",
     "build:functions": "npm --prefix functions run build",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p shared/tsconfig.json --noEmit && npm --prefix functions run typecheck",
     "lint": "oxlint --deny-warnings",

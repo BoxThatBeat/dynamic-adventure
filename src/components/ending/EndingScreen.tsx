@@ -5,6 +5,7 @@ import { statItems } from '../../lib/postcard/render'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { AssetThumb } from '../scene/AssetThumb'
 import { btn } from '../ui'
+import { useFocusTrap } from '../../lib/focusTrap'
 
 /**
  * The end screen (M7) for every outcome: the epilogue, a few stats and what to do next (postcard,
@@ -71,6 +72,7 @@ export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, o
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const ref = useRef<HTMLDivElement>(null)
+  useFocusTrap(ref, !confirm)
   const summary = adventure.ending?.summary ?? ''
   const story = epilogue || summary
 
@@ -146,7 +148,16 @@ export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, o
                 </div>
               ))}
             </dl>
-            {recap.status === 'error' && <p className="text-xs text-slate-500">Some numbers could not be counted: {recap.error}</p>}
+            {recap.status === 'error' && (
+              <p className="flex flex-wrap items-center gap-2 text-xs text-slate-400" role="alert">
+                Some numbers could not be counted: {recap.error}
+                {recap.retry && (
+                  <button type="button" className="min-h-10 rounded-full border border-slate-600 px-3 text-slate-200 hover:bg-slate-800" onClick={recap.retry}>
+                    Try again
+                  </button>
+                )}
+              </p>
+            )}
 
             {error && (
               <p role="alert" className="text-sm text-red-400">

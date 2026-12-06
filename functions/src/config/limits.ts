@@ -87,9 +87,12 @@ export type RateLimitName = keyof typeof RATE_LIMITS
 
 /**
  * Voice units one player may use per UTC day (`users/{uid}.quota.tts`). A character line costs 1
- * unit; narration costs 1 unit per started 500 characters. Cache hits are free. At the
- * gemini-3.8-flash-lite-tts list price (see config/models.ts) a unit is roughly $0.001–0.002,
- * so this caps one player at well under $0.50 a day. Over the cap the game goes on silently.
+ * unit; narration costs 1 unit per started 500 characters. Cache hits are free.
+ * Cost (gemini-3.8-flash-lite-tts, audio output $6.00 / 1M tokens at 25 tokens per second until
+ * 2026-12-31, $12.00 from 2027; see config/models.ts): a typical 3–6 s line is $0.0005–0.001;
+ * the worst case per unit (a full 500 characters, about 30 s of speech) is about $0.0045. So the
+ * worst case for one player who uses every unit on uncached text is about $0.90 a day ($1.80 at
+ * the 2027 price). Over the cap the game goes on silently.
  */
 export const DAILY_TTS_LIMIT = 200
 

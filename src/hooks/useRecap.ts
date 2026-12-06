@@ -17,6 +17,7 @@ import {
 import { collection, getDocs, orderBy, query } from 'firebase/firestore'
 import { useEffect, useMemo, useState } from 'react'
 import { db } from '../firebase'
+import { errorText } from '../lib/errors'
 
 /**
  * The whole story of a finished adventure, read once (M7): every log entry, room and character.
@@ -38,7 +39,14 @@ export interface Recap extends RecapData {
   epilogue: string
 }
 
-export type RecapState = { status: 'idle' | 'loading'; recap: null; error: null } | { status: 'ready'; recap: Recap; error: null } | { status: 'error'; recap: null; error: string }
+export type RecapState = (
+  | { status: 'idle' | 'loading'; recap: null; error: null }
+  | { status: 'ready'; recap: Recap; error: null }
+  | { status: 'error'; recap: null; error: string }
+) & {
+  /** Read the story again after a failure (M8). */
+  retry?: () => void
+}
 
 const cache = new Map<string, Promise<RecapData>>()
 
@@ -85,13 +93,14 @@ export function buildRecap(adventure: AdventureDoc, data: RecapData): Recap {
 export function useRecap(adventureId: string, adventure: AdventureDoc | null, enabled: boolean): RecapState {
   const logSeq = adventure?.logSeq ?? 0
   const [loaded, setLoaded] = useState<{ key: string; data: RecapData | null; error: string | null } | null>(null)
-  const key = `${adventureId}:${logSeq}`
+  const [attempt, setAttempt] = useState(0)
+  const key = `${adventureId}:${logSeq}:${attempt}`
   useEffect(() => {
     if (!enabled) return
     let live = true
     loadRecapData(adventureId, logSeq).then(
       (data) => live && setLoaded({ key, data, error: null }),
-      (err: unknown) => live && setLoaded({ key, data: null, error: err instanceof Error ? err.message : String(err) }),
+      (err: unknown) => live && setLoaded({ key, data: null, error: errorText(err) }),
     )
     return () => {
       live = false
@@ -100,7 +109,7 @@ export function useRecap(adventureId: string, adventure: AdventureDoc | null, en
   return useMemo<RecapState>(() => {
     if (!enabled || !adventure) return { status: 'idle', recap: null, error: null }
     if (!loaded || loaded.key !== key) return { status: 'loading', recap: null, error: null }
-    if (loaded.error || !loaded.data) return { status: 'error', recap: null, error: loaded.error ?? 'unknown error' }
+    if (loaded.error || !loaded.data) return { status: 'error', recap: null, error: loaded.error ?? 'unknown error', retry: () => setAttempt((a) => a + 1) }
     return { status: 'ready', recap: buildRecap(adventure, loaded.data), error: null }
   }, [enabled, adventure, loaded, key])
 }
