@@ -106,9 +106,10 @@ describe('RealGemini (offline mapping)', () => {
 
 describe('RealGemini.generateMusic (offline, Interactions API shape from the 2026-12 docs)', () => {
   const mp3 = Buffer.from('ID3-fake-mp3')
+  const noText = async (): Promise<GenerateContentResponse> => Promise.reject(new Error('not used'))
   function musicClient(result: unknown) {
-    const create = vi.fn(async (_params: { model: string; input: string }) => result as never)
-    const client: GenAIClientLike = { models: { generateContent: vi.fn() }, interactions: { create } }
+    const create = vi.fn<(params: { model: string; input: string }) => Promise<never>>(async () => result as never)
+    const client: GenAIClientLike = { models: { generateContent: noText }, interactions: { create } }
     return { client, create }
   }
 
@@ -132,8 +133,8 @@ describe('RealGemini.generateMusic (offline, Interactions API shape from the 202
 
   it('no audio or an API error → GeminiError', async () => {
     await expect(new RealGemini({ client: musicClient({ output_text: 'blocked' }).client }).generateMusic({ prompt: 'x' })).rejects.toBeInstanceOf(GeminiError)
-    const failing: GenAIClientLike = { models: { generateContent: vi.fn() }, interactions: { create: async () => Promise.reject(new Error('429')) } }
+    const failing: GenAIClientLike = { models: { generateContent: noText }, interactions: { create: async () => Promise.reject(new Error('429')) } }
     await expect(new RealGemini({ client: failing }).generateMusic({ prompt: 'x' })).rejects.toMatchObject({ code: 'api_error' })
-    await expect(new RealGemini({ client: { models: { generateContent: vi.fn() } } }).generateMusic({ prompt: 'x' })).rejects.toBeInstanceOf(GeminiError)
+    await expect(new RealGemini({ client: { models: { generateContent: noText } } }).generateMusic({ prompt: 'x' })).rejects.toBeInstanceOf(GeminiError)
   })
 })
