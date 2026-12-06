@@ -3,9 +3,15 @@ import { DiceRollSchema } from './dice'
 import { CallOutcomeSchema, ResolvedEventSchema } from './events'
 import { ActSchema, OrientationSchema } from './state'
 
-/** `adventures/{id}/turns/{n}`: one player input and everything that resulted from it. */
+/**
+ * `adventures/{id}/turns/{n}`: one log entry — a player input (story turn or direct action) and
+ * everything that resulted from it. `n` is the log sequence (0 = the opening written by
+ * createAdventure; direct actions get their own entries), so it is NOT the story turn number:
+ * that is `storyTurn` (= `adventure.turn` after the entry; direct actions don't advance it).
+ */
 export const TurnRecordSchema = z.object({
   n: z.int().min(0),
+  storyTurn: z.int().min(0),
   input: z.object({
     kind: z.enum(['text', 'hotspot', 'action', 'system']),
     /** What the player typed, or the text equivalent of a click/action. */

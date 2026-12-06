@@ -1,1 +1,21 @@
 @import "tailwindcss";
+
+html {
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  overscroll-behavior-y: none;
+}
+
+/* Two-column game layout: desktops, and phones/tablets held in landscape. */
+@custom-variant wide {
+  @media (min-width: 1024px) {
+    @slot;
+  }
+  @media (orientation: landscape) and (min-width: 640px) {
+    @slot;
+  }
+}

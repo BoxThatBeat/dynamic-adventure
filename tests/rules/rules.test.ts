@@ -5,10 +5,10 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing'
-import { doc, getDoc, setDoc } from 'firebase/firestore'
+import { collection, doc, getDoc, getDocs, limit, orderBy, query, setDoc, where } from 'firebase/firestore'
 import { getBytes, ref, uploadString } from 'firebase/storage'
 import { readFileSync } from 'node:fs'
-import { afterAll, beforeAll, describe, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 let env: RulesTestEnvironment
 
@@ -22,7 +22,9 @@ beforeAll(async () => {
     const db = ctx.firestore()
     await setDoc(doc(db, 'adventures/a1'), { ownerUid: 'alice' })
     await setDoc(doc(db, 'adventures/a1/rooms/r1'), { name: 'Hall' })
-    await setDoc(doc(db, 'adventures/a1/turns/1'), { input: 'look' })
+    await setDoc(doc(db, 'adventures/a1/turns/1'), { n: 1, input: 'look' })
+    await setDoc(doc(db, 'adventures/a1/characters/c1'), { roomId: 'r1', name: 'Guard' })
+    await setDoc(doc(db, 'adventures/b1'), { ownerUid: 'bob' })
     await setDoc(doc(db, 'assets/h1'), { status: 'ready' })
     await setDoc(doc(db, 'recipes/a+b'), { result: 'c' })
     await setDoc(doc(db, 'users/alice'), { quota: 1 })
@@ -48,6 +50,22 @@ describe('firestore rules', () => {
     await assertFails(getDoc(doc(bob, 'adventures/a1/rooms/r1')))
     const anon = env.unauthenticatedContext().firestore()
     await assertFails(getDoc(doc(anon, 'adventures/a1')))
+  })
+
+  it('the client queries used by the saves list and game screen are allowed for the owner (M2)', async () => {
+    const db = env.authenticatedContext('alice').firestore()
+    const saves = await assertSucceeds(getDocs(query(collection(db, 'adventures'), where('ownerUid', '==', 'alice'))))
+    expect(saves.docs.map((d) => d.id)).toEqual(['a1'])
+    await assertSucceeds(getDocs(query(collection(db, 'adventures/a1/turns'), orderBy('n', 'desc'), limit(60))))
+    await assertSucceeds(getDocs(query(collection(db, 'adventures/a1/characters'), where('roomId', '==', 'r1'))))
+  })
+
+  it('nobody can list other players\' adventures or their logs', async () => {
+    const bob = env.authenticatedContext('bob').firestore()
+    await assertFails(getDocs(collection(bob, 'adventures')))
+    await assertFails(getDocs(query(collection(bob, 'adventures'), where('ownerUid', '==', 'alice'))))
+    await assertFails(getDocs(query(collection(bob, 'adventures/a1/turns'), orderBy('n', 'desc'), limit(60))))
+    await assertFails(getDocs(collection(bob, 'adventures/a1/characters')))
   })
 
   it('signed-in users read assets and recipes', async () => {

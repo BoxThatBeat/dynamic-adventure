@@ -1,0 +1,219 @@
+import { randomUUID } from 'node:crypto'
+import {
+  EnsureOrientationRequestSchema,
+  PlayerActionRequestSchema,
+  TakeTurnRequestSchema,
+  applyPlayerAction,
+  currentRoom,
+  ensureOrientation as ensureOrientationPure,
+  imageRequestsOf,
+  type ClientPlayerAction,
+  type EnsureOrientationResponse,
+  type PlayerActionResponse,
+  type TakeTurnResponse,
+  type TurnRecord,
+  type World,
+} from '@adventure/shared'
+import { onCall } from 'firebase-functions/v2/https'
+import { LLM_CALLABLE_TIMEOUT_SECONDS, RECENT_TURNS_IN_CONTEXT, TURN_LOCK_TTL_MS } from '../config/limits'
+import { GEMINI_SECRETS } from '../config/secrets'
+import { db } from '../firebase'
+import { prepareImageRequests } from '../game/images'
+import { actionNarration, runStoryTurn } from '../game/pipeline'
+import { storyteller } from '../game/provider'
+import { consumeQuotaTx, loadOwnedWorld, loadRecentTurns, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
+import { ERROR_REASONS, fail, toHttpsError } from './errors'
+import { parseInput, requireAuth } from './util'
+
+const busyMessage = 'Your previous action is still being played. Wait a moment.'
+
+/**
+ * One story turn (README "Turn pipeline"):
+ *   1. claim  — transaction: owner, active, no other turn in flight (lock), expectedTurn,
+ *               daily quota; sets `lock` (holding the input) on the adventure.
+ *   2. load   — whole world + recent log (stable: every writer respects the lock).
+ *   3. LLM    — orchestrator rounds through the rules engine, then the narrator (pipeline.ts).
+ *   4. commit — transaction: lock token still ours, then adventure + changed rooms/characters
+ *               + turns/{n} in one atomic write, lock cleared, updatedAtMs set.
+ * On any failure before the commit: nothing of the turn is written, the lock is released,
+ * the input is kept in `lastError` for a retry, and the quota is refunded.
+ */
+export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
+  { secrets: GEMINI_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
+  async (request) => {
+    const uid = requireAuth(request)
+    const input = parseInput(TakeTurnRequestSchema, request.data)
+    const advRef = refs.adventure(input.adventureId)
+    const token = randomUUID()
+    const startedAtMs = Date.now()
+
+    const day = await db().runTransaction(async (tx) => {
+      const doc = ownedAdventure(await tx.get(advRef), uid)
+      if (doc.status !== 'active') throw fail('failed-precondition', 'This adventure has ended.', ERROR_REASONS.ended)
+      if (lockActive(doc, startedAtMs, TURN_LOCK_TTL_MS)) throw fail('aborted', busyMessage, ERROR_REASONS.turnInProgress)
+      if (input.expectedTurn !== undefined && input.expectedTurn !== doc.turn) {
+        throw fail('failed-precondition', 'The story moved on in another window. Your view has been refreshed.', ERROR_REASONS.staleTurn)
+      }
+      const day = await consumeQuotaTx(tx, uid, startedAtMs)
+      tx.update(advRef, { lock: { token, kind: 'turn', input: input.text, startedAtMs }, lastError: null })
+      return day
+    })
+
+    try {
+      const { world } = await loadOwnedWorld(input.adventureId, uid)
+      const recent = await loadRecentTurns(input.adventureId, RECENT_TURNS_IN_CONTEXT)
+      const result = await runStoryTurn(storyteller(), { world, input: input.text, recent, orientation: input.orientation })
+      const final = result.resolution
+      const nowMs = Date.now()
+
+      const n = await db().runTransaction(async (tx) => {
+        const snap = await tx.get(advRef)
+        if (!snap.exists) throw fail('not-found', 'This adventure was deleted.')
+        const doc = ownedAdventure(snap, uid)
+        if (doc.lock?.token !== token || doc.turn !== world.adventure.turn) {
+          throw fail('aborted', 'This turn was interrupted. Please try again.', ERROR_REASONS.turnInProgress)
+        }
+        const prepared = await prepareImageRequests(tx, final.world, imageRequestsOf(final.events))
+        const record: TurnRecord = {
+          n: doc.logSeq,
+          storyTurn: prepared.world.adventure.turn,
+          input: { kind: 'text', text: input.text, ref: null },
+          orientation: input.orientation,
+          narration: result.narration,
+          events: final.events,
+          rolls: final.rolls,
+          outcomes: final.outcomes,
+          act: prepared.world.adventure.act,
+          tension: prepared.world.adventure.tension,
+          createdAtMs: nowMs,
+        }
+        saveWorld(tx, {
+          adventureId: input.adventureId,
+          before: world,
+          after: prepared.world,
+          // The title may have been renamed while the LLM was busy: keep the fresh one.
+          meta: { logSeq: doc.logSeq + 1, lock: null, lastError: null, title: doc.title },
+          touch: nowMs,
+          record,
+        })
+        return doc.logSeq
+      })
+      return { n, turn: final.world.adventure.turn, narration: result.narration, status: final.world.adventure.status }
+    } catch (err) {
+      const httpsError = toHttpsError(err)
+      await releaseTurn(input.adventureId, token, { message: httpsError.message, input: input.text, atMs: Date.now() })
+      await refundQuotaFor(uid, day)
+      throw httpsError
+    }
+  },
+)
+
+async function releaseTurn(adventureId: string, token: string, lastError: { message: string; input: string; atMs: number }): Promise<void> {
+  try {
+    await db().runTransaction(async (tx) => {
+      const ref = refs.adventure(adventureId)
+      const snap = await tx.get(ref)
+      if (snap.exists && snap.get('lock.token') === token) tx.update(ref, { lock: null, lastError: { ...lastError, message: lastError.message.slice(0, 500) } })
+    })
+  } catch (err) {
+    console.error('failed to release turn lock', adventureId, err)
+  }
+}
+
+/** Text equivalent of a direct action, for the log. */
+export function describeAction(action: ClientPlayerAction, world: World): string {
+  const hotbarName = (id: string) => world.adventure.player.hotbar.find((it) => it?.id === id)?.name ?? id
+  switch (action.kind) {
+    case 'drop':
+      return `Drop ${hotbarName(action.itemId)}`
+    case 'pick_up':
+      return `Pick up ${currentRoom(world).groundItems.find((it) => it.id === action.itemId)?.name ?? action.itemId}`
+    case 'swap_slots':
+      return `Swap hotbar slots ${action.from + 1} and ${action.to + 1}`
+    case 'consume':
+      return `Use ${hotbarName(action.itemId)}`
+    case 'combat_attack':
+      return `Attack ${world.characters[action.targetId]?.name ?? action.targetId}${action.itemId ? ` with ${hotbarName(action.itemId)}` : ''}`
+    case 'combat_defend':
+      return 'Defend'
+    case 'combat_flee':
+      return 'Flee'
+    case 'combat_use_item':
+      return `Use ${hotbarName(action.itemId)}`
+    default:
+      return 'Action'
+  }
+}
+
+/**
+ * Direct engine action, no LLM (drop, pick up, swap, consume, combat choices). One
+ * transaction: load, apply, save. A rejected action writes nothing and is returned as
+ * `status: 'rejected'` (not an error) so the UI can show the reason.
+ */
+export const playerAction = onCall<unknown, Promise<PlayerActionResponse>>(async (request) => {
+  const uid = requireAuth(request)
+  const input = parseInput(PlayerActionRequestSchema, request.data)
+  const action = input.action as ClientPlayerAction
+  const advRef = refs.adventure(input.adventureId)
+  return db().runTransaction(async (tx) => {
+    const nowMs = Date.now()
+    const doc = ownedAdventure(await tx.get(advRef), uid)
+    if (doc.status !== 'active') throw fail('failed-precondition', 'This adventure has ended.', ERROR_REASONS.ended)
+    if (lockActive(doc, nowMs, TURN_LOCK_TTL_MS)) throw fail('aborted', busyMessage, ERROR_REASONS.turnInProgress)
+    const world = await loadWorld(input.adventureId, doc, tx)
+    const res = applyPlayerAction(world, action, { orientation: input.orientation })
+    const outcome = res.outcomes[0]!
+    const narration = actionNarration(res)
+    if (outcome.status === 'rejected') return { n: null, status: 'rejected' as const, reason: outcome.reason, narration }
+    const prepared = await prepareImageRequests(tx, res.world, imageRequestsOf(res.events))
+    const record: TurnRecord = {
+      n: doc.logSeq,
+      storyTurn: prepared.world.adventure.turn,
+      input: { kind: 'action', text: describeAction(action, world), ref: action.kind },
+      orientation: input.orientation,
+      narration,
+      events: res.events,
+      rolls: res.rolls,
+      outcomes: res.outcomes,
+      act: prepared.world.adventure.act,
+      tension: prepared.world.adventure.tension,
+      createdAtMs: nowMs,
+    }
+    saveWorld(tx, {
+      adventureId: input.adventureId,
+      before: world,
+      after: prepared.world,
+      meta: { logSeq: doc.logSeq + 1, lock: null, lastError: doc.lastError },
+      touch: nowMs,
+      record,
+    })
+    return { n: doc.logSeq, status: outcome.status, reason: outcome.reason, narration }
+  })
+})
+
+/**
+ * The device switched orientation (or the save was opened on another device): make sure the
+ * current room has a background chain for it, so M3 can generate that variant. No-op while a
+ * turn is in flight (the turn itself initialises the variant for its orientation).
+ */
+export const ensureOrientation = onCall<unknown, Promise<EnsureOrientationResponse>>(async (request) => {
+  const uid = requireAuth(request)
+  const input = parseInput(EnsureOrientationRequestSchema, request.data)
+  const advRef = refs.adventure(input.adventureId)
+  return db().runTransaction(async (tx) => {
+    const doc = ownedAdventure(await tx.get(advRef), uid)
+    if (lockActive(doc, Date.now(), TURN_LOCK_TTL_MS)) return { changed: false }
+    const world = await loadWorld(input.adventureId, doc, tx)
+    const { world: next, requests } = ensureOrientationPure(world, input.orientation)
+    if (!requests.length) return { changed: false }
+    const prepared = await prepareImageRequests(tx, next, requests)
+    saveWorld(tx, {
+      adventureId: input.adventureId,
+      before: world,
+      after: prepared.world,
+      meta: { logSeq: doc.logSeq, lock: doc.lock, lastError: doc.lastError },
+      touch: false,
+    })
+    return { changed: true }
+  })
+})

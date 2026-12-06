@@ -50,3 +50,33 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
   as a starting point, which may sit slightly off on the other image until a later milestone refines it.
 - Every enemy that first drops to half HP triggers one "wounded" sprite edit (one paid image edit each). Turn this off with
   `AUTO_WOUNDED_VARIANT = false` if image costs matter more than visuals.
+
+## M2 — orchestrator and text turn loop
+
+- **Playable locally without Gemini**: in the Functions emulator a deterministic "demo storyteller" stands in for the model
+  (keywords such as "go north", "hello", "attack", "take the rope", "search", "rest"). It exists only to make the emulator playable
+  and to test the plumbing; real story quality can only be judged with the real API.
+- **Not verified live**: no real Gemini call was made. The setup call uses `responseJsonSchema` (JSON mode) with a schema generated
+  from zod; the orchestrator uses function calling with up to 4 rounds. Both request shapes match the wrapper from M0, but the
+  first live run may need prompt or schema tweaks (e.g. if the model rejects a schema keyword).
+- **Limits chosen** (all in `functions/src/config/limits.ts`): 300 LLM-backed actions per player per UTC day (story turns and new
+  adventures; failed turns are refunded; direct actions such as drop/attack buttons are free), up to 4 orchestrator rounds and 12
+  tool calls per turn, 500 characters per input, 120 s function timeout, a stuck turn unlocks itself after 150 s.
+- **Art style is fixed per preset** (one line each in `functions/src/game/prompts.ts`), not invented per adventure, so the shared
+  image cache gets more hits across players. The premise flavours the story, not the art style. Change this if you want more
+  visual variety per adventure.
+- **Log numbering**: `turns/{n}` is a log, not one doc per story turn. The opening and direct actions (drop, combat buttons) get
+  their own entries; the story turn number is stored in a new `storyTurn` field. M1's `TurnRecordSchema` gained that field.
+- **Concurrency**: a turn takes a lock on the adventure while the model is thinking. A second turn or direct action on the same
+  adventure is refused with "Your previous action is still being played". Renaming is allowed at any time. Two tabs that both
+  send a turn: one plays, the other gets a clear message and keeps its text.
+- **When the model fails**, nothing is saved, the typed text stays in the box (and is stored as `lastError` on the adventure so a
+  reload still offers "Retry"), and the turn is not counted. If only the narrator fails, the turn is kept and the plain engine
+  summaries are shown as the narration.
+- **Crafting** is refused by `playerAction` for now (it needs the model to propose the result; M5).
+- **Thumbnails** on the saves screen are not there yet (M3); slots show title, setting, act, turn and last played.
+- The emulator prints a harmless "Unable to access secret ... GEMINI_API_KEY" warning on the first story call; create
+  `functions/.secret.local` with `GEMINI_API_KEY=unused` to silence it (the file is gitignored).
+- The M0 "Ping server" button is gone; the `ping` callable and its test remain.
+- Integration tests are a separate command: `npm run test:integration` (needs Java, like `npm run test:rules`). They are not part of
+  `npm test` so that `npm test` keeps working on machines without Java.

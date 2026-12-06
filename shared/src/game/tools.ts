@@ -237,14 +237,14 @@ export interface ToolDeclaration {
 const SAFE_INT = Number.MAX_SAFE_INTEGER
 
 /** Strip JSON-Schema noise Gemini does not need ($schema, additionalProperties, safe-int bounds). */
-function simplifySchema(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(simplifySchema)
+export function simplifyJsonSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(simplifyJsonSchema)
   if (!node || typeof node !== 'object') return node
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
     if (key === '$schema' || key === 'additionalProperties') continue
     if ((key === 'minimum' || key === 'maximum') && Math.abs(value as number) >= SAFE_INT) continue
-    out[key] = simplifySchema(value)
+    out[key] = simplifyJsonSchema(value)
   }
   return out
 }
@@ -253,7 +253,7 @@ export function toolDeclarations(names: readonly ToolName[] = TOOL_NAMES): ToolD
   return names.map((name) => ({
     name,
     description: TOOL_DESCRIPTIONS[name],
-    parameters: simplifySchema(z.toJSONSchema(TOOL_SCHEMAS[name])) as Record<string, unknown>,
+    parameters: simplifyJsonSchema(z.toJSONSchema(TOOL_SCHEMAS[name])) as Record<string, unknown>,
   }))
 }
 

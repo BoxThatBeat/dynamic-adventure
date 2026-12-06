@@ -2,3 +2,5 @@
 import './globalOptions'
 
 export { ping } from './callables/ping'
+export { createAdventure, renameAdventure, deleteAdventure } from './callables/adventures'
+export { takeTurn, playerAction, ensureOrientation } from './callables/turns'

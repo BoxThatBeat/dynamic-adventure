@@ -19,6 +19,7 @@
     "test": "vitest run && npm --prefix functions test",
     "test:watch": "vitest",
     "test:rules": "firebase emulators:exec --only firestore,storage --project demo-dynamic-adventure \"vitest run --config vitest.rules.config.ts\"",
+    "test:integration": "firebase emulators:exec --only firestore --project demo-dynamic-adventure \"npm --prefix functions run test:emulator\"",
     "preview": "vite preview"
   },
   "dependencies": {

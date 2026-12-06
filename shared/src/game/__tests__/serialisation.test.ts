@@ -74,6 +74,7 @@ describe('serialisation', () => {
       for (const o of r.outcomes) CallOutcomeSchema.parse(o)
       const record = {
         n: r.world.adventure.turn,
+        storyTurn: r.world.adventure.turn,
         input: { kind: 'text', text: 'attack', ref: null },
         orientation: 'landscape',
         narration: 'Steel rings.',

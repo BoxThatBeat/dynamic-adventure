@@ -6,16 +6,14 @@ export function UserMenu() {
   const name = user.displayName || user.email || 'Adventurer'
   return (
     <div className="flex items-center gap-3">
-      {user.photoURL && (
-        <img src={user.photoURL} alt="" className="h-8 w-8 rounded-full" referrerPolicy="no-referrer" />
-      )}
-      <span className="text-sm text-slate-300" data-testid="user-name">
+      {user.photoURL && <img src={user.photoURL} alt="" className="h-8 w-8 rounded-full" referrerPolicy="no-referrer" />}
+      <span className="hidden max-w-40 truncate text-sm text-slate-300 sm:inline" data-testid="user-name">
         {name}
       </span>
       <button
         type="button"
         onClick={() => void signOut()}
-        className="rounded-md border border-slate-600 px-3 py-1 text-sm text-slate-200 hover:bg-slate-800"
+        className="min-h-11 rounded-md border border-slate-600 px-3 py-1 text-sm text-slate-200 hover:bg-slate-800"
       >
         Sign out
       </button>

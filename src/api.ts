@@ -1,8 +1,25 @@
 import {
   CALLABLES,
+  CreateAdventureResponseSchema,
+  EnsureOrientationResponseSchema,
+  OkResponseSchema,
   PingResponseSchema,
+  PlayerActionResponseSchema,
+  TakeTurnResponseSchema,
+  type CallableName,
+  type CreateAdventureRequest,
+  type CreateAdventureResponse,
+  type DeleteAdventureRequest,
+  type EnsureOrientationRequest,
+  type EnsureOrientationResponse,
+  type OkResponse,
   type PingRequest,
   type PingResponse,
+  type PlayerActionRequest,
+  type PlayerActionResponse,
+  type RenameAdventureRequest,
+  type TakeTurnRequest,
+  type TakeTurnResponse,
 } from '@adventure/shared'
 import { httpsCallable } from 'firebase/functions'
 import { functions } from './firebase'
@@ -11,8 +28,31 @@ import { functions } from './firebase'
  * Typed wrappers around Cloud Functions callables. Responses are validated with the
  * shared zod schemas so a client/server contract drift fails loudly.
  */
-export async function ping(request: PingRequest = {}): Promise<PingResponse> {
-  const call = httpsCallable<PingRequest, unknown>(functions, CALLABLES.ping)
+async function invoke<Req, Res>(name: CallableName, schema: { parse(data: unknown): Res }, request: Req, timeoutMs?: number): Promise<Res> {
+  const call = httpsCallable<Req, unknown>(functions, name, timeoutMs ? { timeout: timeoutMs } : undefined)
   const result = await call(request)
-  return PingResponseSchema.parse(result.data)
+  return schema.parse(result.data)
 }
+
+/** Story calls wait on the LLM; give them more than the SDK's 70 s default. */
+const LLM_TIMEOUT_MS = 130_000
+
+export const ping = (request: PingRequest = {}): Promise<PingResponse> => invoke(CALLABLES.ping, PingResponseSchema, request)
+
+export const createAdventure = (request: CreateAdventureRequest): Promise<CreateAdventureResponse> =>
+  invoke(CALLABLES.createAdventure, CreateAdventureResponseSchema, request, LLM_TIMEOUT_MS)
+
+export const takeTurn = (request: TakeTurnRequest): Promise<TakeTurnResponse> =>
+  invoke(CALLABLES.takeTurn, TakeTurnResponseSchema, request, LLM_TIMEOUT_MS)
+
+export const playerAction = (request: PlayerActionRequest): Promise<PlayerActionResponse> =>
+  invoke(CALLABLES.playerAction, PlayerActionResponseSchema, request)
+
+export const renameAdventure = (request: RenameAdventureRequest): Promise<OkResponse> =>
+  invoke(CALLABLES.renameAdventure, OkResponseSchema, request)
+
+export const deleteAdventure = (request: DeleteAdventureRequest): Promise<OkResponse> =>
+  invoke(CALLABLES.deleteAdventure, OkResponseSchema, request)
+
+export const ensureOrientation = (request: EnsureOrientationRequest): Promise<EnsureOrientationResponse> =>
+  invoke(CALLABLES.ensureOrientation, EnsureOrientationResponseSchema, request)
