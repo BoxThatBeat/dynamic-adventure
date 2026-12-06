@@ -76,6 +76,16 @@ describe('scene composition maths', () => {
     for (const s of slots) expect(inside(spriteRect(rect, s.position, 'portrait', s.aspect), tile)).toBe(true)
   })
 
+  it('keeps characters above the caption band when a bottom reserve is given', () => {
+    const tile = { x: 0, y: 0, w: 480, h: 240 }
+    const reserve = 100
+    const slots = DEFAULT_SLOTS.slice(0, 2).map((s) => ({ position: s.landscape, aspect: 0.5 }))
+    const interest = interestBox('landscape', slots, 16 / 9)
+    const { rect } = fitImage(1600, 900, tile, interest, reserve)
+    const above = { ...tile, h: tile.h - reserve }
+    for (const s of slots) expect(inside(spriteRect(rect, s.position, 'landscape', s.aspect), { ...above, y: above.y - 1, h: above.h + 2 })).toBe(true)
+  })
+
   it('wraps text by measured width, breaks long words, and ellipsises overflow', () => {
     const measure = (s: string) => s.length * 10
     expect(wrapText(measure, 'the quick brown fox jumps', 100, 3)).toEqual(['the quick', 'brown fox', 'jumps'])

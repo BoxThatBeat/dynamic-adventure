@@ -135,7 +135,7 @@ export function renderPostcard(ctx: CanvasRenderingContext2D, content: PostcardC
   ctx.stroke()
 
   drawHeader(ctx, layout, content, accent)
-  content.scenes.forEach((scene, i) => drawTile(ctx, layout.tiles[i]!, scene, content.tint, accent))
+  content.scenes.forEach((scene, i) => drawTile(ctx, layout.tiles[i]!, scene, content.tint, accent, !layout.epilogue))
   if (layout.epilogue && content.epilogue) {
     const r = layout.epilogue
     ctx.fillStyle = accent
@@ -151,12 +151,13 @@ function drawHeader(ctx: CanvasRenderingContext2D, layout: PostcardLayout, conte
   text(ctx, content.presetLabel.toUpperCase(), h.x, h.y + 30, `600 26px ${SANS}`, 'rgba(226,232,240,0.75)')
   const titleFont = `700 ${layout.format === 'portrait' ? 72 : 64}px ${SERIF}`
   const titleLine = layout.format === 'portrait' ? 80 : 74
-  const used = wrapped(ctx, content.title, { x: h.x, y: h.y + 46, w: h.w, h: titleLine * (layout.format === 'portrait' ? 2 : 3) }, titleFont, titleLine, '#f8fafc')
+  // The title gets what the header leaves after the preset line and the pill (two lines here).
+  const used = wrapped(ctx, content.title, { x: h.x, y: h.y + 46, w: h.w, h: h.h - 46 - 26 - 52 }, titleFont, titleLine, '#f8fafc')
   // Outcome ribbon.
   ctx.font = `700 30px ${SANS}`
   const label = content.outcomeTitle
   const pillW = ctx.measureText(label).width + 44
-  const pill = { x: h.x, y: Math.min(h.y + h.h - 54, h.y + 60 + used), w: pillW, h: 52 }
+  const pill = { x: h.x, y: Math.min(h.y + h.h - 52, h.y + 46 + used + 22), w: pillW, h: 52 }
   ctx.fillStyle = accent
   roundRect(ctx, pill, 26)
   ctx.fill()
@@ -203,7 +204,8 @@ function drawContained(ctx: CanvasRenderingContext2D, pic: Picture, r: Rect): vo
   ctx.drawImage(pic, r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h)
 }
 
-function drawTile(ctx: CanvasRenderingContext2D, tile: Rect & { hero: boolean }, scene: PostcardScene, tint: [string, string], accent: string): void {
+/** `withDetail`: the hero shows the scene's detail (off when an epilogue panel already says it). */
+function drawTile(ctx: CanvasRenderingContext2D, tile: Rect & { hero: boolean }, scene: PostcardScene, tint: [string, string], accent: string, withDetail: boolean): void {
   const art = scene.art
   const radius = tile.hero ? 26 : 20
   ctx.save()
@@ -220,8 +222,20 @@ function drawTile(ctx: CanvasRenderingContext2D, tile: Rect & { hero: boolean },
   const aspect = art.background ? art.background.width / art.background.height : NOMINAL_ASPECT[art.orientation]
   const sprites = art.sprites.map((s) => ({ ...s, aspect: s.picture ? s.picture.width / s.picture.height : 0.5 }))
   const interest = interestBox(art.orientation, sprites.filter((s) => s.picture), aspect)
+  // The caption band is measured first: the scene is composed in the part of the tile above it.
+  const small = !tile.hero && tile.h < 320
+  const captionFont = tile.hero ? 40 : small || tile.w < 360 ? 26 : 30
+  const labelFont = tile.hero ? 24 : 20
+  const pad = tile.hero ? 28 : small ? 14 : 18
+  const detail = withDetail && tile.hero && scene.detail ? scene.detail : null
+  ctx.font = `700 ${captionFont}px ${SERIF}`
+  const captionLines = wrapText((s) => ctx.measureText(s).width, scene.caption, tile.w - pad * 2, 2)
+  ctx.font = `400 ${Math.round(captionFont * 0.62)}px ${SANS}`
+  const detailLines = detail ? wrapText((s) => ctx.measureText(s).width, detail, tile.w - pad * 2, 3) : []
+  const bandH = pad * 2 + labelFont + 8 + captionLines.length * captionFont * 1.18 + detailLines.length * captionFont * 0.62 * 1.4 + (detailLines.length ? 8 : 0)
+
   const virtualH = 1000
-  const { rect: image, covers } = fitImage(aspect * virtualH, virtualH, tile, interest)
+  const { rect: image, covers } = fitImage(aspect * virtualH, virtualH, tile, interest, sprites.some((s) => s.picture) ? bandH * 0.85 : bandH * 0.5)
 
   if (art.background) {
     if (!covers) {
@@ -269,15 +283,6 @@ function drawTile(ctx: CanvasRenderingContext2D, tile: Rect & { hero: boolean },
   }
 
   // Caption band.
-  const captionFont = tile.hero ? 40 : tile.w < 360 ? 26 : 30
-  const labelFont = tile.hero ? 24 : 20
-  const pad = tile.hero ? 28 : 18
-  const detail = tile.hero && scene.detail ? scene.detail : null
-  ctx.font = `700 ${captionFont}px ${SERIF}`
-  const captionLines = wrapText((s) => ctx.measureText(s).width, scene.caption, tile.w - pad * 2, 2)
-  ctx.font = `400 ${Math.round(captionFont * 0.62)}px ${SANS}`
-  const detailLines = detail ? wrapText((s) => ctx.measureText(s).width, detail, tile.w - pad * 2, 3) : []
-  const bandH = pad * 2 + labelFont + 8 + captionLines.length * captionFont * 1.18 + detailLines.length * captionFont * 0.62 * 1.4 + (detailLines.length ? 8 : 0)
   const shade = ctx.createLinearGradient(0, tile.y + tile.h - bandH - 60, 0, tile.y + tile.h)
   shade.addColorStop(0, 'rgba(2,6,23,0)')
   shade.addColorStop(0.35, 'rgba(2,6,23,0.72)')

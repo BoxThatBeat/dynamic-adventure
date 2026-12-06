@@ -60,7 +60,7 @@ export function postcardLayout(format: PostcardFormat, count: number, heroIndex 
   let epilogue: Rect | null = null
 
   if (format === 'portrait') {
-    header = { x: MARGIN, y: MARGIN, w: width - 2 * MARGIN, h: 250 }
+    header = { x: MARGIN, y: MARGIN, w: width - 2 * MARGIN, h: 300 }
     footer = { x: MARGIN, y: height - MARGIN - 210, w: width - 2 * MARGIN, h: 210 }
     const body = { x: MARGIN, y: header.y + header.h + 24, w: width - 2 * MARGIN, h: 0 }
     body.h = footer.y - 24 - body.y
@@ -166,25 +166,31 @@ export function interestBox(orientation: Orientation, sprites: readonly { positi
 /**
  * Where to draw an image of `imageW × imageH` so it fills `tile` like `object-fit: cover`, but
  * shrinks (leaving bands for a blurred fill) rather than cropping into `interest` (0–1 of the
- * image). Returns the image rect in canvas pixels and whether it covers the whole tile.
+ * image). `reserveBottom` (px) is the part of the tile a caption covers: the interest box is
+ * fitted and centred in the tile above it, while the picture still covers the whole tile when it
+ * is big enough. Returns the image rect in canvas pixels and whether it covers the whole tile.
  */
-export function fitImage(imageW: number, imageH: number, tile: Rect, interest: Rect): { rect: Rect; covers: boolean } {
+export function fitImage(imageW: number, imageH: number, tile: Rect, interest: Rect, reserveBottom = 0): { rect: Rect; covers: boolean } {
   const iw = Math.max(1, imageW)
   const ih = Math.max(1, imageH)
+  const visibleH = Math.max(1, tile.h - Math.max(0, Math.min(reserveBottom, tile.h * 0.6)))
   const cover = Math.max(tile.w / iw, tile.h / ih)
-  const fit = Math.min(tile.w / (interest.w * iw), tile.h / (interest.h * ih))
+  const fit = Math.min(tile.w / (interest.w * iw), visibleH / (interest.h * ih))
   // Thin bands look like a mistake: crop up to ~8% into the interest box rather than show them.
   const scale = fit >= cover * 0.92 ? cover : fit
   const w = iw * scale
   const h = ih * scale
-  // Centre the interest box, then keep the image over the tile wherever it is big enough.
-  const place = (size: number, tileStart: number, tileSize: number, focusStart: number, focusSize: number) => {
-    if (size <= tileSize) return tileStart + (tileSize - size) / 2
-    const centred = tileStart + tileSize / 2 - (focusStart + focusSize / 2) * size
+  // Centre the interest box in the visible area, then keep the image over the tile wherever it
+  // is big enough (and inside the visible area when it is not).
+  const place = (size: number, tileStart: number, tileSize: number, areaSize: number, focusStart: number, focusSize: number) => {
+    const centred = tileStart + areaSize / 2 - (focusStart + focusSize / 2) * size
+    if (size <= areaSize) return tileStart + (areaSize - size) / 2
+    // Taller than the visible area but not the tile: the focus decides (the bands get the blur).
+    if (size <= tileSize) return centred
     return Math.min(tileStart, Math.max(tileStart + tileSize - size, centred))
   }
-  const x = place(w, tile.x, tile.w, interest.x, interest.w)
-  const y = place(h, tile.y, tile.h, interest.y, interest.h)
+  const x = place(w, tile.x, tile.w, tile.w, interest.x, interest.w)
+  const y = place(h, tile.y, tile.h, visibleH, interest.y, interest.h)
   const covers = w >= tile.w - 0.5 && h >= tile.h - 0.5
   return { rect: { x, y, w, h }, covers }
 }
