@@ -3,12 +3,13 @@
 A text adventure that draws itself. You pick a setting (fantasy, sci-fi, noir, horror) and a premise; a Gemini storyteller
 runs a three-act story while a deterministic rules engine keeps score: rooms, characters, trust, items, crafting, dice
 checks, combat, deaths and the ending. Every room, character and item gets a generated picture, characters talk in speech
-bubbles (and, by default, out loud), the world keeps scars of what you did, and a finished story becomes a postcard you can
-share.
+bubbles (and, by default, out loud), named characters get their own short theme tune, the world keeps scars of what you
+did, and a finished story becomes a postcard you can share.
 
 - Web app: React 19 + Vite + Tailwind, phone first (portrait and landscape art), installable as a PWA.
 - Backend: Firebase Auth (Google), Firestore, Storage, Cloud Functions v2 (Node 22), Hosting.
-- Models: Gemini text (storyteller, narrator), Gemini image (pictures and edits), Gemini TTS (voices).
+- Models: Gemini text (storyteller, narrator), Gemini image (pictures and edits), Gemini TTS (voices), Lyria 3 Clip
+  (character themes).
 - Up to 5 saves per player; the game is fully playable on the local emulators without any API key.
 
 ## Contents
@@ -51,8 +52,19 @@ allow reads of your own adventures, shared assets/recipes and your own settings 
    the client asks `speakLine` for each one; the server reads the text from the stored log (never from the client),
    synthesises it with the character's voice, stores a small MP3 in Storage (cached globally) and returns its URL.
 
-Player settings (voices, mute, volume) live at `users/{uid}/private/settings`, are read by the client with a listener and
-written only through the `updateSettings` callable. See `shared/src/settings.ts` for how to add a setting.
+6. Character themes (M9): when the player first deals with a named, recurring character (talks to, examines, trades with,
+   fights; bosses as soon as they appear), the turn's transaction writes a `themes/{hash}` doc with status `pending`
+   (rule in `shared/src/music.ts`, caps in `functions/src/music/prepare.ts`). The `generateTheme` trigger asks Lyria for a
+   30 s instrumental clip, re-encodes it to a 64 kbit/s mono MP3 and stores it at `assets/themes/{hash}.mp3`. The hash
+   covers the prompt (role, mood, look, never the name) and the preset's music style, so themes are shared by everyone.
+   The client plays a theme on the music channel when the character is in the room (rules in
+   `src/lib/audio/themePlayer.ts`).
+
+Player settings (sound, display, play, optional pictures) live at `users/{uid}/private/settings`, are read by the client
+with a listener and written only through the `updateSettings` callable, which validates them with zod (unknown keys
+rejected, old docs filled with defaults). The settings screen is at `#/settings` (gear on the saves screen, "All settings"
+in the in-game sound panel). Today's remaining allowances come from the read-only `getAllowances` callable. See
+`shared/src/settings.ts` for how to add a setting.
 
 ## Local setup
 
@@ -70,7 +82,7 @@ need neither a Firebase login nor `.env.local` for it (the committed `.env.emula
 button opens the Auth emulator's fake Google account picker.
 
 Inside the Functions emulator all Gemini calls go to `MockGemini` (deterministic placeholder art, a beeping "voice" with
-one tone per word, and the demo storyteller below). To try the real API locally, put `GEMINI_API_KEY=...` in
+one tone per word, a 4–5 s pentatonic tune per theme prompt instead of Lyria, and the demo storyteller below). To try the real API locally, put `GEMINI_API_KEY=...` in
 `functions/.secret.local` (gitignored) and start the emulators with `GEMINI_PROVIDER=real npm run emulators`. That costs
 money. Without a real key, create `functions/.secret.local` with `GEMINI_API_KEY=unused` to silence a harmless secret warning.
 
@@ -97,6 +109,8 @@ The demo storyteller recognises keywords so every feature can be reached without
 | `I sacrifice ...` / `we are too late` / `onward` | bittersweet / tragedy / move on |
 
 Spoken lines play as short beeps (one per word, pitch from the voice name) once you have tapped anything on the page.
+`trade` brings Pedlar Quill (a merchant, so he always gets a theme): his tune starts a second or two later, plays twice and
+fades; walk away and back to hear it again.
 
 ## Tests
 
@@ -129,7 +143,14 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Game balance (HP, pacing, deaths, caps on scars/variants) | `shared/src/game/balance.ts` | see `.planning/NOTES-FOR-USER.md` |
 | Saves per player | `shared/src/config.ts` `MAX_SAVES` | 5 |
 | Functions region, max instances | `shared/src/config.ts` `FUNCTIONS_REGION`, `functions/src/globalOptions.ts` | `us-central1`, 10 |
-| Default player settings | `shared/src/settings.ts` `DEFAULT_SETTINGS` | character voices on, narration off, not muted |
+| Music model, stored bitrate | `models.ts` `MODELS.music`, `MUSIC_OUTPUT` | `lyria-3-clip-preview`, 64 kbit/s mono MP3 (≈ 240 kB per 30 s) |
+| New themes per player per day | `limits.ts` `DAILY_MUSIC_LIMIT` | 10 (cache hits free) |
+| New themes per adventure | `limits.ts` `MAX_THEMES_PER_ADVENTURE` | 5 |
+| Theme retries | `limits.ts` `MAX_THEME_ATTEMPTS`, `THEME_RETRY_COOLDOWN_MS`, `THEME_CLAIM_TTL_MS` | 3 attempts, 6 h cooldown, 6 min stuck claim |
+| Who gets a theme | `shared/src/music.ts` `themeEligibility`, `GENERIC_NAME_WORDS` | bosses, merchants; named npcs/allies; named enemies who talked |
+| Music style per preset | `functions/src/game/prompts.ts` `musicStyle` | folk-orchestral, retro synth, 1940s noir jazz, eerie chamber |
+| Theme playback (plays, fades, ducking, priority) | `src/lib/audio/themePlayer.ts` constants | 2 plays, 1.5 s fades, voices duck music to 30 % |
+| Default player settings | `shared/src/settings.ts` `DEFAULT_SETTINGS` | themes on (50 %), character voices on, narration off, not muted, pause in background, everything else as before M9 |
 | Hosting headers / CSP | `firebase.json` | see [CSP](#content-security-policy) |
 
 `GEMINI_PROVIDER=mock|real` overrides the provider choice (default: mock in the emulator, real when deployed).
@@ -169,14 +190,20 @@ List prices from https://aistudio.google.com/docs/pricing, checked 2026-12-06. N
 | Picture edit (scar, wound, armour, new look; adds the input image) | ~$0.035 |
 | Spoken line (Flash-Lite TTS, 25 audio tokens/s at $6.00/1M until 2026-12-31) | typical 3–6 s line $0.0005–0.001; 10 s ≈ $0.0015 |
 | Spoken line from 2027-01-01 ($12.00/1M audio tokens) | double: 10 s ≈ $0.003 |
-| Cached picture or line (anyone already made it) | free |
+| Character theme (Lyria 3 Clip, one 30 s clip per request) | $0.04; **no free tier** |
+| Cached picture, line or theme (anyone already made it) | free |
 
 - A new adventure usually needs 3–6 pictures; each new room adds 1, each drawn scar or new look 1 (scars twice if you
   play the room in both orientations). Caps per adventure: 8 drawn scars, 12 drawn appearance changes.
 - **Worst case per player per day**: pictures 60 × $0.035 ≈ $2.10; voices 200 units, worst unit ≈ 500 characters ≈ 30 s
   ≈ $0.0045, so ≈ $0.90 (≈ $1.80 from 2027), typically far less because most lines are short and repeated lines are cached;
   text turns 300 × the text model price (not estimated here; see the pricing page for `gemini-3.8-flash`).
-- Text and TTS models have a free tier; image models do not.
+- **Themes**: at most 5 new themes per adventure ($0.20) and 10 per player per day ($0.40). A theme is shared by every
+  player whose character gets the same prompt, so popular characters (the demo's merchant, recurring boss types) are paid
+  once. Players who switch themes off cost nothing: the server then requests none.
+- Players can switch off wounded looks, room changes and character changes in Settings; those edits are then told in text
+  and never drawn (the server enforces it), which only lowers the picture cost.
+- Text and TTS models have a free tier; image and music models do not.
 
 ## First deploy checklist
 
@@ -212,6 +239,10 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    On the first deploy the CLI enables the needed APIs (Cloud Functions, Cloud Build, Artifact Registry, Eventarc,
    Secret Manager) and may ask to set an image cleanup policy for Artifact Registry: accept (1 day is fine).
    `firestore.indexes.json` has no composite indexes (the queries use single-field indexes only).
+   M9 adds the trigger `generateTheme` (on `themes/{id}`), the callable `getAllowances` and a rules block for `themes`
+   (signed-in read, no client writes); all are part of the same `firebase deploy`. Lyria uses the same `GEMINI_API_KEY`;
+   check in AI Studio that `lyria-3-clip-preview` is available for the key's project (preview models can have tighter
+   rate limits, shown only in the dashboard).
 7. Optional, **App Check** (not built in): it would make it harder for scripts outside the web app to call the
    functions. To add it: register the web app with reCAPTCHA Enterprise in the console's App Check page, call
    `initializeAppCheck` in `src/firebase.ts`, and set `enforceAppCheck: true` on the callables. Every callable already
@@ -227,7 +258,7 @@ call.
 
 ## Live smoke test
 
-About 15 minutes, a few cents. Keep the Functions logs open (`firebase functions:log` or the console) and look for
+About 20 minutes, under a dollar. Keep the Functions logs open (`firebase functions:log` or the console) and look for
 errors after each step.
 
 1. Open `https://dynamic-adventure.web.app` on a phone and on a desktop. Sign in with Google (if the popup is blocked the
@@ -238,13 +269,20 @@ errors after each step.
    hotspot positions on the picture, and character sprites (are the chroma edges clean?).
 4. Tap the screen once, then listen when a character speaks. **Checks TTS**: does the voice fit the character, is the
    style followed, does the next line follow without a gap? Open the speaker menu and turn voices off and on.
-5. Pick up an item, use it on a hotspot, combine two items. Start a fight and finish it. Burn something (room scar).
-6. Rotate the phone once (other orientation picture), reload the page (state survives), check the saves screen
+5. Talk to a named character (a merchant or anyone with a real name). Within ~30 s their theme should fade in, play
+   twice and fade out; a voice line should duck it. Walk away and come back: it plays again. **Checks Lyria** (request
+   shape, MP3 decode and re-encode): look for `themes/{id}` turning `ready` in Firestore and `generateTheme` errors in the
+   logs. Listen: instrumental, no vocals, fits the preset?
+6. Pick up an item, use it on a hotspot, combine two items. Start a fight and finish it. Burn something (room scar).
+   Then open Settings (gear on the saves screen, or the speaker menu > All settings), switch off "Room changes", burn
+   something else: the story says what changed and no new picture is drawn. Check the allowances list, then
+   "Reset to defaults".
+7. Rotate the phone once (other orientation picture), reload the page (state survives), check the saves screen
    thumbnail.
-7. Play to an ending (or delete the save) and make a postcard: the pictures must appear in it (if not, the CORS step is
+8. Play to an ending (or delete the save) and make a postcard: the pictures must appear in it (if not, the CORS step is
    missing).
-8. Check the Firestore console: `ttsClips` and `assets` docs are `ready`; `users/{uid}` shows quota counts. Check the bill
-   in a day.
+9. Check the Firestore console: `ttsClips`, `assets` and `themes` docs are `ready`; `users/{uid}` shows quota counts.
+   Check the bill in a day.
 
 ## Never verified against the real API
 
@@ -261,6 +299,14 @@ are untested and may need prompt, schema or threshold tweaks at the first live r
 - **TTS**: the request shape (`speechMetadata.style`), the WAV response parsing, voice choice by ear, and the real cost per
   line.
 - Image request shape (`imageConfig.imageSize: '1K'`) and edits with an inline source image.
+- **Lyria**: the Interactions API request (`interactions.create({ model, input })`) and response mapping
+  (`output_audio.data`, with a fallback to `steps[]` content blocks), decoding the real 30 s stereo MP3 with
+  `mpg123-decoder` (it was only tested on MP3s made locally with LAME), whether the prompt really yields instrumental music
+  without vocals, how long a generation takes, the preview model's rate limits, and the Interactions API storing requests
+  server-side by default (we send exactly the documented fields). The Gemini API terms say users must be 18+ and apps must
+  not be directed at under-18s; that applies to the whole game, not only to music.
+- Theme playback on real phones: autoplay after the first tap, pausing in the background (tested only by faking
+  `visibilityState` in headless Chromium, where audio is silent), ducking under voices by ear.
 - Web Share with files on a real phone (only the download fallback was exercised), the bucket CORS command, Hosting
   headers on the real CDN.
 

@@ -2,9 +2,9 @@
 
 ## Start here
 
-The game is complete through M8 and has only ever run on the local emulators with the mock Gemini provider. The README
-(`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the short version. The
-per-milestone notes below are the history of decisions; notes that no longer apply are marked **(obsolete)**.
+The game is complete through M9 (the last milestone) and has only ever run on the local emulators with the mock Gemini
+provider. The README (`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the
+short version. The per-milestone notes below are the history of decisions; notes that no longer apply are marked **(obsolete)**.
 
 ### (a) Before going live, in this order
 
@@ -17,7 +17,10 @@ per-milestone notes below are the history of decisions; notes that no longer app
 5. A **budget alert** in Google Cloud Billing (alerts only; the per-player daily caps are the hard limits).
 6. `npm run build && npm test && npm run test:rules`, then `firebase deploy` (rules, functions, hosting; the predeploy
    steps build both bundles). Accept the Artifact Registry cleanup policy prompt.
-7. Run the live smoke test in the README (about 15 minutes, a few cents) with the Functions logs open.
+   M9 added the `generateTheme` trigger, the `getAllowances` callable and a rules block for `themes`; the same deploy
+   ships them. Check in AI Studio that `lyria-3-clip-preview` is available to the key (preview model, no free tier).
+7. Run the live smoke test in the README (about 20 minutes, under a dollar) with the Functions logs open; it now includes
+   a theme (step 5) and the settings screen (step 6).
 8. Optional afterwards: App Check (not built; how-to in the README), promote the report-only CSP header in
    `firebase.json` once the console shows no CSP reports, set `VITE_FIREBASE_AUTH_DOMAIN` to the Hosting domain if Safari
    sign-in redirects misbehave.
@@ -34,6 +37,12 @@ No real Gemini call was ever made. Expect to tune these at the first live run:
 - **Hotspot placement**: the model places hotspots without seeing the picture; the other orientation is a computed guess.
 - **TTS**: request shape (`speechMetadata.style`), WAV parsing, whether voices fit characters (the low/high pitch tags
   in `shared/src/game/voices.ts` come from the Chirp 3 HD list, not Gemini's docs), real cost per line.
+- **Lyria** (character themes): the Interactions API request and response mapping, decoding the real 30 s MP3, whether
+  "Instrumental only, no vocals" is obeyed, generation time, preview rate limits, and the API storing interactions
+  server-side by default. The Gemini API terms require users to be 18+ (apps must not target under-18s) — that covers the
+  whole game.
+- Theme playback on real phones (autoplay after the first tap, background pause, ducking by ear): only checked through the
+  audio engine's state in headless Chromium, where nothing can be heard.
 - Also never exercised for real: Web Share with files on a phone, the bucket CORS command, Hosting headers on the CDN,
   Google sign-in on the real domain (popup and redirect fallback).
 
@@ -45,7 +54,12 @@ No real Gemini call was ever made. Expect to tune these at the first live run:
 | Daily picture generations per player (cache misses only) | 60 (≈ $2 max) | `limits.ts` `DAILY_IMAGE_LIMIT` |
 | Daily voice units per player (line = 1, narration = 1 per 500 chars, cache hits free) | 200 (≈ $0.90 max; $1.80 from 2027) | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` |
 | Short-window rate limits (e.g. turns: 5 at once, then 1 per 3 s) | per callable | `limits.ts` `RATE_LIMITS` |
-| Character voices on, narration off, not muted | defaults | `shared/src/settings.ts` `DEFAULT_SETTINGS` |
+| Character themes on (volume 50 %), character voices on, narration off, not muted, pause sound in the background | defaults | `shared/src/settings.ts` `DEFAULT_SETTINGS` |
+| Display/play defaults: medium text, motion follows the device, panel 85 %, dice and tension shown, hotspots via Look, confirm drops, auto-scroll, fantasy preset; all optional pictures on | defaults | `DEFAULT_SETTINGS` |
+| New themes per player per day / per adventure | 10 ($0.40) / 5 ($0.20) | `limits.ts` `DAILY_MUSIC_LIMIT`, `MAX_THEMES_PER_ADVENTURE` |
+| Who gets a theme | bosses, merchants; npcs/allies with a proper name; named enemies after they talk | `shared/src/music.ts` |
+| Theme plays twice, then quiet until the cast changes; voices duck music to 30 % | | `src/lib/audio/themePlayer.ts` |
+| Music style per preset | folk-orchestral / retro synth / 1940s noir jazz / eerie chamber | `functions/src/game/prompts.ts` `musicStyle` |
 | Narrator voice per preset | Sadaltager / Iapetus / Algenib / Enceladus | `functions/src/config/models.ts` `NARRATOR_VOICES` |
 | Saves per player | 5 | `shared/src/config.ts` `MAX_SAVES` |
 | Lives (third death ends in defeat) | 3 | `shared/src/game/balance.ts` `MAX_DEATHS` |
@@ -61,7 +75,8 @@ No real Gemini call was ever made. Expect to tune these at the first live run:
 
 ### (d) Known gaps (not built)
 
-- **M9**: the settings screen and character theme music (the settings module and audio engine are ready for them).
+- No cleanup of unused theme clips (like pictures and voices, they are immutable and shared).
+- Themes are not regenerated when a character's look changes later (the theme follows the first meeting).
 - No App Check; the full CSP is report-only (only `object-src`, `base-uri`, `frame-ancestors` are enforced).
 - No cleanup of unused pictures or voice clips in Storage (all are immutable and shared; they only grow).
 - No service worker: the PWA manifest and icons make the app installable where the browser allows, but there is no
@@ -414,3 +429,42 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
   are validated and clamped; the model cannot write to the database directly, cannot grant more than the engine allows,
   and its text is rendered as plain text (no HTML).
 - **Not done** (see "Known gaps" at the top): App Check, an enforced full CSP, Storage cleanup, a service worker.
+
+## M9 — character themes and settings
+
+- **Character themes are on by default.** A named, recurring character gets a 30 s instrumental clip from Google's Lyria 3
+  Clip (`lyria-3-clip-preview`, $0.04 per clip, no free tier; facts and doc URLs in `functions/src/config/models.ts`,
+  checked 2026-12-06). It is made once, re-encoded to a 64 kbit/s mono MP3 (≈ 240 kB) and cached for everyone: the cache key
+  is a hash of the prompt (role, mood, trust, species, personality and look — never the name) and the preset's music style.
+- **Who gets one** (`shared/src/music.ts`): bosses and merchants always; npcs and allies only with a proper name; ordinary
+  enemies only with a proper name and once they have talked. "Weary Traveller", "Old Fisherman", "Pit Champion", "Shadow
+  Lurker" get nothing: descriptive and job words, titles and the species do not count as a name.
+- **When it is requested**: not when a character appears but the first time the player deals with them (they speak, the
+  player addresses or examines them, trust changes, they trade, or there is a fight); bosses as soon as they appear. So a
+  character who only stands in one scene costs nothing, and the theme is usually ready by the next meeting. If it is still
+  generating at the first meeting, it starts when ready, as long as the character is still there.
+- **Caps**: 10 new themes per player per day ($0.40) and 5 per adventure ($0.20); over a cap the character simply has no
+  theme. Failed generations retry up to 3 times, then wait 6 hours; a crashed generation is picked up again after 6 minutes.
+  When a player switches themes off, the server requests none.
+- **How it plays**: the theme fades in when you meet the character, plays twice, fades out over the last 3 seconds, then
+  the room stays quiet until someone arrives or leaves (no endless loop). Leaving fades it out; meeting them again — another
+  room or another day — plays it again. One track at a time: a boss outranks whoever just spoke, who outranks merchants,
+  allies and named npcs, who outrank named enemies; only a boss walking in interrupts a playing theme. In a fight only the
+  fighters' themes may play. Voices lower the music to 30 % while they speak. Nothing plays before your first tap, when
+  muted or switched off, on the end screen, or while the app is in the background (that pause is a setting, on by default).
+  Turns never wait for music.
+- **Settings screen** (`#/settings`; the gear on the saves screen, or speaker menu > All settings in a game, whose Back
+  returns to the game). Sound: mute, master volume, themes on/off and volume, character voices, narration, voice volume,
+  pause in the background. Display: text size (4 steps), reduce motion (on, or follow the device), story panel opacity
+  (phones and narrow windows, where the panel covers the picture), dice rolls, tension bars, hotspots (shown by Look, or
+  always outlined). Play: ask before dropping, scroll to new story text, default world for new games. Optional pictures:
+  wounded looks, room changes, character changes — when off, the server tells the change in text and draws nothing.
+  Today's allowances (read-only), account (who is signed in, sign out) and Reset to defaults (asks first).
+- Settings are saved per player on the server (so they follow you to other devices), applied at once, and validated by
+  zod on the server: unknown keys are rejected, and older saved settings simply get the new defaults. Settings can only
+  switch optional generation off or change presentation; the server caps stay in code.
+- **Fixes found by the browser drive**: the theme player lost its connection to the audio engine under React's StrictMode
+  (no ducking, no start after the first tap) — fixed; quick successive settings changes could time out on the server's
+  transaction lock — saves are now sent one at a time, merged, with a "Saving…" note; at large text the "always outlined"
+  hotspot labels overlapped — they are now short and fit their box; "Horror-lite" overflowed its button on phones.
+
