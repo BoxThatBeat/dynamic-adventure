@@ -1,16 +1,267 @@
-# React + Vite
+# Find Your Own Adventure
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A text adventure that draws itself. You pick a setting (fantasy, sci-fi, noir, horror) and a premise; a Gemini storyteller
+runs a three-act story while a deterministic rules engine keeps score: rooms, characters, trust, items, crafting, dice
+checks, combat, deaths and the ending. Every room, character and item gets a generated picture, characters talk in speech
+bubbles (and, by default, out loud), the world keeps scars of what you did, and a finished story becomes a postcard you can
+share.
 
-Currently, two official plugins are available:
+- Web app: React 19 + Vite + Tailwind, phone first (portrait and landscape art), installable as a PWA.
+- Backend: Firebase Auth (Google), Firestore, Storage, Cloud Functions v2 (Node 22), Hosting.
+- Models: Gemini text (storyteller, narrator), Gemini image (pictures and edits), Gemini TTS (voices).
+- Up to 5 saves per player; the game is fully playable on the local emulators without any API key.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Contents
 
-## React Compiler
+1. [Architecture](#architecture)
+2. [Local setup](#local-setup)
+3. [Playing on the emulators (demo storyteller)](#playing-on-the-emulators-demo-storyteller)
+4. [Tests](#tests)
+5. [Configuration](#configuration)
+6. [Costs](#costs)
+7. [First deploy checklist](#first-deploy-checklist)
+8. [Live smoke test](#live-smoke-test)
+9. [Never verified against the real API](#never-verified-against-the-real-api)
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Architecture
 
-## Expanding the Oxlint configuration
+```
+src/            React client (screens, components, hooks, audio, settings)
+shared/         @adventure/shared: zod schemas, Firestore paths, API contract, the rules engine (shared/src/game)
+functions/      Cloud Functions package (callables, Gemini wrapper, image and voice pipelines); bundles shared/ with esbuild
+tests/rules/    Firestore and Storage security rules tests (emulator)
+.planning/      Milestone plans, handoffs and NOTES-FOR-USER.md (decisions, defaults, known gaps)
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+**Clients never write to Firestore or Storage.** Every change goes through a callable function; the security rules only
+allow reads of your own adventures, shared assets/recipes and your own settings doc. A turn works like this:
+
+1. The client calls `takeTurn({ adventureId, expectedTurn, input })`. The server checks the per-player rate limit, then
+   takes a lock on the adventure (one turn at a time; a lock older than 150 s is treated as abandoned) and counts the
+   turn against the daily quota.
+2. The orchestrator (`functions/src/game/pipeline.ts`) asks the text model for tool calls (move, spawn, speak, attack,
+   give item, scar the room, end the story, ...) in up to 4 rounds. Every proposal is checked and applied by the pure rules
+   engine (`shared/src/game/engine.ts`), which owns all numbers and dice. Then the narrator writes the prose.
+3. Everything is committed in one transaction: adventure state, rooms, characters, a new log entry `turns/{n}`. Failed
+   model calls save nothing and refund the turn.
+4. New pictures are written as `assets/{hash}` docs with status `pending`; a Firestore trigger (`generateAsset`)
+   generates them, keys sprites out of a chroma background with sharp, and stores WebP files in Storage. Assets are
+   cached globally by a hash of their prompt, so the same picture is never paid twice.
+5. The client listens to the adventure, rooms, characters, assets and the log. When a log entry contains spoken lines,
+   the client asks `speakLine` for each one; the server reads the text from the stored log (never from the client),
+   synthesises it with the character's voice, stores a small MP3 in Storage (cached globally) and returns its URL.
+
+Player settings (voices, mute, volume) live at `users/{uid}/private/settings`, are read by the client with a listener and
+written only through the `updateSettings` callable. See `shared/src/settings.ts` for how to add a setting.
+
+## Local setup
+
+Requirements: Node 22+ (24 works), Java 21+ (for the Firestore and Storage emulators), the Firebase CLI
+(`npm i -g firebase-tools`, tested with 15.34.1).
+
+```sh
+npm install                 # also installs functions/ (postinstall)
+npm run emulators           # builds functions, starts auth/firestore/storage/functions/hosting emulators (UI on :4000)
+npm run dev:emulators       # in a second terminal: Vite dev server pointed at the emulators (http://localhost:5173)
+```
+
+The emulators run under the project id `demo-dynamic-adventure`, so a local run can never touch the real project, and you
+need neither a Firebase login nor `.env.local` for it (the committed `.env.emulator` holds dummy values). The sign-in
+button opens the Auth emulator's fake Google account picker.
+
+Inside the Functions emulator all Gemini calls go to `MockGemini` (deterministic placeholder art, a beeping "voice" with
+one tone per word, and the demo storyteller below). To try the real API locally, put `GEMINI_API_KEY=...` in
+`functions/.secret.local` (gitignored) and start the emulators with `GEMINI_PROVIDER=real npm run emulators`. That costs
+money. Without a real key, create `functions/.secret.local` with `GEMINI_API_KEY=unused` to silence a harmless secret warning.
+
+For a client build against the real project, copy `.env.example` to `.env.local` and fill it from Firebase console >
+Project settings > Your apps > Web app. `npm run dev` then talks to the real project.
+
+## Playing on the emulators (demo storyteller)
+
+The demo storyteller recognises keywords so every feature can be reached without a model:
+
+| You type | What happens |
+|---|---|
+| `go north` (any direction), tap an exit | a new room |
+| `hello`, `trade` / `buy` | friendly characters answer; a merchant appears |
+| reply `thank you` / `you fool` | trust up / down |
+| `search`, `take the rope`, `give me something` | items (a roll for search) |
+| `use/drink/light/swing/throw <item>` | an item use with a dice card |
+| `combine the rope and the hatchet` (or the Combine button) | crafting |
+| `attack` | a Shadow Lurker appears; attack again to fight. `challenge`: a Pit Champion ambushes you |
+| in a fight: `defend`, `flee`, `talk him down` | combat actions, a check, peace |
+| `armour` / `disguise` / `unmask` near a friendly character | appearance change |
+| `burn` / `smash` / `flood` | room scar |
+| `finish the quest` every turn | victory at turn 25 (acts advance, ending allowed) |
+| `I sacrifice ...` / `we are too late` / `onward` | bittersweet / tragedy / move on |
+
+Spoken lines play as short beeps (one per word, pitch from the voice name) once you have tapped anything on the page.
+
+## Tests
+
+| Command | What it runs | Needs |
+|---|---|---|
+| `npm test` | client (jsdom) + shared unit/component tests, then the functions unit tests | nothing |
+| `npm run lint` | oxlint, warnings fail | nothing |
+| `npm run build` | typecheck everything, Vite build, functions bundle | nothing |
+| `npm run test:rules` | Firestore and Storage security rules against the emulators | Java |
+| `npm run test:integration` | callables, triggers, quotas, caches, recovery against the emulators | Java |
+
+Integration tests run with `RATE_LIMITS=off` (set in `functions/vitest.integration.config.ts`) except the tests that check
+the rate limits themselves.
+
+## Configuration
+
+All tunables are constants in code, each with a comment. Change them there and redeploy.
+
+| What | Where | Default |
+|---|---|---|
+| Model ids | `functions/src/config/models.ts` `MODELS` | text `gemini-3.8-flash`, cheap text `gemini-3.5-flash-lite`, image/edit `gemini-nano-banana-2.1`, TTS `gemini-3.8-flash-lite-tts` |
+| Image size cap | `models.ts` `MAX_IMAGE_SIZE` | `1K` (2K/4K never requested) |
+| Narrator voices per preset | `models.ts` `NARRATOR_VOICES` | fantasy Sadaltager, sci-fi Iapetus, noir Algenib, horror Enceladus |
+| Daily story turns per player | `functions/src/config/limits.ts` `DAILY_TURN_LIMIT` | 300 (UTC day; failed turns refunded; combat buttons and drops free) |
+| Daily image generations per player | `limits.ts` `DAILY_IMAGE_LIMIT` | 60 (cache misses only) |
+| Daily voice units per player | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` | 200 units; a line is 1 unit, narration 1 per started 500 chars; cache hits free |
+| Short-window rate limits | `limits.ts` `RATE_LIMITS` | e.g. turns: 5 at once then 1 per 3 s; see the file |
+| Turn lock timeout, function timeouts | `limits.ts` `TURN_LOCK_TTL_MS`, `LLM_CALLABLE_TIMEOUT_SECONDS` | 150 s, 120 s |
+| Asset retries | `limits.ts` `MAX_ASSET_ATTEMPTS`, `ASSET_RETRY_COOLDOWN_MS`, `ASSET_CLAIM_TTL_MS` | 3 attempts, 6 h cooldown, 6 min stuck claim |
+| Game balance (HP, pacing, deaths, caps on scars/variants) | `shared/src/game/balance.ts` | see `.planning/NOTES-FOR-USER.md` |
+| Saves per player | `shared/src/config.ts` `MAX_SAVES` | 5 |
+| Functions region, max instances | `shared/src/config.ts` `FUNCTIONS_REGION`, `functions/src/globalOptions.ts` | `us-central1`, 10 |
+| Default player settings | `shared/src/settings.ts` `DEFAULT_SETTINGS` | character voices on, narration off, not muted |
+| Hosting headers / CSP | `firebase.json` | see [CSP](#content-security-policy) |
+
+`GEMINI_PROVIDER=mock|real` overrides the provider choice (default: mock in the emulator, real when deployed).
+`RATE_LIMITS=off` disables the short-window limits (tests only).
+
+### How a character's voice is chosen
+
+When the rules engine spawns a character it calls `pickVoice` (`shared/src/game/voices.ts`) once and stores the result in
+the character's `voice.ttsVoice`; it never changes afterwards. From the character's voice description (as the storyteller
+wrote it, e.g. "low gravelly man's voice, slow"), personality, description, species and sprite prompt:
+
+1. **Pitch**: count low-voice words (he, man, king, father, monk, deep, bass, ...) against high-voice words (she, woman,
+   queen, mother, witch, soprano, ...) in the voice description (counts double), the description, species, sprite prompt
+   and personality. The pool becomes the Gemini voices tagged low, or those tagged high; a tie keeps all 30.
+2. **Fit**: each voice has keyword lists from the docs' tone words ("Firm", "Breathy", "Gravelly", ...); matches in the
+   voice description count 3, personality 2, other text 1. The best score wins.
+3. **Tie-break**: a stable hash of the character's name, so the same character always gets the same voice.
+
+The delivery style sent with each line is the character's voice description plus the line's emotion. The narration voice
+(off by default) is fixed per preset. The low/high tags come from the Chirp 3 HD voice list; Gemini's docs do not state
+pitch, so check a few by ear at the live smoke test and fix the tags in `voices.ts` if needed.
+
+### Content Security Policy
+
+`firebase.json` enforces a minimal CSP (`object-src 'none'; base-uri 'self'; frame-ancestors 'none'`) and sends the full
+policy (scripts self, Firebase/Google endpoints, images and media from Storage) as `Content-Security-Policy-Report-Only`.
+After the first deploy, open the site with the browser console open, play a turn, sign out and in; if no CSP reports show up,
+rename the report-only header to `Content-Security-Policy`.
+
+## Costs
+
+List prices from https://aistudio.google.com/docs/pricing, checked 2026-12-06. Nothing here was measured on a real bill.
+
+| Item | Cost |
+|---|---|
+| Generated picture (1K, Nano Banana 2.1, ~1120 output tokens) | ~$0.034 |
+| Picture edit (scar, wound, armour, new look; adds the input image) | ~$0.035 |
+| Spoken line (Flash-Lite TTS, 25 audio tokens/s at $6.00/1M until 2026-12-31) | typical 3–6 s line $0.0005–0.001; 10 s ≈ $0.0015 |
+| Spoken line from 2027-01-01 ($12.00/1M audio tokens) | double: 10 s ≈ $0.003 |
+| Cached picture or line (anyone already made it) | free |
+
+- A new adventure usually needs 3–6 pictures; each new room adds 1, each drawn scar or new look 1 (scars twice if you
+  play the room in both orientations). Caps per adventure: 8 drawn scars, 12 drawn appearance changes.
+- **Worst case per player per day**: pictures 60 × $0.035 ≈ $2.10; voices 200 units, worst unit ≈ 500 characters ≈ 30 s
+  ≈ $0.0045, so ≈ $0.90 (≈ $1.80 from 2027), typically far less because most lines are short and repeated lines are cached;
+  text turns 300 × the text model price (not estimated here; see the pricing page for `gemini-3.8-flash`).
+- Text and TTS models have a free tier; image models do not.
+
+## First deploy checklist
+
+Do these in order. Nothing in this list has been run by the build agent; it only ran local emulators.
+
+1. **Firebase project** `dynamic-adventure` (already in `.firebaserc`) on the **Blaze** plan (Functions with secrets
+   need it).
+2. In the Firebase console:
+   - Authentication > Sign-in method: enable **Google**. Under Settings > Authorized domains, check that
+     `dynamic-adventure.web.app` and `dynamic-adventure.firebaseapp.com` (and any custom domain) are listed.
+   - Firestore: create the database (production mode, a region near your players, e.g. `us-central1` to match Functions).
+   - Storage: create the default bucket (`dynamic-adventure.firebasestorage.app`).
+   - Project settings > Your apps: add a **Web app**, copy its config into `.env.local` (from `.env.example`).
+3. Gemini API key from https://aistudio.google.com/apikey for the same Google Cloud project, with billing enabled
+   (pictures have no free tier). Then:
+   ```sh
+   firebase login
+   firebase use dynamic-adventure
+   firebase functions:secrets:set GEMINI_API_KEY      # paste the key; it never goes into the repo or the client
+   ```
+4. Storage CORS, needed for postcards to include pictures (the canvas must be allowed to read them):
+   ```sh
+   gcloud storage buckets update gs://dynamic-adventure.firebasestorage.app --cors-file=cors.json
+   ```
+   Add any custom domain to `cors.json` first.
+5. **Budget alert**: Google Cloud console > Billing > Budgets & alerts: a monthly budget (e.g. $20) with email alerts at
+   50/90/100 %. Budgets alert; they do not stop spending. The daily per-player caps above are the hard limits.
+6. Deploy everything (rules, indexes, functions, hosting; the predeploy steps build the web app and the functions bundle):
+   ```sh
+   npm run build && npm test && npm run test:rules
+   firebase deploy
+   ```
+   On the first deploy the CLI enables the needed APIs (Cloud Functions, Cloud Build, Artifact Registry, Eventarc,
+   Secret Manager) and may ask to set an image cleanup policy for Artifact Registry: accept (1 day is fine).
+   `firestore.indexes.json` has no composite indexes (the queries use single-field indexes only).
+7. Optional, **App Check** (not built in): it would make it harder for scripts outside the web app to call the
+   functions. To add it: register the web app with reCAPTCHA Enterprise in the console's App Check page, call
+   `initializeAppCheck` in `src/firebase.ts`, and set `enforceAppCheck: true` on the callables. Every callable already
+   requires sign-in, a per-player rate limit and daily caps, so this is defence in depth, not a must.
+8. Optional: promote the report-only CSP (see above) and, on Safari with strict tracking prevention, set
+   `VITE_FIREBASE_AUTH_DOMAIN` to the Hosting domain so sign-in redirects stay first-party.
+9. Run the [live smoke test](#live-smoke-test).
+
+Non-mutating validation that was done locally: `firebase.json` validates against the firebase-tools 15.34.1 schema, both
+predeploy builds succeed, the rules compile and pass their tests in the emulator. `firebase deploy --dry-run` needs a real
+project (it calls the Service Usage API), so it was only run against the non-existent demo project, where it stops at that
+call.
+
+## Live smoke test
+
+About 15 minutes, a few cents. Keep the Functions logs open (`firebase functions:log` or the console) and look for
+errors after each step.
+
+1. Open `https://dynamic-adventure.web.app` on a phone and on a desktop. Sign in with Google (if the popup is blocked the
+   app falls back to a redirect).
+2. Start a fantasy adventure with a short premise. Expect the opening room text within ~20 s and the room picture within
+   ~30 s. **Checks the JSON-mode setup call and image generation.**
+3. Type a few turns: go somewhere, talk to someone ("hello"), search. **Checks function-calling rounds**, speech bubbles,
+   hotspot positions on the picture, and character sprites (are the chroma edges clean?).
+4. Tap the screen once, then listen when a character speaks. **Checks TTS**: does the voice fit the character, is the
+   style followed, does the next line follow without a gap? Open the speaker menu and turn voices off and on.
+5. Pick up an item, use it on a hotspot, combine two items. Start a fight and finish it. Burn something (room scar).
+6. Rotate the phone once (other orientation picture), reload the page (state survives), check the saves screen
+   thumbnail.
+7. Play to an ending (or delete the save) and make a postcard: the pictures must appear in it (if not, the CORS step is
+   missing).
+8. Check the Firestore console: `ttsClips` and `assets` docs are `ready`; `users/{uid}` shows quota counts. Check the bill
+   in a day.
+
+## Never verified against the real API
+
+The whole game was built and tested against `MockGemini` and the emulators. No real Gemini call was ever made, so these
+are untested and may need prompt, schema or threshold tweaks at the first live run:
+
+- **JSON-mode setup**: the new-adventure call sends `responseJsonSchema` generated from zod; the model may reject a
+  schema keyword.
+- **Function-calling rounds**: the orchestrator's tool declarations and up-to-4-round loop; story quality, pacing across
+  acts, epilogues.
+- **Chroma keying**: sprites and icons are drawn on flat magenta/green and keyed out (`functions/src/images/chroma.ts`);
+  real output may have shadows or tinted edges.
+- **Hotspot placement**: the model places hotspots without seeing the picture; the other orientation is a computed guess.
+- **TTS**: the request shape (`speechMetadata.style`), the WAV response parsing, voice choice by ear, and the real cost per
+  line.
+- Image request shape (`imageConfig.imageSize: '1K'`) and edits with an inline source image.
+- Web Share with files on a real phone (only the download fallback was exercised), the bucket CORS command, Hosting
+  headers on the real CDN.
+
+More decisions, defaults and known gaps: `.planning/NOTES-FOR-USER.md`.
