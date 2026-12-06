@@ -1,0 +1,203 @@
+import { pcmToWav, sha256, solidPng } from './media'
+import type {
+  FunctionCall,
+  GeminiProvider,
+  ImageEditRequest,
+  ImageGenerateRequest,
+  ImageResponse,
+  Part,
+  TextRequest,
+  TextResponse,
+  TtsRequest,
+  TtsResponse,
+} from './types'
+
+/**
+ * Deterministic, scriptable stand-in for the Gemini API. Never touches the network.
+ *
+ * Scripting (per kind: text | image | edit | tts):
+ *   - `queueText(r1, r2…)` — FIFO; each entry answers one call. An entry may be a response
+ *     (partial is fine for text), a function `(req, n) => response`, or an Error to throw.
+ *   - `setTextHandler(fn)` — answers every call once the queue is empty.
+ *   - Otherwise built-in deterministic defaults are used (see below).
+ * Every request is recorded in `calls.<kind>` for assertions. `reset()` clears everything.
+ */
+export type MockTextReply = Partial<TextResponse>
+type Entry<Req, Res> = Res | Error | ((req: Req, callIndex: number) => Res | Promise<Res>)
+
+interface Kinds {
+  text: { req: TextRequest; res: MockTextReply }
+  image: { req: ImageGenerateRequest; res: ImageResponse }
+  edit: { req: ImageEditRequest; res: ImageResponse }
+  tts: { req: TtsRequest; res: TtsResponse }
+}
+type Kind = keyof Kinds
+
+export class MockGemini implements GeminiProvider {
+  readonly kind = 'mock' as const
+
+  readonly calls: { [K in Kind]: Kinds[K]['req'][] } = { text: [], image: [], edit: [], tts: [] }
+  private queues: { [K in Kind]: Entry<Kinds[K]['req'], Kinds[K]['res']>[] } = {
+    text: [],
+    image: [],
+    edit: [],
+    tts: [],
+  }
+  private handlers: { [K in Kind]?: (req: Kinds[K]['req'], n: number) => Kinds[K]['res'] | Promise<Kinds[K]['res']> } =
+    {}
+
+  // ---- helpers for building scripted replies -------------------------------------------
+  /** A text reply consisting of tool calls (and optional text). */
+  static toolCalls(calls: Array<{ name: string; args?: Record<string, unknown> }>, text = ''): MockTextReply {
+    return {
+      text,
+      functionCalls: calls.map((c, i) => ({ id: `mock-call-${i}`, name: c.name, args: c.args ?? {} })),
+    }
+  }
+
+  static textReply(text: string): MockTextReply {
+    return { text, functionCalls: [] }
+  }
+
+  // ---- scripting ------------------------------------------------------------------------
+  queueText(...entries: Entry<TextRequest, MockTextReply>[]): this {
+    this.queues.text.push(...entries)
+    return this
+  }
+  queueImage(...entries: Entry<ImageGenerateRequest, ImageResponse>[]): this {
+    this.queues.image.push(...entries)
+    return this
+  }
+  queueEdit(...entries: Entry<ImageEditRequest, ImageResponse>[]): this {
+    this.queues.edit.push(...entries)
+    return this
+  }
+  queueTts(...entries: Entry<TtsRequest, TtsResponse>[]): this {
+    this.queues.tts.push(...entries)
+    return this
+  }
+  setTextHandler(fn: (req: TextRequest, n: number) => MockTextReply | Promise<MockTextReply>): this {
+    this.handlers.text = fn
+    return this
+  }
+  setImageHandler(fn: (req: ImageGenerateRequest, n: number) => ImageResponse | Promise<ImageResponse>): this {
+    this.handlers.image = fn
+    return this
+  }
+  setEditHandler(fn: (req: ImageEditRequest, n: number) => ImageResponse | Promise<ImageResponse>): this {
+    this.handlers.edit = fn
+    return this
+  }
+  setTtsHandler(fn: (req: TtsRequest, n: number) => TtsResponse | Promise<TtsResponse>): this {
+    this.handlers.tts = fn
+    return this
+  }
+  /** Entries still waiting in the queues (assert 0 at the end of a scripted test). */
+  pending(): Record<Kind, number> {
+    return {
+      text: this.queues.text.length,
+      image: this.queues.image.length,
+      edit: this.queues.edit.length,
+      tts: this.queues.tts.length,
+    }
+  }
+  reset(): this {
+    for (const k of Object.keys(this.calls) as Kind[]) {
+      this.calls[k].length = 0
+      this.queues[k].length = 0
+    }
+    this.handlers = {}
+    return this
+  }
+
+  // ---- GeminiProvider -------------------------------------------------------------------
+  async generateText(request: TextRequest): Promise<TextResponse> {
+    const reply = await this.dispatch('text', request, defaultText)
+    return normaliseText(reply)
+  }
+  generateImage(request: ImageGenerateRequest): Promise<ImageResponse> {
+    return this.dispatch('image', request, defaultImage)
+  }
+  editImage(request: ImageEditRequest): Promise<ImageResponse> {
+    return this.dispatch('edit', request, defaultEdit)
+  }
+  textToSpeech(request: TtsRequest): Promise<TtsResponse> {
+    return this.dispatch('tts', request, defaultTts)
+  }
+
+  private async dispatch<K extends Kind>(
+    kind: K,
+    req: Kinds[K]['req'],
+    fallback: (req: Kinds[K]['req']) => Kinds[K]['res'],
+  ): Promise<Kinds[K]['res']> {
+    const list = this.calls[kind] as Kinds[K]['req'][]
+    const n = list.length
+    list.push(req)
+    const queue = this.queues[kind] as Entry<Kinds[K]['req'], Kinds[K]['res']>[]
+    if (queue.length > 0) {
+      const entry = queue.shift()!
+      if (entry instanceof Error) throw entry
+      if (typeof entry === 'function') return entry(req, n)
+      return entry
+    }
+    const handler = this.handlers[kind] as
+      | ((req: Kinds[K]['req'], n: number) => Kinds[K]['res'] | Promise<Kinds[K]['res']>)
+      | undefined
+    if (handler) return handler(req, n)
+    return fallback(req)
+  }
+}
+
+function normaliseText(reply: MockTextReply): TextResponse {
+  const text = reply.text ?? ''
+  const functionCalls: FunctionCall[] = reply.functionCalls ?? []
+  const modelParts: Part[] = reply.modelParts ?? [
+    ...(text ? [{ text }] : []),
+    ...functionCalls.map((functionCall) => ({ functionCall, thoughtSignature: 'mock-signature' })),
+  ]
+  return {
+    text,
+    functionCalls,
+    modelParts,
+    finishReason: reply.finishReason ?? 'STOP',
+    usage: reply.usage ?? { inputTokens: 0, outputTokens: 0 },
+  }
+}
+
+function lastUserText(req: TextRequest): string {
+  for (let i = req.messages.length - 1; i >= 0; i--) {
+    const m = req.messages[i]
+    if (m?.role !== 'user') continue
+    for (const p of m.parts) if ('text' in p) return p.text
+  }
+  return ''
+}
+
+/** Default: no tool calls, echoes the last user text. */
+function defaultText(req: TextRequest): MockTextReply {
+  return { text: `[mock] ${lastUserText(req)}`.trim(), functionCalls: [] }
+}
+
+function colourFrom(hash: string): [number, number, number, number] {
+  return [parseInt(hash.slice(0, 2), 16), parseInt(hash.slice(2, 4), 16), parseInt(hash.slice(4, 6), 16), 255]
+}
+
+/** Default: 16x16 PNG whose colour derives from the prompt; transparent border for sprites. */
+function defaultImage(req: ImageGenerateRequest): ImageResponse {
+  const hash = sha256('image', req.prompt)
+  const sprite = /\b(sprite|transparent|character|item)\b/i.test(req.prompt)
+  return { image: { mimeType: 'image/png', data: solidPng(16, 16, colourFrom(hash), sprite) }, text: `mock:${hash.slice(0, 12)}` }
+}
+
+function defaultEdit(req: ImageEditRequest): ImageResponse {
+  const hash = sha256('edit', req.prompt, req.image.data)
+  return { image: { mimeType: 'image/png', data: solidPng(16, 16, colourFrom(hash)) }, text: `mock:${hash.slice(0, 12)}` }
+}
+
+/** Default: silent 24 kHz mono WAV, 40 ms per character (max 10 s). */
+function defaultTts(req: TtsRequest): TtsResponse {
+  const sampleRate = 24000
+  const seconds = Math.min(10, Math.max(0.1, req.text.length * 0.04))
+  const pcm = Buffer.alloc(Math.round(seconds * sampleRate) * 2)
+  return { audio: pcmToWav(pcm, sampleRate), mimeType: 'audio/wav', sampleRate }
+}

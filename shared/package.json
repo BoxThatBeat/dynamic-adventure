@@ -1,0 +1,17 @@
+{
+  "name": "@adventure/shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure TypeScript shared by the client and Cloud Functions: types, zod schemas, rules engine. No Firebase imports.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "cd .. && vitest run --project shared"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

@@ -26,3 +26,24 @@ dist-ssr
 # Firebase
 .firebase/
 firebase-debug.log*
+
+# Build outputs
+functions/lib/
+*.tsbuildinfo
+coverage/
+
+# Emulator data / logs
+.emulator-data/
+emulator-data/
+firebase-export-*/
+*-debug.log*
+ui-debug.log*
+
+# Secrets (never commit). *.local above already covers .env.local and .secret.local.
+.env.local
+.env.*.local
+functions/.env.local
+functions/.secret.local
+functions/.runtimeconfig.json
+*.pem
+service-account*.json

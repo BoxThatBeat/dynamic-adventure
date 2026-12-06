@@ -3,24 +3,45 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "workspaces": [
+    "shared"
+  ],
   "scripts": {
+    "postinstall": "npm --prefix functions install --no-audit --no-fund",
     "dev": "vite",
-    "build": "vite build",
-    "lint": "oxlint",
+    "dev:emulators": "vite --mode emulator",
+    "emulators": "npm --prefix functions run build && firebase emulators:start --project demo-dynamic-adventure",
+    "emulators:nojava": "npm --prefix functions run build && firebase emulators:start --only auth,functions,hosting --project demo-dynamic-adventure",
+    "build": "npm run typecheck && vite build && npm --prefix functions run build",
+    "build:functions": "npm --prefix functions run build",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p shared/tsconfig.json --noEmit && npm --prefix functions run typecheck",
+    "lint": "oxlint --deny-warnings",
+    "test": "vitest run && npm --prefix functions test",
+    "test:watch": "vitest",
+    "test:rules": "firebase emulators:exec --only firestore,storage --project demo-dynamic-adventure \"vitest run --config vitest.rules.config.ts\"",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@adventure/shared": "*",
     "firebase": "^13.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.14",
+    "@types/node": "^24.0.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "jsdom": "^31.0.1",
     "oxlint": "^1.94.0",
     "tailwindcss": "^4.3.5",
-    "vite": "^8.4.0"
+    "typescript": "^6.0.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
   }
 }
