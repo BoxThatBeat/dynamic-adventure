@@ -180,3 +180,50 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
   - "give me something" to a friendly character (a Clean Bandage).
   - "use/drink/light/swing/wedge/throw" and an item name (an item use).
   - "combine X and Y" typed (a crafting turn).
+
+## M6 — combat, sprite variants, scars
+
+- **Fights start only with an attack.** A hostile character can appear without a fight; the fight begins when someone
+  attacks (you, or the storyteller deciding an ambush). The storyteller is told to give act-1 foes small stats (about 5–9 HP)
+  and never to decide hits, damage, deaths or escapes itself: the rules engine rolls, the narrator only tells what happened.
+- **Combat buttons cost nothing.** Attack, Defend, Use item (healing) and Flee go straight to the rules engine: no model call
+  and no daily turn. Typing still works in a fight ("I throw sand in his eyes"): the storyteller turns it into one combat
+  action. If what you type is not a combat action ("I wait"), your turn passes and the enemies attack anyway, so a fight cannot
+  be stalled by chatting.
+- **Attack uses** the item you selected in the hotbar (anything can be swung; a non-weapon is improvised and does
+  bare-hand damage), otherwise your best weapon, otherwise your fists. Tap an enemy (or its HP card) to target it. The selection
+  is cleared when a fight starts or ends, so a weapon picked for the fight doesn't turn your next typed line into "use the
+  hatchet".
+- **Making peace**: during a fight, talking someone down ("I try to calm him") makes the storyteller call for a skill check.
+  Only if that check succeeds can it make that enemy stand down (not bosses). Their trust rises to -40 (still wary). If it was
+  the last enemy, the fight ends as a truce.
+- **Dying**: you wake at the checkpoint (where the story turn that killed you began) with that HP; a screen says how many lives
+  are left. After the third death the adventure ends in defeat (end screen; M7 can replace it with the ending/postcards).
+- **Defeated characters stay where they fell**, slumped and grey (CSS only, no new picture), until someone else stands there.
+- **Sprite changes accumulate.** A new look (armour, a disguise, wounds) is an edit of the character's *current* picture, so
+  "armoured" then "wounded" keeps the armour. The downside is drift after many edits, so each character gets at most 3 drawn
+  changes, the automatic "wounded" one included. Asking for the variant "base" switches back to the original picture for free.
+- **Caps on paid picture edits** (`shared/src/game/balance.ts`): 3 drawn scars per room, 8 per adventure; 3 drawn appearance
+  changes per character, 12 per adventure. Past a cap the change is still remembered as text (the storyteller and narrator
+  know the walls are scorched), but no picture is made. Lower the constants to save money, raise them for more visual change.
+- **Cost implications**: each drawn scar is one image edit (about $0.035) for the orientation you are playing, plus one more
+  the first time the room is seen in the other orientation (scars are replayed onto it then, one edit each). Each drawn
+  appearance change is one edit (about $0.035), shared through the cache when the same edit of the same picture comes up
+  again. Worst case per adventure with the caps: 8 scars × 2 orientations + 12 variants ≈ 28 edits ≈ $1. Typical play is far
+  below that. Combat itself costs nothing beyond the normal story turns.
+- **Pictures never flash**: while a scar or new look is drawn, the old picture stays; the new one fades in once loaded
+  (instantly with reduced motion).
+- **Not done**: allies fighting on your side; enemies using items they carry as weapons (they use their stat damage); a
+  separate animation for the enemies' turn (their attacks resolve in the same call and show as log rows and hit marks).
+- **Not verified live**: no real Gemini call was made. Enemy stats, the decision to attack, make_peace, scar and appearance
+  choices all came from the scripted mock and the demo storyteller in tests and the emulator. Real model output may need
+  prompt tuning, especially whether it keeps scar_room for big permanent changes and whether it picks sensible enemy stats
+  (the engine clamps them anyway).
+- **Emulator play** (demo storyteller):
+  - "attack" in an empty room brings out a Shadow Lurker; "attack" again or the Attack button fights it. It drops a Lurker
+    Fang.
+  - "challenge" brings a Pit Champion who ambushes you (good for testing death).
+  - In a fight: "defend", "flee", "talk him down" (a check, then peace on success).
+  - "armour" / "disguise" on a friendly character changes their look; "unmask" switches back.
+  - "burn" / "smash" / "flood" scars the room (fire, collapse, flood, vines, each once per room). Leave and come back to see
+    the scar again.
