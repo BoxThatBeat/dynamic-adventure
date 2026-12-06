@@ -19,11 +19,12 @@ Decisions from clarification:
 | Setting | Player picks a preset (fantasy, sci-fi, noir, horror-lite) plus optional free-text premise; one art style per adventure. |
 | Music | Dropped. Keep optional `themeSongUrl` on characters. |
 | Language | TypeScript everywhere, shared types between client and Functions. |
+| Screens | Mobile-first; also supports HD desktop. Backgrounds come in two orientations (portrait for small screens, landscape for desktop), generated only for the orientation the player is actually using. Image generation is capped at the HD tier (about 1K on the long edge): never request 2K/4K, even on larger displays — scale up in CSS instead. |
 | Autonomy | Commit per milestone, emulators + mocked Gemini only. No deploys, no paid calls. |
 
 Defaults I am assuming (change before approval if wrong): adventure length about 25–40 turns;
 player death restarts from the checkpoint taken on entering the current room; 8-slot hotbar;
-desktop-first but responsive; English only.
+English only.
 
 ## Firebase / Google setup the user must do
 
@@ -76,6 +77,20 @@ Transparent sprites: use native alpha output if the current model supports it; o
 on a flat chroma colour and key it out server-side with `sharp`. M3 verifies which against current
 docs. All model ids live in one file, `functions/src/config/models.ts`, and M0 confirms the current
 Gemini text, image and TTS model ids from the official docs rather than from memory.
+
+**Screens and image sizes** (applies to every UI and image milestone)
+- Layout is designed for a phone in portrait first (touch targets, on-screen keyboard, safe areas,
+  `100dvh`), then widened for desktop up to and beyond 1920×1080.
+- The client reports its orientation class with each request: `portrait` (small/tall screens) or
+  `landscape`. Room backgrounds are generated in a matching aspect ratio (about 9:16 portrait,
+  16:9 landscape) so the image fills the screen with little cropping. Orientation is part of the
+  asset hash.
+- Only the orientation in use is generated. If the same adventure is later opened in the other
+  orientation, that variant is generated on demand, and the room's scar edits are replayed onto it.
+- Hotspots and character slots are stored per orientation in 0–1 coordinates.
+- Resolution cap: one constant in `functions/src/config/models.ts` pins image output to the HD
+  tier (the model's ~1K size). No code path may request a larger size; screens above HD upscale
+  with `object-fit: cover`. Sprites and item icons use the smallest size that looks sharp.
 
 **Firestore**
 - `users/{uid}` — profile, daily image/turn quota counters.
