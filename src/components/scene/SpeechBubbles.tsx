@@ -16,6 +16,8 @@ interface Props {
   insets: { top: number; bottom: number }
   onReply: (characterId: string) => void
   onDismiss: (key: string) => void
+  /** Px to lift every anchor above the head (M6: clears the enemy HP plates in a fight). */
+  headLift?: number
 }
 
 /**
@@ -24,7 +26,7 @@ interface Props {
  * pushed apart when several characters speak. Long lines are clamped to three lines (tap to
  * read all); each bubble has Reply (address that character) and dismiss.
  */
-export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss }: Props) {
+export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headLift = 0 }: Props) {
   const geometry = useSceneGeometry()
   const { heights, ref } = useMeasuredHeights()
   const [pinned, setPinned] = useState<string | null>(null)
@@ -39,16 +41,20 @@ export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss }: Pro
   const visibleHeight = Math.max(120, H - insets.top - insets.bottom - 2 * BUBBLE_MARGIN)
   // Open bubbles first (they win space), then chips.
   const ordered = [...shown.filter((l) => open.has(l.key)), ...shown.filter((l) => !open.has(l.key))]
+  const head = (l: SpeechLine) => {
+    const h = geometry.slotBox(slotOf[l.characterId]!)!.head
+    return { x: h.x, y: h.y - headLift }
+  }
   const requests: BubbleRequest[] = ordered.map((l) => ({
     id: l.key,
-    anchor: geometry.slotBox(slotOf[l.characterId]!)!.head,
+    anchor: head(l),
     width: open.has(l.key) ? width : Math.min(160, W - 2 * BUBBLE_MARGIN),
     height: heights[l.key] ?? 0,
   }))
   // Lines shown before "More": three, or two when that keeps the bubble above the head (phones).
   const lineHeight = W >= 640 ? 24 : 20
   const clampFor = (l: SpeechLine) => {
-    const room = geometry.slotBox(slotOf[l.characterId]!)!.head.y - BUBBLE_GAP - insets.top - BUBBLE_MARGIN
+    const room = head(l).y - BUBBLE_GAP - insets.top - BUBBLE_MARGIN
     return room >= BUBBLE_CHROME + 3 * lineHeight ? 3 : 2
   }
   const placed = new Map(placeBubbles(requests, { width: W, height: H, top: insets.top, bottom: insets.bottom }).map((p) => [p.id, p]))

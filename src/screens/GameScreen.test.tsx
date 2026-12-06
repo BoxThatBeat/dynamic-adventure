@@ -1,8 +1,9 @@
 import { DEFAULT_SLOTS, type Character, type ResolvedEvent, type Room } from '@adventure/shared'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { assetDoc } from '../test/assetFixtures'
+import { attackEvent, combatState, dagger, enemy, potion, sword } from '../test/combatFixtures'
 import { adventureDoc, turnRecord } from '../test/fixtures'
 import { firestoreMock } from '../test/firestoreMock'
 
@@ -11,10 +12,11 @@ vi.mock('../firebase', () => ({ db: {} }))
 vi.mock('../lib/orientation', () => ({ useOrientation: () => 'portrait' }))
 const takeTurn = vi.fn<(req: unknown) => Promise<{ n: number; turn: number; narration: string; status: 'active' }>>(async () => ({ n: 9, turn: 4, narration: 'ok', status: 'active' }))
 const craftItems = vi.fn<(req: unknown) => Promise<unknown>>(async () => ({ status: 'crafted', n: 10, itemId: 'item-9-grapple', itemName: 'Grapple', cached: false, reason: null, narration: 'ok' }))
+const playerAction = vi.fn<(req: unknown) => Promise<unknown>>(async () => ({ n: 11, status: 'accepted', reason: null, narration: 'ok' }))
 vi.mock('../api', () => ({
   takeTurn: (req: unknown) => takeTurn(req),
   craftItems: (req: unknown) => craftItems(req),
-  playerAction: vi.fn<() => Promise<never>>(),
+  playerAction: (req: unknown) => playerAction(req),
   ensureOrientation: vi.fn<() => Promise<{ changed: boolean }>>(async () => ({ changed: false })),
   retryAsset: vi.fn<() => Promise<never>>(),
 }))
@@ -50,6 +52,7 @@ const live = {
   adventure: adventureDoc(),
   room,
   characters: [mira],
+  fallen: [] as Character[],
   turns: [turnRecord(3, { events: [spoke] })],
 }
 vi.mock('../hooks/useAdventureLive', () => ({ useAdventureLive: () => live }))
@@ -178,5 +181,113 @@ describe('GameScreen select-to-use and crafting (M5)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Combine' }))
     await waitFor(() => expect(craftItems).toHaveBeenCalledTimes(1))
     expect(craftItems.mock.calls[0]![0]).toEqual({ adventureId: 'adv-1', itemIdA: 'item-1-rope', itemIdB: 'item-2-hook', orientation: 'portrait' })
+  })
+})
+
+describe('GameScreen combat (M6)', () => {
+  const ghoul = enemy('char-5-ghoul', 'Ghoul', { slotId: DEFAULT_SLOTS[1]!.id })
+  const rat = enemy('char-6-rat', 'Rat', { slotId: DEFAULT_SLOTS[2]!.id })
+  const original = { ...live }
+  const fightRoom: Room = { ...room, slots: room.slots.map((s, i) => ({ ...s, characterId: [mira.id, ghoul.id, rat.id][i] ?? null })) }
+  function fight(over: Partial<ReturnType<typeof adventureDoc>> = {}) {
+    const adv = adventureDoc({ combat: combatState([ghoul.id, rat.id], { round: 2 }), ...over })
+    adv.player.hotbar = adv.player.hotbar.map((_, i) => [sword, dagger, potion][i] ?? null)
+    Object.assign(live, { adventure: adv, room: fightRoom, characters: [mira, ghoul, rat], turns: [turnRecord(5)] })
+  }
+  beforeEach(() => playerAction.mockClear())
+  afterEach(() => Object.assign(live, original))
+
+  it('combat controls replace the player panel; HP and the fight badge sit in the header', async () => {
+    fight()
+    await open()
+    expect(screen.getByTestId('combat-badge')).toHaveTextContent('Fight · R2')
+    expect(screen.getByTestId('player-hp')).toHaveTextContent('14/20')
+    expect(screen.getByTestId('combat-controls')).toBeInTheDocument()
+    expect(screen.queryByText('10 gold')).toBeNull()
+    // Enemy HP plates over the scene; the name plates then leave HP out.
+    expect(screen.getAllByTestId('enemy-hp').map((p) => p.textContent)).toEqual(['8/8', '8/8'])
+  })
+
+  it('tap an enemy sprite to target it; Attack swings the best weapon or the selected hotbar item', async () => {
+    fight()
+    await open()
+    await userEvent.click(screen.getByRole('button', { name: 'Target Rat' }))
+    expect(screen.getByRole('radio', { name: /Rat/ })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'Attack' }))
+    await waitFor(() => expect(playerAction).toHaveBeenCalledTimes(1))
+    expect(playerAction.mock.calls[0]![0]).toEqual({ adventureId: 'adv-1', action: { kind: 'combat_attack', targetId: rat.id, itemId: sword.id }, orientation: 'portrait' })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Dagger' }))
+    expect(screen.getByTestId('attack-weapon')).toHaveTextContent('Attack Rat with Dagger')
+    await userEvent.click(screen.getByRole('button', { name: 'Attack' }))
+    await waitFor(() => expect(playerAction).toHaveBeenCalledTimes(2))
+    expect(playerAction.mock.calls[1]![0]).toMatchObject({ action: { kind: 'combat_attack', targetId: rat.id, itemId: dagger.id } })
+
+    // Talking still works on non-enemies: Mira's sprite opens her card.
+    await userEvent.click(screen.getByRole('button', { name: 'Mira: talk or examine' }))
+    expect(screen.getByRole('dialog', { name: 'Mira' })).toBeInTheDocument()
+  })
+
+  it('hit marks only for entries that arrive while playing (not when a save opens)', async () => {
+    fight()
+    live.turns = [turnRecord(5, { events: [attackEvent('hit', { targetId: ghoul.id })] })]
+    const view = render(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    expect(screen.queryByTestId('hit-mark')).toBeNull()
+    live.turns = [...live.turns, turnRecord(6, { events: [attackEvent('crit', { targetId: ghoul.id }), attackEvent('miss', { attackerId: ghoul.id, targetId: 'player' })] })]
+    view.rerender(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    expect(screen.getAllByTestId('hit-mark').map((m) => m.dataset.kind)).toEqual(['crit', 'miss'])
+    expect(document.querySelector(`[data-character-id="${ghoul.id}"] .hit-shake`)).not.toBeNull()
+  })
+
+  it('a death with lives left shows the checkpoint screen once', async () => {
+    fight({ combat: null })
+    live.turns = [
+      turnRecord(5, {
+        events: [
+          { type: 'player_died', summary: '', deaths: 1, livesLeft: 2, cause: 'Struck down by the Ghoul' },
+          { type: 'checkpoint_restored', summary: '', roomId: 'room-1-square', hp: 20 },
+        ],
+      }),
+    ]
+    await open()
+    expect(screen.getByRole('dialog', { name: 'You fell' })).toHaveTextContent('2 of 3 lives left')
+    await userEvent.click(screen.getByRole('button', { name: 'Get up' }))
+    expect(screen.queryByRole('dialog', { name: 'You fell' })).toBeNull()
+  })
+
+  it('victory: the fight-over card offers the dropped loot', async () => {
+    const fang = { ...dagger, id: 'item-9-fang', name: 'Lurker Fang' }
+    fight({ combat: null })
+    Object.assign(live, {
+      room: { ...room, groundItems: [fang] }, // the fallen free their slot but are drawn there
+      fallen: [{ ...ghoul, status: 'defeated' }],
+      characters: [mira],
+      turns: [
+        turnRecord(5, {
+          events: [
+            { type: 'character_defeated', summary: '', characterId: ghoul.id, name: 'Ghoul', droppedItemIds: [fang.id] },
+            { type: 'combat_ended', summary: '', outcome: 'victory', enemyIds: [ghoul.id] },
+          ],
+        }),
+      ],
+    })
+    await open()
+    expect(screen.getByTestId('fight-over')).toHaveTextContent('Victory!')
+    expect(document.querySelector(`[data-character-id="${ghoul.id}"]`)).toHaveAttribute('data-state', 'defeated')
+    await userEvent.click(screen.getByRole('button', { name: 'Take Lurker Fang' }))
+    await waitFor(() => expect(playerAction).toHaveBeenCalledTimes(1))
+    expect(playerAction.mock.calls[0]![0]).toMatchObject({ action: { kind: 'pick_up', itemId: fang.id } })
+  })
+
+  it('final defeat: the end screen, then the story stays readable', async () => {
+    fight({ combat: null, status: 'ended', ending: { outcome: 'defeat', summary: 'Lost in the dark.', turn: 5 } })
+    await open()
+    expect(screen.getByTestId('end-title')).toHaveTextContent('Defeated')
+    await userEvent.click(screen.getByRole('button', { name: 'Read the story' }))
+    expect(screen.queryByTestId('end-title')).toBeNull()
+    expect(screen.getByTestId('ended-card')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Your action')).toBeNull()
   })
 })

@@ -10,14 +10,14 @@ import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { retryAsset } from '../../api'
 import { useAssets, type AssetView } from '../../hooks/useAsset'
 import { toCallError } from '../../lib/errors'
+import { MAX_SPRITE_CHAIN, firstReady, spriteChain } from '../../lib/combat'
 import { coverLayout, spriteBox } from '../../lib/sceneLayout'
+import { CrossfadeImage } from './CrossfadeImage'
 import { SceneGeometryContext, makeGeometry } from './sceneGeometry'
 import { SCENE_TINTS } from './tints'
 import { useElementSize } from './useElementSize'
 
-
-const MAX_CHAIN = 7 // base + MAX_SCARS_PER_ROOM (6)
-const MAX_SPRITE_IDS = 2 // active variant + base sprite
+const MAX_CHAIN = 7 // base + MAX_SCARS_PER_ROOM (6); drawn scars are capped lower (M6)
 
 interface Props {
   room: Room | null
@@ -34,6 +34,22 @@ interface Props {
   onCharacterSelect?: (character: Character) => void
   /** Sprite to highlight (its card is open). */
   selectedCharacterId?: string | null
+  /**
+   * Defeated characters of this room (M6). Each is drawn where it fell (its `slotId`) with a
+   * "fallen" CSS treatment — no extra image — until someone else takes that slot.
+   */
+  fallen?: Character[]
+  /** Characters whose HP the combat overlay shows as a bar (their name plate then omits it). */
+  hpShownElsewhere?: ReadonlySet<string>
+  /** Accessible name of a sprite's tap target (default "<Name>: talk or examine"). */
+  spriteActionLabel?: (character: Character) => string
+  /**
+   * In a fight a sprite tap picks the attack target (M6): the highlighted sprite is "pressed"
+   * rather than "expanded" (no card opens).
+   */
+  targeting?: boolean
+  /** Extra CSS class per character for a moment (M6 hit feedback: "hit-shake"). */
+  spriteEffects?: Readonly<Record<string, string>>
 }
 
 /** Asset ids of a room's background chain for one orientation: base, then each scar edit. */
@@ -54,11 +70,6 @@ function latestReady(views: AssetView[], length: number): AssetView | null {
   return null
 }
 
-function spriteIds(c: Character): [string | null, string | null] {
-  const variant = c.sprite.activeVariant ? (c.sprite.variants.find((v) => v.key === c.sprite.activeVariant)?.assetId ?? null) : null
-  return [variant, c.sprite.assetId]
-}
-
 type Problem = 'deferred' | 'failed' | null
 
 function problemOf(views: AssetView[]): Problem {
@@ -74,20 +85,41 @@ function problemOf(views: AssetView[]): Problem {
  * the room's slots, shimmer placeholders while images are generated and a failed/limit state
  * with retry. The box never changes size when images arrive (geometry uses the known aspect).
  */
-export function Scene({ room, characters, orientation, preset, children, below, onCharacterSelect, selectedCharacterId = null }: Props) {
+export function Scene({
+  room,
+  characters,
+  orientation,
+  preset,
+  children,
+  below,
+  onCharacterSelect,
+  selectedCharacterId = null,
+  fallen = [],
+  hpShownElsewhere,
+  spriteActionLabel,
+  targeting = false,
+  spriteEffects,
+}: Props) {
   const boxRef = useRef<HTMLDivElement>(null)
   const size = useElementSize(boxRef)
   const other: Orientation = orientation === 'portrait' ? 'landscape' : 'portrait'
 
   const occupied = useMemo(() => {
     const byId = new Map(characters.map((c) => [c.id, c]))
-    return (room?.slots ?? []).flatMap((slot) => {
+    const standing = (room?.slots ?? []).flatMap((slot) => {
       const c = slot.characterId ? byId.get(slot.characterId) : undefined
-      return c ? [{ slot, character: c }] : []
+      return c ? [{ slot, character: c, down: false }] : []
     })
-  }, [room, characters])
+    // The fallen lie where they fell while nobody else stands there.
+    const lying = fallen.flatMap((c) => {
+      const slot = room?.slots.find((s) => s.id === c.slotId && !s.characterId)
+      return slot && c.roomId === room?.id && !standing.some((x) => x.slot.id === slot.id) ? [{ slot, character: c, down: true }] : []
+    })
+    const seen = new Set<string>()
+    return [...standing, ...lying].filter((x) => (seen.has(x.slot.id) ? false : (seen.add(x.slot.id), true)))
+  }, [room, characters, fallen])
 
-  const ids = [...chainIds(room, orientation), ...chainIds(room, other), ...occupied.flatMap(({ character }) => spriteIds(character))]
+  const ids = [...chainIds(room, orientation), ...chainIds(room, other), ...occupied.flatMap(({ character }) => spriteChain(character))]
   const views = useAssets(ids)
   const primary = views.slice(0, MAX_CHAIN)
   const secondary = views.slice(MAX_CHAIN, 2 * MAX_CHAIN)
@@ -127,10 +159,7 @@ export function Scene({ room, characters, orientation, preset, children, below, 
   // parent), else the first stuck sprite.
   const isStuck = (v: AssetView) => v.status === 'failed' || v.status === 'deferred'
   const spriteTarget = occupied
-    .flatMap(({ character }, i) => {
-      const [vid, bid] = spriteIds(character)
-      return [isStuck(spriteViews[i * MAX_SPRITE_IDS]!) ? vid : null, isStuck(spriteViews[i * MAX_SPRITE_IDS + 1]!) ? bid : null]
-    })
+    .flatMap(({ character }, i) => spriteChain(character).map((id, k) => (isStuck(spriteViews[i * MAX_SPRITE_CHAIN + k]!) ? id : null)))
     .find((id) => !!id)
   const retryTarget = (problemOf(primary.slice(0, primaryLength)) ? primaryIds.at(-1) : spriteTarget) ?? null
 
@@ -142,11 +171,12 @@ export function Scene({ room, characters, orientation, preset, children, below, 
 
       {size.width > 0 &&
         occupied
-          .map(({ slot, character }, i) => ({ slot, character, i, pos: slot[shownOrientation] }))
+          .map(({ slot, character, down }, i) => ({ slot, character, down, i, pos: slot[shownOrientation] }))
           .sort((a, b) => a.pos.y - b.pos.y)
-          .map(({ slot, character, i, pos }) => {
-            const [variant, base] = [spriteViews[i * MAX_SPRITE_IDS]!, spriteViews[i * MAX_SPRITE_IDS + 1]!]
-            const view = variant.status === 'ready' ? variant : base.status === 'ready' ? base : variant.status !== 'none' ? variant : base
+          .map(({ slot, character, down, i, pos }) => {
+            // Newest ready link of the sprite's edit chain: a variant being drawn falls back to
+            // the one before it (or the base), so the character never disappears.
+            const view = firstReady(spriteViews.slice(i * MAX_SPRITE_CHAIN, (i + 1) * MAX_SPRITE_CHAIN))
             const spriteFile = view.status === 'ready' ? view.doc!.file : null
             const box = spriteBox(layout, pos, shownOrientation, spriteFile ? spriteFile.width / spriteFile.height : SPRITE_PLACEHOLDER_ASPECT)
             return (
@@ -156,8 +186,13 @@ export function Scene({ room, characters, orientation, preset, children, below, 
                 character={character}
                 view={view}
                 box={box}
-                selected={selectedCharacterId === character.id}
-                onSelect={onCharacterSelect ? () => onCharacterSelect(character) : undefined}
+                selected={!down && selectedCharacterId === character.id}
+                down={down}
+                showHp={!hpShownElsewhere?.has(character.id)}
+                actionLabel={spriteActionLabel?.(character) ?? `${character.name}: talk or examine`}
+                targeting={targeting}
+                effect={spriteEffects?.[character.id] ?? ''}
+                onSelect={onCharacterSelect && !down ? () => onCharacterSelect(character) : undefined}
               />
             )
           })}
@@ -191,28 +226,14 @@ export function Scene({ room, characters, orientation, preset, children, below, 
   )
 }
 
-/** Background image with a crossfade: the previous picture stays until the next has loaded. */
+/**
+ * Background image. A new link of the chain (a scar edit, or the picture for this screen shape)
+ * cross-fades in over the old one once it has loaded; until then the old picture stays.
+ */
 function BackgroundLayer({ url, pending }: { url: string | null; pending: boolean }) {
-  const [loaded, setLoaded] = useState<string | null>(null)
-  const [previous, setPrevious] = useState<string | null>(null)
   return (
-    <div className={`absolute inset-0 ${pending || (url && loaded !== url) ? 'shimmer' : ''}`}>
-      {previous && previous !== url && <img src={previous} alt="" aria-hidden="true" className="absolute inset-0 h-full w-full object-cover" draggable={false} />}
-      {url && (
-        <img
-          key={url}
-          src={url}
-          alt=""
-          aria-hidden="true"
-          decoding="async"
-          draggable={false}
-          onLoad={() => {
-            setLoaded(url)
-            setPrevious(url)
-          }}
-          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-500 ${loaded === url ? 'opacity-100' : 'opacity-0'}`}
-        />
-      )}
+    <div className={`absolute inset-0 ${pending ? 'shimmer' : ''}`} data-testid="scene-background">
+      <CrossfadeImage url={url} className="absolute inset-0 h-full w-full object-cover" />
     </div>
   )
 }
@@ -223,46 +244,46 @@ interface SpriteProps {
   view: AssetView
   box: ReturnType<typeof spriteBox>
   selected: boolean
+  /** Defeated: drawn slumped and greyed out (CSS only), not tappable. */
+  down: boolean
+  /** Name plate shows HP (off when the combat overlay draws an HP bar). */
+  showHp: boolean
+  actionLabel: string
+  targeting: boolean
+  effect: string
   onSelect?: () => void
 }
 
-function Sprite({ slotId, character, view, box, selected, onSelect }: SpriteProps) {
-  const [loaded, setLoaded] = useState<string | null>(null)
+function Sprite({ slotId, character, view, box, selected, down, showHp, actionLabel, targeting, effect, onSelect }: SpriteProps) {
   const url = view.status === 'ready' ? view.doc!.file!.url : null
   const failed = view.status === 'failed' || view.status === 'deferred' || view.status === 'missing'
-  const showSilhouette = !url || loaded !== url
+  const silhouette = (
+    <div aria-hidden="true" className={`absolute inset-0 flex flex-col items-center opacity-60 ${failed ? '' : 'shimmer'}`}>
+      <div className="aspect-square w-[38%] rounded-full bg-slate-300/30" />
+      <div className="mt-[4%] w-[70%] flex-1 rounded-t-[40%] rounded-b-lg bg-slate-300/25" />
+    </div>
+  )
+  const glow = selected ? (targeting ? 'drop-shadow-[0_0_10px_rgba(248,113,113,0.95)]' : 'drop-shadow-[0_0_10px_rgba(251,191,36,0.85)]') : 'drop-shadow-[0_6px_10px_rgba(0,0,0,0.45)]'
   return (
     <figure
       data-slot-id={slotId}
       data-character-id={character.id}
+      data-state={down ? 'defeated' : 'standing'}
       className="absolute m-0"
       style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
-      aria-label={character.name}
+      aria-label={down ? `${character.name} (defeated)` : character.name}
     >
-      {showSilhouette && (
-        <div aria-hidden="true" className={`absolute inset-0 flex flex-col items-center opacity-60 ${failed ? '' : 'shimmer'}`}>
-          <div className="aspect-square w-[38%] rounded-full bg-slate-300/30" />
-          <div className="mt-[4%] w-[70%] flex-1 rounded-t-[40%] rounded-b-lg bg-slate-300/25" />
-        </div>
-      )}
-      {url && (
-        <img
-          key={url}
-          src={url}
-          alt=""
-          decoding="async"
-          draggable={false}
-          onLoad={() => setLoaded(url)}
-          className={`absolute inset-0 h-full w-full object-contain object-bottom transition-opacity duration-300 ${selected ? 'drop-shadow-[0_0_10px_rgba(251,191,36,0.85)]' : 'drop-shadow-[0_6px_10px_rgba(0,0,0,0.45)]'} ${loaded === url ? 'opacity-100' : 'opacity-0'}`}
-        />
-      )}
+      <div className={`absolute inset-0 ${down ? 'sprite-fallen' : effect}`}>
+        <CrossfadeImage url={url} placeholder={silhouette} className={`absolute inset-0 h-full w-full object-contain object-bottom ${glow}`} />
+      </div>
       {onSelect && (
         // Tap target over the sprite (at least 44 px wide even for slim sprites).
         <button
           type="button"
           onClick={onSelect}
-          aria-label={`${character.name}: talk or examine`}
-          aria-expanded={selected}
+          aria-label={actionLabel}
+          aria-expanded={targeting ? undefined : selected}
+          aria-pressed={targeting ? selected : undefined}
           className="absolute inset-y-0 left-1/2 min-w-11 -translate-x-1/2 cursor-pointer rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
           style={{ width: '100%' }}
         />
@@ -270,10 +291,15 @@ function Sprite({ slotId, character, view, box, selected, onSelect }: SpriteProp
       {/* Name plate: over the feet on phones (the story sheet covers what is below), under them on wide screens. */}
       <figcaption className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-950/70 px-2 py-0.5 text-[11px] font-medium text-slate-100 shadow wide:bottom-auto wide:top-full wide:mt-1">
         {character.name}
-        {(character.hostile || character.stats.hp < character.stats.maxHp) && (
-          <span className={`ml-1 ${character.hostile ? 'text-red-300' : 'text-slate-300'}`}>
-            {character.stats.hp}/{character.stats.maxHp}
-          </span>
+        {down ? (
+          <span className="ml-1 text-slate-400">· defeated</span>
+        ) : (
+          showHp &&
+          (character.hostile || character.stats.hp < character.stats.maxHp) && (
+            <span className={`ml-1 ${character.hostile ? 'text-red-300' : 'text-slate-300'}`}>
+              {character.stats.hp}/{character.stats.maxHp}
+            </span>
+          )
         )}
       </figcaption>
     </figure>

@@ -1,4 +1,5 @@
 import {
+  PLAYER_ID,
   PRESET_INFO,
   examineCharacterText,
   hotspotActionText,
@@ -6,12 +7,16 @@ import {
   type ClientPlayerAction,
   type Hotspot,
   type Item,
+  type Character,
   type TurnVia,
 } from '@adventure/shared'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { craftItems, ensureOrientation, playerAction, takeTurn } from '../api'
 import { Spinner } from '../components/Spinner'
-import { CombatPanel } from '../components/game/CombatPanel'
+import { CombatControls } from '../components/combat/CombatControls'
+import { DeathScreen, EndScreen, FightOverCard } from '../components/combat/CombatOutcome'
+import { CombatOverlay, HP_PLATE_LIFT } from '../components/combat/CombatOverlay'
+import { HpBar } from '../components/combat/HpBar'
 import { PlayerPanel } from '../components/game/PlayerPanel'
 import { SavedIndicator } from '../components/game/SavedIndicator'
 import { StoryLog } from '../components/game/StoryLog'
@@ -26,6 +31,8 @@ import { SpeechBubbles } from '../components/scene/SpeechBubbles'
 import { useObscuredInsets } from '../components/scene/useObscuredInsets'
 import { btn } from '../components/ui'
 import { useAdventureLive } from '../hooks/useAdventureLive'
+import { useFreshEntry } from '../hooks/useFreshEntry'
+import { activeEnemies, attackWeapon, combatEnding, deathNotice, healingItems, hitFeedback, newestEntry, pickTarget, turnOrder } from '../lib/combat'
 import { currentSpeech } from '../lib/dialogue'
 import { toCallError, type CallError } from '../lib/errors'
 import { IDLE, pruneSelection, usingItem, type HotbarSelection } from '../lib/hotbarSelection'
@@ -46,7 +53,12 @@ const ACTION_LABELS: Partial<Record<ClientPlayerAction['kind'], string>> = {
   swap_slots: 'Moving',
   consume: 'Using',
   combat_use_item: 'Using',
+  combat_attack: 'Attacking',
+  combat_defend: 'Defending',
+  combat_flee: 'Trying to get away',
 }
+/** How long hit marks and the sprite shake of a new fight entry stay up (ms). */
+const HIT_FEEDBACK_MS = 1600
 type Failure = { error: CallError; retry: (() => void) | null } | null
 
 export function GameScreen({ adventureId }: { adventureId: string }) {
@@ -58,7 +70,7 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
   const [notice, setNotice] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const [logOpen, setLogOpen] = useState(() => localStorage.getItem(LOG_PREF_KEY) !== 'false')
-  const { adventure, room, characters, turns } = live
+  const { adventure, room, characters, fallen, turns } = live
   const now = useNow(5000)
 
   // M4 scene interactions: who the next line is addressed to, whose card is open, the Look
@@ -82,6 +94,23 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
   const slotOf = useMemo(() => Object.fromEntries((room?.slots ?? []).flatMap((s) => (s.characterId ? [[s.characterId, s.id]] : []))) as Record<string, string>, [room])
   const speech = useMemo(() => currentSpeech(turns).filter((l) => !dismissed.has(l.key) && l.characterId !== selectedId), [turns, dismissed, selectedId])
   const closeCard = useCallback(() => setSelectedId(null), [])
+
+  // M6 combat: chosen target (else the first enemy), what Attack swings, hit feedback of the
+  // entry that just arrived, the death screen and the fight-over card (dismissed per entry).
+  const combat = adventure?.combat ?? null
+  const enemies = useMemo(() => activeEnemies(combat, characters), [combat, characters])
+  const [targetId, setTargetId] = useState<string | null>(null)
+  const target = pickTarget(enemies, targetId)
+  const fresh = useFreshEntry(turns, live.status === 'ready', HIT_FEEDBACK_MS)
+  const marks = useMemo(() => hitFeedback(fresh), [fresh])
+  const spriteEffects = useMemo(() => Object.fromEntries(marks.filter((m) => m.kind !== 'miss' && m.targetId !== PLAYER_ID).map((m) => [m.targetId, 'hit-shake'])), [marks])
+  const newest = newestEntry(turns)
+  const death = deathNotice(newest)
+  const ending = combatEnding(newest)
+  const [dismissedEntry, setDismissedEntry] = useState<number | null>(null)
+  const [endClosed, setEndClosed] = useState(false)
+  const enemyIds = useMemo(() => new Set(enemies.map((e) => e.id)), [enemies])
+  const charNames = useMemo(() => Object.fromEntries([...characters, ...fallen].map((c) => [c.id, c.name])), [characters, fallen])
 
   useEffect(() => localStorage.setItem(LOG_PREF_KEY, String(logOpen)), [logOpen])
 
@@ -205,6 +234,24 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
   const otherTabBusy = !pending && !!adventure.lock && now - adventure.lock.startedAtMs < TURN_LOCK_TTL_MS
   const busy = !!pending || otherTabBusy
   const serverError = !failure && !pending && adventure.lastError ? adventure.lastError : null
+  const player = adventure.player
+  const weapon = attackWeapon(hotbar, selection, player.stats.damage)
+  const healing = healingItems(hotbar)
+  const selectedHealing = using && using.attributes.heal > 0 ? using : null
+  const entryDismissed = !!newest && dismissedEntry === newest.n
+  const showDeath = !ended && !!death?.restored && !entryDismissed
+  const loot = ending ? (room?.groundItems ?? []).filter((it) => ending.lootIds.includes(it.id)) : []
+  const showFightOver = !combat && !ended && !!ending && ending.outcome !== 'player_defeated' && !entryDismissed
+  const lootIds = new Set(showFightOver ? loot.map((it) => it.id) : [])
+  const dismissEntry = () => newest && setDismissedEntry(newest.n)
+  const tapCharacter = (c: Character) => {
+    if (combat && enemyIds.has(c.id)) {
+      setTargetId(c.id)
+      setSelectedId(null)
+      return
+    }
+    setSelectedId((cur) => (cur === c.id ? null : c.id))
+  }
 
   return (
     // Phone (portrait): the scene fills the whole screen behind a translucent header and a
@@ -223,6 +270,24 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
             <SavedIndicator flashAt={savedAt} updatedAtMs={adventure.updatedAtMs} />
           </p>
         </div>
+        {combat && (
+          <span className="shrink-0 rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-white shadow" data-testid="combat-badge">
+            Fight · R{combat.round}
+          </span>
+        )}
+        <span
+          className="flex shrink-0 items-center gap-1.5 rounded-full bg-slate-900/80 px-2 py-1 text-xs ring-1 ring-white/10"
+          data-testid="player-hp"
+          aria-label={`Your health ${player.stats.hp} of ${player.stats.maxHp}`}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className={`h-3.5 w-3.5 ${player.stats.hp * 4 <= player.stats.maxHp ? 'text-red-400' : 'text-rose-400'}`} fill="currentColor">
+            <path d="M12 21s-7.5-4.6-9.6-9.3C.9 8.2 3 4.5 6.6 4.5c2.1 0 3.5 1.2 5.4 3.2 1.9-2 3.3-3.2 5.4-3.2 3.6 0 5.7 3.7 4.2 7.2C19.5 16.4 12 21 12 21z" />
+          </svg>
+          <HpBar hp={player.stats.hp} maxHp={player.stats.maxHp} className="hidden w-14 sm:block" />
+          <span className="tabular-nums text-slate-100">
+            {player.stats.hp}/{player.stats.maxHp}
+          </span>
+        </span>
         {!ended && room && room.hotspots.length > 0 && (
           // Reveals the room's hidden hotspots (touch screens have no hover).
           <button
@@ -253,15 +318,32 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
           characters={characters}
           orientation={orientation}
           preset={adventure.preset}
-          selectedCharacterId={selectedId}
-          onCharacterSelect={ended ? undefined : (c) => setSelectedId((cur) => (cur === c.id ? null : c.id))}
+          selectedCharacterId={combat ? (target?.id ?? null) : selectedId}
+          onCharacterSelect={ended ? undefined : tapCharacter}
+          fallen={fallen}
+          hpShownElsewhere={combat ? enemyIds : undefined}
+          targeting={!!combat}
+          spriteActionLabel={combat ? (c) => (enemyIds.has(c.id) ? `Target ${c.name}` : `${c.name}: talk or examine`) : undefined}
+          spriteEffects={spriteEffects}
           below={
             !ended && room ? (
               <HotspotLayer hotspots={room.hotspots} revealed={lookMode} disabled={busy} onActivate={tapHotspot} topInset={insets.top} usingItem={using?.name ?? null} />
             ) : null
           }
         >
+          {(combat || marks.length > 0) && (
+            <CombatOverlay
+              enemies={enemies}
+              slotOf={slotOf}
+              fallen={fallen}
+              targetId={target?.id ?? null}
+              insets={insets}
+              feedback={fresh && marks.length ? { key: String(fresh.n), marks } : null}
+              onTarget={busy ? undefined : setTargetId}
+            />
+          )}
           <SpeechBubbles
+            headLift={combat ? HP_PLATE_LIFT : 0}
             lines={speech}
             slotOf={slotOf}
             insets={insets}
@@ -299,7 +381,7 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
         <div
           className={`min-h-16 overflow-y-auto overscroll-contain px-4 py-3 ${logOpen ? 'flex-1' : 'max-h-[20dvh] wide:flex-1 wide:max-h-none'}`}
         >
-          <StoryLog turns={turns} pending={pending?.kind === 'turn' ? pending.label : null} expanded={logOpen} />
+          <StoryLog turns={turns} pending={pending?.kind === 'turn' ? pending.label : null} expanded={logOpen} names={charNames} />
         </div>
 
         {/* The controls may shrink (the log keeps a few lines): status and the item panel scroll on
@@ -343,7 +425,7 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
             )}
 
             {ended ? (
-              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3" data-testid="ended-card">
                 <p className="font-semibold text-amber-200">The adventure has ended{adventure.ending ? ` — ${adventure.ending.outcome}` : ''}.</p>
                 {adventure.ending?.summary && <p className="mt-1 text-sm text-slate-200">{adventure.ending.summary}</p>}
                 <a href="#/" className={`${btn.secondary} mt-2`}>
@@ -352,14 +434,45 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
               </div>
             ) : (
               <>
-                {adventure.combat && <CombatPanel adventure={adventure} characters={characters} disabled={busy} onAction={(a) => void submitAction(a)} />}
-                <PlayerPanel adventure={adventure} room={room} disabled={busy} onSuggest={setText} />
-                <GroundItems
-                  items={room?.groundItems ?? []}
-                  hotbarFull={hotbar.every((it) => it !== null)}
-                  disabled={busy || !!adventure.combat}
-                  onAction={(a) => void submitAction(a)}
-                />
+                {combat ? (
+                  <CombatControls
+                    combat={combat}
+                    player={player}
+                    enemies={enemies}
+                    order={turnOrder(combat, characters, 'You')}
+                    target={target}
+                    onTarget={setTargetId}
+                    weapon={weapon}
+                    healing={healing}
+                    selectedHealing={selectedHealing}
+                    busy={busy}
+                    onAction={(a) => {
+                      // A healing item is used up by Use item: drop the selection so Attack falls back to the best weapon.
+                      if (a.kind === 'combat_use_item') setSelection(IDLE)
+                      void submitAction(a)
+                    }}
+                  />
+                ) : (
+                  <>
+                    {showFightOver && ending && (
+                      <FightOverCard
+                        outcome={ending.outcome}
+                        loot={loot}
+                        hotbarFull={hotbar.every((it) => it !== null)}
+                        busy={busy}
+                        onAction={(a) => void submitAction(a)}
+                        onClose={dismissEntry}
+                      />
+                    )}
+                    <PlayerPanel adventure={adventure} room={room} disabled={busy} onSuggest={setText} />
+                    <GroundItems
+                      items={(room?.groundItems ?? []).filter((it) => !lootIds.has(it.id))}
+                      hotbarFull={hotbar.every((it) => it !== null)}
+                      disabled={busy}
+                      onAction={(a) => void submitAction(a)}
+                    />
+                  </>
+                )}
               </>
             )}
           </div>
@@ -394,6 +507,9 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
           )}
         </div>
       </section>
+
+      {showDeath && death && <DeathScreen notice={death} roomName={room?.name ?? null} onContinue={dismissEntry} />}
+      {ended && !endClosed && <EndScreen adventure={adventure} onReadStory={() => setEndClosed(true)} />}
     </div>
   )
 }

@@ -48,8 +48,15 @@ export function characterNames(turns: readonly TurnRecord[]): Record<string, str
   const names: Record<string, string> = {}
   for (const t of turns) {
     for (const e of t.events) {
-      if (e.type === 'character_spawned' || e.type === 'character_spoke') names[e.characterId] = e.name
+      if (e.type === 'character_spawned' || e.type === 'character_spoke' || e.type === 'character_defeated' || e.type === 'peace_made') names[e.characterId] = e.name
     }
   }
   return names
+}
+
+export type NameOf = (id: string) => string
+
+/** "You" for the player, else the character's name (fight log rows). */
+export function makeNameOf(names: Record<string, string>): NameOf {
+  return (id) => (id === PLAYER_ID ? 'You' : (names[id] ?? 'Someone'))
 }

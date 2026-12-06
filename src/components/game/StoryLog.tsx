@@ -1,6 +1,6 @@
 import type { TurnRecord } from '@adventure/shared'
 import { useEffect, useMemo, useRef } from 'react'
-import { characterNames, speechOf } from '../../lib/dialogue'
+import { characterNames, makeNameOf, speechOf, type NameOf } from '../../lib/dialogue'
 import { Spinner } from '../Spinner'
 import { DiceResults } from './DiceResults'
 
@@ -10,6 +10,8 @@ interface Props {
   pending: string | null
   /** false: show only the latest entry (log hidden). */
   expanded: boolean
+  /** Names of characters known from live state (present and fallen), for the dice log. */
+  names?: Record<string, string>
 }
 
 /** Engine summaries worth listing under "What happened" (image bookkeeping is not story). */
@@ -19,7 +21,7 @@ function details(t: TurnRecord): string[] {
     .map((e) => e.summary)
 }
 
-function Entry({ t, names }: { t: TurnRecord; names: Record<string, string> }) {
+function Entry({ t, names, nameOf }: { t: TurnRecord; names: Record<string, string>; nameOf: NameOf }) {
   const lines = details(t)
   const speech = speechOf(t)
   const to = t.input.to ? (names[t.input.to] ?? 'them') : null
@@ -44,7 +46,7 @@ function Entry({ t, names }: { t: TurnRecord; names: Record<string, string> }) {
       )}
       {t.input.kind === 'action' && <p className="self-end text-sm italic text-slate-400">{t.input.text}</p>}
       <p className="whitespace-pre-line leading-relaxed text-slate-100">{t.narration}</p>
-      <DiceResults events={t.events} />
+      <DiceResults events={t.events} nameOf={nameOf} />
       {speech.map((l) => (
         <p key={l.key} className="border-l-2 border-amber-400/60 pl-3 leading-relaxed text-slate-100" data-testid="log-speech">
           <span className="font-semibold text-amber-200">
@@ -68,18 +70,19 @@ function Entry({ t, names }: { t: TurnRecord; names: Record<string, string> }) {
   )
 }
 
-export function StoryLog({ turns, pending, expanded }: Props) {
+export function StoryLog({ turns, pending, expanded, names: liveNames }: Props) {
   const endRef = useRef<HTMLLIElement>(null)
   const shown = expanded ? turns : turns.slice(-1)
   const last = turns.at(-1)?.n
-  const names = useMemo(() => characterNames(turns), [turns])
+  const names = useMemo(() => ({ ...characterNames(turns), ...liveNames }), [turns, liveNames])
+  const nameOf = useMemo(() => makeNameOf(names), [names])
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' })
   }, [last, pending, expanded])
   return (
     <ol className="flex flex-col gap-4" aria-label="Story log" aria-live="polite">
       {shown.map((t) => (
-        <Entry key={t.n} t={t} names={names} />
+        <Entry key={t.n} t={t} names={names} nameOf={nameOf} />
       ))}
       {pending && (
         <li className="flex flex-col gap-1.5" data-testid="log-pending">

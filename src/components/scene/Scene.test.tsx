@@ -1,5 +1,5 @@
 import { DEFAULT_SLOTS, type Character, type Room } from '@adventure/shared'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { assetDoc } from '../../test/assetFixtures'
@@ -147,5 +147,62 @@ describe('Scene', () => {
     retryAsset.mockResolvedValueOnce({ result: 'daily_limit', assetId: null })
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText(/after midnight UTC/)).toBeInTheDocument()
+  })
+
+  it('cross-fades a new scar link in over the old picture once it has loaded (M6)', () => {
+    const r1 = room({ portrait: { assetId: 'bg-portrait', scars: [] } })
+    const { container, rerender } = render(<Scene room={r1} characters={[]} orientation="portrait" preset="noir" />)
+    act(() => {
+      firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait'))
+      firestoreMock.emit('assets/scar-a', assetDoc('scar-a', { status: 'generating', kind: 'room_scar' }))
+    })
+    const layers = () => [...screen.getByTestId('scene-background').querySelectorAll('img')].map((i) => [i.getAttribute('src')!.replace('https://img.test/', ''), i.dataset.layer])
+    fireEvent.load(container.querySelector('img[src="https://img.test/bg-portrait.webp"]')!)
+    expect(layers()).toEqual([['bg-portrait.webp', 'shown']])
+
+    rerender(<Scene room={room({ portrait: { assetId: 'bg-portrait', scars: [{ scarId: 'scar-1', assetId: 'scar-a' }] } })} characters={[]} orientation="portrait" preset="noir" />)
+    expect(layers()).toEqual([['bg-portrait.webp', 'shown']]) // the scar is still being drawn
+    act(() => firestoreMock.emit('assets/scar-a', assetDoc('scar-a', { kind: 'room_scar' })))
+    expect(layers()).toEqual([
+      ['bg-portrait.webp', 'shown'],
+      ['scar-a.webp', 'loading'],
+    ])
+    fireEvent.load(container.querySelector('img[src="https://img.test/scar-a.webp"]')!)
+    expect(layers()).toEqual([
+      ['bg-portrait.webp', 'shown'],
+      ['scar-a.webp', 'fading-in'],
+    ])
+    fireEvent.transitionEnd(container.querySelector('img[src="https://img.test/scar-a.webp"]')!)
+    expect(layers()).toEqual([['scar-a.webp', 'shown']])
+  })
+
+  it('shows the previous sprite while a new appearance variant is drawn (M6)', () => {
+    const wounded = {
+      ...wick,
+      sprite: { ...wick.sprite, variants: [{ key: 'wounded', description: 'hurt', editPrompt: 'hurt', parentKey: null, assetId: 'sprite-wounded', createdTurn: 2, drawn: true }], activeVariant: 'wounded' },
+    } as Character
+    const { container } = render(<Scene room={room()} characters={[wounded]} orientation="portrait" preset="fantasy" />)
+    act(() => {
+      firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait'))
+      firestoreMock.emit('assets/sprite-wick', assetDoc('sprite-wick', {}, 'sprite'))
+      firestoreMock.emit('assets/sprite-wounded', assetDoc('sprite-wounded', { status: 'generating' }, 'sprite'))
+    })
+    const sprite = () => [...container.querySelectorAll('[data-slot-id="left"] img')].map((i) => i.getAttribute('src'))
+    expect(sprite()).toEqual(['https://img.test/sprite-wick.webp'])
+    act(() => firestoreMock.emit('assets/sprite-wounded', assetDoc('sprite-wounded', {}, 'sprite')))
+    expect(sprite()).toContain('https://img.test/sprite-wounded.webp')
+  })
+
+  it('draws the defeated where they fell, slumped and not tappable (M6)', () => {
+    const fallen = { ...wick, id: 'char-2-ghoul', name: 'Ghoul', hostile: true, status: 'defeated', roomId: 'room-1-gate', slotId: 'right' } as unknown as Character
+    const onSelect = vi.fn<(c: Character) => void>()
+    const { container } = render(<Scene room={room()} characters={[wick]} fallen={[fallen]} orientation="portrait" preset="fantasy" onCharacterSelect={onSelect} />)
+    act(() => firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait')))
+    const fig = container.querySelector('[data-character-id="char-2-ghoul"]')!
+    expect(fig).toHaveAttribute('data-state', 'defeated')
+    expect(fig.querySelector('.sprite-fallen')).not.toBeNull()
+    expect(fig.querySelector('button')).toBeNull()
+    expect(fig).toHaveTextContent('Ghoul· defeated')
+    expect(screen.getByRole('button', { name: 'Old Wick: talk or examine' })).toBeInTheDocument()
   })
 })

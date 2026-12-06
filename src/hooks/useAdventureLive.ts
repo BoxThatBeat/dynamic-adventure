@@ -24,6 +24,8 @@ export interface AdventureLive {
   room: Room | null
   /** Active characters in the current room. */
   characters: Character[]
+  /** Characters defeated in the current room (drawn where they fell, M6). */
+  fallen: Character[]
   /** Oldest first. */
   turns: TurnRecord[]
 }
@@ -38,6 +40,7 @@ export function useAdventureLive(adventureId: string): AdventureLive {
   const [error, setError] = useState<string | null>(null)
   const [room, setRoom] = useState<Room | null>(null)
   const [characters, setCharacters] = useState<Character[]>([])
+  const [fallen, setFallen] = useState<Character[]>([])
   const [turns, setTurns] = useState<TurnRecord[]>([])
   const roomId = adventure?.currentRoomId ?? null
 
@@ -93,11 +96,14 @@ export function useAdventureLive(adventureId: string): AdventureLive {
     })
     const unsubChars = onSnapshot(query(collection(...base, ADVENTURE_SUBCOLLECTIONS.characters), where('roomId', '==', roomId)), (snap) => {
       const list: Character[] = []
+      const down: Character[] = []
       for (const d of snap.docs) {
         const parsed = CharacterSchema.safeParse(d.data())
         if (parsed.success && parsed.data.status === 'active') list.push(parsed.data)
+        else if (parsed.success && parsed.data.status === 'defeated') down.push(parsed.data)
       }
       setCharacters(list.sort((a, b) => a.id.localeCompare(b.id)))
+      setFallen(down.sort((a, b) => a.id.localeCompare(b.id)))
     })
     return () => {
       unsubRoom()
@@ -105,5 +111,5 @@ export function useAdventureLive(adventureId: string): AdventureLive {
     }
   }, [adventureId, roomId])
 
-  return { status, error, adventure, room: room && room.id === roomId ? room : null, characters, turns }
+  return { status, error, adventure, room: room && room.id === roomId ? room : null, characters, fallen, turns }
 }

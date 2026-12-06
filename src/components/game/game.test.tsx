@@ -1,9 +1,11 @@
-import type { ClientPlayerAction } from '@adventure/shared'
+import type { ResolvedEvent } from '@adventure/shared'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { attackEvent } from '../../test/combatFixtures'
 import { adventureDoc, turnRecord } from '../../test/fixtures'
-import { CombatPanel } from './CombatPanel'
+import { makeNameOf } from '../../lib/dialogue'
+import { DiceResults } from './DiceResults'
 import { PlayerPanel } from './PlayerPanel'
 import { StoryLog } from './StoryLog'
 import { TurnInput } from './TurnInput'
@@ -77,19 +79,6 @@ describe('StoryLog', () => {
   })
 })
 
-const torch = {
-  id: 'item-2-torch',
-  name: 'Torch',
-  description: 'Burning.',
-  class: 'tool' as const,
-  tags: [],
-  attributes: { damage: null, attackBonus: 0, armor: 0, heal: 0, uses: null, value: 0, keyId: null },
-  sprite: { prompt: '', assetId: null },
-  origin: 'start' as const,
-  createdTurn: 0,
-  clamped: false,
-}
-
 describe('PlayerPanel', () => {
   it('shows health, gold and lives, and exits as input suggestions', async () => {
     const adv = adventureDoc()
@@ -115,31 +104,54 @@ describe('PlayerPanel', () => {
   })
 })
 
-describe('CombatPanel', () => {
-  it('attacks a chosen enemy with the selected weapon, defends and flees', async () => {
-    const onAction = vi.fn<(a: ClientPlayerAction) => void>()
-    const sword = { ...torch, id: 'item-1-sword', name: 'Sword', class: 'weapon' as const, attributes: { ...torch.attributes, damage: { count: 1, sides: 6, bonus: 0 } } }
-    const adv = adventureDoc({
-      combat: { roomId: 'room-1-square', round: 2, order: [], turnIndex: 0, enemyIds: ['char-5-ghoul'], playerDefending: false, startedTurn: 3 },
-    })
-    adv.player.hotbar[0] = sword
-    const ghoul = {
-      id: 'char-5-ghoul',
-      name: 'Ghoul',
-      status: 'active',
-      hostile: true,
-      stats: { maxHp: 8, hp: 5 },
-    } as never
-    render(<CombatPanel adventure={adv} characters={[ghoul]} disabled={false} onAction={onAction} />)
-    expect(screen.getByText(/round 2/)).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Attack Ghoul (5/8)' }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'combat_attack', targetId: 'char-5-ghoul', itemId: 'item-1-sword' })
-    await userEvent.selectOptions(screen.getByRole('combobox'), 'bare hands')
-    await userEvent.click(screen.getByRole('button', { name: /Attack Ghoul/ }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'combat_attack', targetId: 'char-5-ghoul', itemId: null })
-    await userEvent.click(screen.getByRole('button', { name: 'Defend' }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'combat_defend' })
-    await userEvent.click(screen.getByRole('button', { name: 'Flee' }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'combat_flee' })
+describe('DiceResults (M6 fight log)', () => {
+  const nameOf = makeNameOf({ 'char-5-ghoul': 'Ghoul' })
+
+  it('a hit: d20 face, each modifier, total vs defence, damage dice and HP left', () => {
+    render(<DiceResults events={[attackEvent('hit')]} nameOf={nameOf} />)
+    const row = screen.getByTestId('attack-result')
+    expect(row).toHaveAttribute('data-outcome', 'hit')
+    expect(row).toHaveTextContent('You → Ghoul · Short Sword')
+    expect(row).toHaveTextContent('Hit · 5')
+    expect(row).toHaveTextContent('14 +1 might +1 Short Sword = 16 vs defence 12')
+    expect(row).toHaveTextContent('Damage 1d6+1: 4 + 1 = 5 · Ghoul has 3 HP left')
+  })
+
+  it('a miss has no damage line; a critical shows doubled dice and the natural 20', () => {
+    const { unmount } = render(<DiceResults events={[attackEvent('miss')]} nameOf={nameOf} />)
+    const miss = screen.getByTestId('attack-result')
+    expect(miss).toHaveAttribute('data-outcome', 'miss')
+    expect(miss).toHaveTextContent('Miss')
+    expect(miss).toHaveTextContent('3 +1 might +1 Short Sword = 5 vs defence 12')
+    expect(miss).not.toHaveTextContent('Damage')
+    unmount()
+    render(<DiceResults events={[attackEvent('crit')]} nameOf={nameOf} />)
+    const crit = screen.getByTestId('attack-result')
+    expect(crit).toHaveAttribute('data-outcome', 'crit')
+    expect(crit).toHaveTextContent('Critical hit · 9')
+    expect(crit).toHaveTextContent('natural 20')
+    expect(crit).toHaveTextContent('Damage 2d6+1 (dice doubled): 4 + 4 + 1 = 9 · Ghoul goes down')
+  })
+
+  it('enemy attacks on the player, defeat, loot, victory, death and checkpoint in order', () => {
+    const events: ResolvedEvent[] = [
+      { type: 'combat_started', summary: '', roomId: 'room-1-square', enemyIds: ['char-5-ghoul'], initiative: [{ actorId: 'player', total: 15 } as never, { actorId: 'char-5-ghoul', total: 9 } as never], ambush: false } as never,
+      attackEvent('hit', { attackerId: 'char-5-ghoul', targetId: 'player', weapon: 'claws', modifiers: [], targetHpAfter: 9 }),
+      { type: 'defended', summary: '', bonus: 2 } as never,
+      { type: 'character_defeated', summary: '', characterId: 'char-5-ghoul', name: 'Ghoul', droppedItemIds: ['item-9-fang'] },
+      { type: 'combat_ended', summary: '', outcome: 'victory', enemyIds: ['char-5-ghoul'] },
+      { type: 'player_died', summary: '', deaths: 1, livesLeft: 2, cause: 'Ghoul' },
+      { type: 'checkpoint_restored', summary: '', roomId: 'room-1-square', hp: 20 },
+    ]
+    render(<DiceResults events={events} nameOf={nameOf} />)
+    const rows = screen.getAllByRole('listitem').map((li) => li.getAttribute('data-testid'))
+    expect(rows).toEqual(['combat-start', 'attack-result', 'combat-defend', 'combat-defeated', 'combat-end', 'combat-death', 'combat-restore'])
+    expect(screen.getByTestId('combat-start')).toHaveTextContent('Initiative: You 15, Ghoul 9')
+    expect(screen.getByTestId('attack-result')).toHaveTextContent('Ghoul → You · claws')
+    expect(screen.getByTestId('attack-result')).toHaveTextContent('you have 9 HP left')
+    expect(screen.getByTestId('combat-defeated')).toHaveTextContent('Ghoul is defeated and drops something.')
+    expect(screen.getByTestId('combat-end')).toHaveTextContent('Victory!')
+    expect(screen.getByTestId('combat-death')).toHaveTextContent('2 lives left')
+    expect(screen.getByTestId('combat-restore')).toHaveTextContent('You wake again with 20 HP.')
   })
 })
