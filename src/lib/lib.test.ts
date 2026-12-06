@@ -15,6 +15,11 @@ describe('toCallError', () => {
     expect(toCallError(new Error('boom')).message).toBe('boom')
     expect(toCallError(null).message).toBe('Something went wrong.')
   })
+  it('drops the HTTP status the Firebase SDK appends to messages', () => {
+    const e = toCallError({ code: 'functions/resource-exhausted', message: "You're going a little fast. Try again in 2 seconds. [429]", details: { reason: 'rate_limited', retryAfterMs: 1800 } })
+    expect(e).toMatchObject({ message: "You're going a little fast. Try again in 2 seconds.", retryable: true, retryAfterMs: 1800 })
+    expect(toCallError({ code: 'functions/internal', message: 'internal [500]' }).message).toMatch(/went wrong on the server/)
+  })
 })
 
 describe('routes', () => {

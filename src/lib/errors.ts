@@ -42,7 +42,9 @@ export function toCallError(err: unknown): CallError {
   const reason = typeof details.reason === 'string' ? details.reason : null
   const retryAfterMs = typeof details.retryAfterMs === 'number' ? details.retryAfterMs : null
   const resetsAtMs = typeof details.resetsAtMs === 'number' ? details.resetsAtMs : null
-  let message = typeof e?.message === 'string' && e.message ? e.message : 'Something went wrong.'
+  // Firebase JS SDK 13 appends the HTTP status to every callable error ("… [429]"): drop it.
+  let message = typeof e?.message === 'string' && e.message ? e.message.replace(/\s*\[\d{3}\]$/, '') : ''
+  if (!message) message = 'Something went wrong.'
   // The SDK uses the bare code as the message when the server gave none (e.g. "internal").
   const bare = !!code && (message === code || message.toLowerCase() === code.replace(/-/g, ' '))
   if (bare && FALLBACKS[code!]) message = FALLBACKS[code!]!

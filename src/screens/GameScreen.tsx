@@ -114,7 +114,8 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const newest = newestEntry(turns)
   const death = deathNotice(newest)
   const ending = combatEnding(newest)
-  const [dismissedEntry, setDismissedEntry] = useState<number | null>(null)
+  // Remembered per adventure on this device, so a reload does not show "You fell" again.
+  const [dismissedEntry, setDismissedEntry] = useState<number | null>(() => readDismissed(adventureId))
   // M7: the end screen opens by itself on an ended adventure (also when resumed from the saves);
   // closing it leaves the story readable with a small ended card in the sheet.
   const [endView, setEndView] = useState<EndView>(openPostcard ? 'postcard' : 'ending')
@@ -273,7 +274,11 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const loot = ending ? (room?.groundItems ?? []).filter((it) => ending.lootIds.includes(it.id)) : []
   const showFightOver = !combat && !ended && !!ending && ending.outcome !== 'player_defeated' && !entryDismissed
   const lootIds = new Set(showFightOver ? loot.map((it) => it.id) : [])
-  const dismissEntry = () => newest && setDismissedEntry(newest.n)
+  const dismissEntry = () => {
+    if (!newest) return
+    setDismissedEntry(newest.n)
+    writeDismissed(adventureId, newest.n)
+  }
   const tapCharacter = (c: Character) => {
     if (combat && enemyIds.has(c.id)) {
       setTargetId(c.id)
@@ -296,7 +301,9 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
           <p className="flex min-w-0 items-center gap-x-2 text-xs text-slate-300 wide:text-slate-400">
             <ProgressCue adventure={adventure} />
             <span className="hidden shrink-0 sm:inline">Turn {adventure.turn}</span>
-            <SavedIndicator flashAt={savedAt} updatedAtMs={adventure.updatedAtMs} />
+            <span className="hidden min-w-0 sm:inline-flex">
+              <SavedIndicator flashAt={savedAt} updatedAtMs={adventure.updatedAtMs} />
+            </span>
           </p>
         </div>
         {combat && (
@@ -335,8 +342,12 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
           </button>
         )}
         <SoundMenu note={voice.limitNote} playing={!!voice.playingKey} onStop={voice.stop} />
-        <button type="button" className={btn.ghost} aria-pressed={logOpen} onClick={() => setLogOpen((v) => !v)}>
-          {logOpen ? 'Hide log' : 'Show log'}
+        <button type="button" className={btn.ghost} aria-pressed={logOpen} aria-label={logOpen ? 'Hide log' : 'Show log'} onClick={() => setLogOpen((v) => !v)}>
+          {/* Phones: an icon (the header is full); wider screens keep the words. */}
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 sm:hidden" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <path d="M5 6h14M5 12h14M5 18h9" />
+          </svg>
+          <span className="hidden sm:inline">{logOpen ? 'Hide log' : 'Show log'}</span>
         </button>
       </header>
 
@@ -584,4 +595,23 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
       )}
     </div>
   )
+}
+
+const dismissedKey = (adventureId: string) => `fyoa.dismissed.${adventureId}`
+
+function readDismissed(adventureId: string): number | null {
+  try {
+    const v = Number(localStorage.getItem(dismissedKey(adventureId)))
+    return Number.isInteger(v) && v > 0 ? v : null
+  } catch {
+    return null
+  }
+}
+
+function writeDismissed(adventureId: string, n: number): void {
+  try {
+    localStorage.setItem(dismissedKey(adventureId), String(n))
+  } catch {
+    // storage unavailable (private mode): the dialog may show again after a reload
+  }
 }

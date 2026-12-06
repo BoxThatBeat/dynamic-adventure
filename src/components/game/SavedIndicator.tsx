@@ -5,7 +5,7 @@ export function SavedIndicator({ flashAt, updatedAtMs }: { flashAt: number | nul
   const now = useNow(1000)
   const flashing = flashAt !== null && now - flashAt < 3000
   return (
-    <span role="status" className={`text-xs ${flashing ? 'text-emerald-300' : 'text-slate-500'}`} data-testid="saved-indicator">
+    <span role="status" className={`min-w-0 truncate whitespace-nowrap text-xs ${flashing ? 'text-emerald-300' : 'text-slate-500'}`} data-testid="saved-indicator">
       {flashing ? (
         <>
           <svg viewBox="0 0 16 16" className="mr-1 inline h-3 w-3" aria-hidden="true">
