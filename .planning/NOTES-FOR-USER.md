@@ -149,3 +149,34 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
   quality.
 - Emulator play: "hello" (everyone friendly answers), "trade" / "buy" (a merchant), "thank you" or "you fool" when replying
   (trust up or down), tapping hotspots and Examine; leave a room and come back and the traveller remembers you.
+
+## M5 — items, hotbar, crafting
+
+- **Recipes are shared by everyone.** The first time anyone combines two items with given names (for example "Old Hatchet" and "Coil of Rope"), the cheap text model (`gemini-3.5-flash-lite`) decides the result. The answer is stored in `recipes/{pair}`, and from then on every player who combines items with those names gets the same result. This is true even in another adventure or preset, because the key is the names only.
+  - The icon is shared only within the same preset, because the art style is part of the image cache key.
+  - If you want recipes per preset, add the preset to `recipePairKey` (`shared/src/game/crafting.ts`).
+  - To throw away every stored recipe, bump `RECIPE_VERSION`.
+- **Stored stronger, applied weaker.** A recipe keeps the model's numbers unclamped. Each time it is used, the game clamps them to the current act's budget, so the same recipe makes a weaker item in act 1 than in act 3. Recipes can never unlock exits.
+- **What crafting costs.**
+  - A combination someone has already tried is free: no quota and no model call.
+  - A new combination costs 1 turn of the daily quota. The quota is refunded if the model fails, and the items are then untouched: "Crafting is unavailable right now…".
+  - "Those don't go together" answers are cached too. They add no entry to the story log; they show as a short notice.
+- **Typed crafting.** Writing "combine the rope and the hatchet" also crafts, through the storyteller, and it uses and fills the same cache. If a typed craft and a Combine-button craft of the same new pair run at the same moment, both items get made. Each follows its own proposal, and the first recipe written is the one kept for later. This is rare and harmless, so it is not locked.
+- **Using an item.** Tap an item to select it. Then either:
+  - type what you do ("What do you do with it?"), or
+  - tap a hotspot: on a phone, first tap "Use X on lever", then tap again, or
+  - on a character's card, press **Use X on Name**.
+
+  The card does not use the item immediately on tapping the character, so tapping a character still opens their card. The model rolls against the item's tags; the log shows a dice card with the die, bonuses, total vs DC and the outcome.
+- **Drop asks first** ("Drop it here?"). There is no undo, but the item stays on the ground and can be picked up again.
+- **Crafting is off during combat.** Healing items show Drink/Eat/Use, which uses them as your combat action.
+- The `uses` counter on a recipe is best effort: it is only for curiosity and may miss a count.
+- **Not verified live:** no real Gemini call was made. Crafting results, item-use difficulty ratings and tag bonuses all come from the scripted mock and the demo storyteller. Real model output may need tuning of the crafting prompt (`functions/src/game/crafting.ts`) and of the "Using items" section of the orchestrator prompt.
+- **Emulator play:**
+  - Pick up the rope.
+  - Select it and tap the lever (dice card).
+  - Combine the Old Hatchet and the Coil of Rope: you get a Rope-bound Hatchet. Keys, and two misc items, are refused.
+  - "search" (a Rusty Hook, an Oily Rag or a Glass Vial, if the roll succeeds).
+  - "give me something" to a friendly character (a Clean Bandage).
+  - "use/drink/light/swing/wedge/throw" and an item name (an item use).
+  - "combine X and Y" typed (a crafting turn).

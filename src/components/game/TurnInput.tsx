@@ -15,6 +15,8 @@ interface Props {
   /** Selected hotbar item the next line uses (M5). */
   item?: { name: string } | null
   onClearItem?: () => void
+  /** Show the "Using <item>" chip (off when the item panel above already shows the selection). */
+  itemChip?: boolean
   inputRef?: RefObject<HTMLTextAreaElement | null>
 }
 
@@ -46,6 +48,7 @@ export function TurnInput({
   onClearAddressee,
   item = null,
   onClearItem,
+  itemChip = true,
   inputRef,
 }: Props) {
   const text = value.trim()
@@ -61,12 +64,13 @@ export function TurnInput({
       else if (addressee) onClearAddressee?.()
     }
   }
-  const hint = item ? `What do you do with the ${item.name}?` : addressee ? `Say something to ${addressee.name}…` : placeholder
+  // Short enough to stay on one line on a phone (the textarea sizes to its placeholder).
+  const hint = item ? 'What do you do with it?' : addressee ? `Say something to ${addressee.name}…` : placeholder
   return (
     <form onSubmit={send} className="flex flex-col gap-1.5">
-      {(addressee || item) && (
+      {(addressee || (item && itemChip)) && (
         <div className="flex min-w-0 flex-wrap gap-1.5">
-          {item && (
+          {item && itemChip && (
             <Chip testId="using-item" onClear={onClearItem} clearLabel={`Stop using ${item.name}`}>
               Using <strong>{item.name}</strong>
             </Chip>

@@ -10,6 +10,7 @@ import {
 } from '@adventure/shared'
 import { z } from 'zod'
 import type { GeminiProvider, Message } from '../gemini'
+import { MODELS } from '../config/models'
 import { StorytellerError, TAGS, callModel } from './pipeline'
 import { PRESET_STYLES, sanitizeUntrusted } from './prompts'
 
@@ -108,7 +109,7 @@ export async function proposeRecipe(
   const messages: Message[] = [{ role: 'user', parts: [{ text: craftUserPrompt(a, b) }] }]
   let lastError = 'no reply'
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await callModel(gemini, { system, messages, responseJsonSchema: RECIPE_JSON_SCHEMA, temperature: 0.7, maxOutputTokens: 800, tag: TAGS.craft })
+    const res = await callModel(gemini, { model: MODELS.textLite, system, messages, responseJsonSchema: RECIPE_JSON_SCHEMA, temperature: 0.7, maxOutputTokens: 800, tag: TAGS.craft })
     const parsed = parseRecipeReply(res.text)
     if (parsed.ok) return parsed.value
     lastError = parsed.error

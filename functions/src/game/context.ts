@@ -304,6 +304,8 @@ export function buildNarratorContext({ world, input, events, refusals, via = nul
 export function fallbackNarration(events: readonly ResolvedEvent[], refusals: readonly string[] = []): string {
   const lines = narratableEvents(events)
     .filter((e) => e.type !== 'tension_changed')
+    // "combines A and B into C" already says the ingredients went.
+    .filter((e) => !(e.type === 'item_removed' && e.cause === 'crafted'))
     .map((e) => e.summary)
   const speakers = [...new Set(events.flatMap((e) => (e.type === 'character_spoke' ? [e.name] : [])))]
   const all = [...lines, ...refusals.map((r) => `That didn't work: ${r}.`)]

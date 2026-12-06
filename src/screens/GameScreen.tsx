@@ -153,7 +153,8 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
     try {
       const res = await craftItems({ adventureId, itemIdA: a.id, itemIdB: b.id, orientation })
       if (res.status === 'crafted') {
-        setSelection(res.itemId ? { mode: 'use', itemId: res.itemId } : IDLE)
+        // Deselect so the sheet shows the log's craft entry; the new item is one tap away.
+        setSelection(IDLE)
         setSavedAt(clock())
       } else {
         setNotice(res.narration)
@@ -296,14 +297,15 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
         aria-label="Story"
       >
         <div
-          className={`overflow-y-auto overscroll-contain px-4 py-3 ${logOpen ? 'min-h-0 flex-1' : 'max-h-[20dvh] wide:min-h-0 wide:flex-1 wide:max-h-none'}`}
+          className={`min-h-16 overflow-y-auto overscroll-contain px-4 py-3 ${logOpen ? 'flex-1' : 'max-h-[20dvh] wide:flex-1 wide:max-h-none'}`}
         >
           <StoryLog turns={turns} pending={pending?.kind === 'turn' ? pending.label : null} expanded={logOpen} />
         </div>
 
-        <div className="flex shrink-0 flex-col gap-2 border-t border-slate-800 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 wide:bg-slate-950">
-          {/* Controls scroll on short screens (phone in landscape, keyboard open) so the input stays visible. */}
-          <div className="flex max-h-[30dvh] flex-col gap-2 overflow-y-auto overscroll-contain wide:max-h-[45dvh]">
+        {/* The controls may shrink (the log keeps a few lines): status and the item panel scroll on
+            short screens (phone in landscape, keyboard open, item selected) so hotbar and input stay visible. */}
+        <div className="flex min-h-0 flex-col gap-2 border-t border-slate-800 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 wide:bg-slate-950">
+          <div className="flex max-h-[30dvh] min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain wide:max-h-[45dvh]">
             {failure && (
               <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
                 <span className="flex-1">{failure.error.message}</span>
@@ -363,15 +365,17 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
           </div>
           {!ended && (
             <>
-              <ItemPanel
-                hotbar={hotbar}
-                selection={selection}
-                onSelectionChange={setSelection}
-                onAction={(a) => void submitAction(a)}
-                onCombine={(a, b) => void submitCraft(a, b)}
-                inCombat={!!adventure.combat}
-                disabled={busy}
-              />
+              <div className="min-h-0 overflow-y-auto overscroll-contain empty:hidden">
+                <ItemPanel
+                  hotbar={hotbar}
+                  selection={selection}
+                  onSelectionChange={setSelection}
+                  onAction={(a) => void submitAction(a)}
+                  onCombine={(a, b) => void submitCraft(a, b)}
+                  inCombat={!!adventure.combat}
+                  disabled={busy}
+                />
+              </div>
               <Hotbar hotbar={hotbar} selection={selection} onSelectionChange={setSelection} onAction={(a) => void submitAction(a)} disabled={busy} />
               <TurnInput
                 value={text}
@@ -383,6 +387,7 @@ export function GameScreen({ adventureId }: { adventureId: string }) {
                 onClearAddressee={() => setAddresseeId(null)}
                 item={using}
                 onClearItem={() => setSelection(IDLE)}
+                itemChip={false}
                 inputRef={inputRef}
               />
             </>

@@ -127,11 +127,13 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
           ))}
         </ul>
       )}
-      {item.description && <p className="mt-1.5 line-clamp-3 text-[13px] leading-snug text-slate-300">{item.description}</p>}
-      <p className="mt-1.5 text-xs text-amber-100/80">Selected: tap something in the scene, or type what you do with it.</p>
+      {item.description && <p className="mt-1.5 line-clamp-2 text-[13px] wide:line-clamp-3 leading-snug text-slate-300">{item.description}</p>}
+      <p className="mt-1.5 text-xs text-amber-100/80">Tap something in the scene, or type what you do with it.</p>
       {dropping ? (
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Confirm drop">
-          <span className="mr-auto text-sm">Drop it here? It stays on the ground.</span>
+          <span className="mr-auto text-sm">
+            Drop it here?<span className="hidden wide:inline"> It stays on the ground.</span>
+          </span>
           <button type="button" className={small} onClick={() => setConfirmDrop(null)}>
             Keep
           </button>

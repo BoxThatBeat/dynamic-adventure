@@ -2,8 +2,9 @@ import { cloneJson, newRecipe, recipePairKey, type Item, type ItemProposal, type
 import { describe, expect, it } from 'vitest'
 import { demoWorld } from '../../test/fixtures'
 import { turnInputOf } from '../callables/turns'
+import { MODELS } from '../config/models'
 import { MockGemini, type TextRequest } from '../gemini'
-import { buildTurnContext, resolveVia, viaLine } from './context'
+import { buildTurnContext, fallbackNarration, resolveVia, viaLine } from './context'
 import { craftUserPrompt, parseRecipeReply, proposeRecipe } from './crafting'
 import { demoRecipe, demoTextHandler, installDemoStoryteller, parseContext } from './demoStoryteller'
 import { StorytellerError, TAGS, runStoryTurn } from './pipeline'
@@ -87,6 +88,7 @@ describe('crafting replies (M5)', () => {
     mock.queueText(MockGemini.textReply('garbage'), MockGemini.textReply('{"combinable":false,"reason":"They slide apart."}'))
     await expect(proposeRecipe(mock, 'fantasy', a, b)).resolves.toEqual({ refusal: 'They slide apart.' })
     expect(mock.calls.text[0]!.tag).toBe(TAGS.craft)
+    expect(mock.calls.text[0]!.model).toBe(MODELS.textLite) // the cheap text model
     expect(mock.calls.text[0]!.responseJsonSchema).toBeTruthy()
     mock.queueText(MockGemini.textReply('x'), MockGemini.textReply('y'))
     await expect(proposeRecipe(mock, 'fantasy', a, b)).rejects.toBeInstanceOf(StorytellerError)
@@ -140,6 +142,8 @@ describe('typed crafting follows the recipe cache (M5)', () => {
 
   it('an uncached pair keeps the proposal and reports it as a new recipe', async () => {
     const { r } = await craftTurn(async () => null)
+    // Fallback narration names the craft once, not each ingredient as well.
+    expect(fallbackNarration(r.resolution.events)).toBe('Traveller combines Old Hatchet and Coil of Rope into Lashed Axe.')
     expect(hotbar(r.resolution.world).map((i) => i.name)).toContain('Lashed Axe')
     expect(r.newRecipes).toEqual([expect.objectContaining({ pairKey: 'coil-of-rope__old-hatchet', source: 'turn', createdAtMs: 9, result: expect.objectContaining({ name: 'Lashed Axe' }) })])
   })
@@ -149,8 +153,11 @@ describe('demo storyteller items (M5)', () => {
   it('search finds an item, a friendly character gives one, and contexts parse item tags and the selection', async () => {
     const mock = installDemoStoryteller(new MockGemini())
     const w = demoWorld()
+    // The find follows the roll (seeded per world, so this is deterministic either way).
     const found = await runStoryTurn(mock, { world: w, input: 'search the gate', recent: [], orientation: 'portrait' })
-    expect(hotbar(found.resolution.world).map((i) => i.name)).toContain('Rusty Hook')
+    const check = found.resolution.events.find((e) => e.type === 'skill_check')
+    expect(check).toBeDefined()
+    expect(hotbar(found.resolution.world).some((i) => i.name === 'Rusty Hook')).toBe(check?.type === 'skill_check' && check.success)
     const parsed = parseContext(buildTurnContext({ world: w, recent: [], input: 'x', via: resolveVia(w, { kind: 'use', itemId: named(w, 'Tinderbox').id, hotspotId: 'notice-board' }) }))
     expect(parsed.hotbar[0]).toMatchObject({ name: 'Old Hatchet', tags: ['blunt', 'metal'] })
     expect(parsed.using).toEqual({ itemId: named(w, 'Tinderbox').id, target: { kind: 'hotspot', id: 'notice-board' } })

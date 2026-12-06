@@ -146,11 +146,12 @@ describe('GameScreen select-to-use and crafting (M5)', () => {
   it('a selected item is used by the next typed line, a hotspot tap, or Use on a character card', async () => {
     await open()
     await userEvent.click(screen.getByRole('button', { name: 'Coil of Rope' }))
-    expect(screen.getByTestId('using-item')).toHaveTextContent('Using Coil of Rope')
+    expect(screen.getByTestId('item-panel')).toHaveTextContent('Coil of Rope')
+    expect(screen.queryByTestId('using-item')).toBeNull() // the panel shows the selection; no extra chip
     await userEvent.type(screen.getByLabelText('What you do with the Coil of Rope'), 'lasso the chimney{Enter}')
     await waitFor(() => expect(takeTurn).toHaveBeenCalledTimes(1))
     expect(takeTurn.mock.calls[0]![0]).toMatchObject({ text: 'lasso the chimney', via: { kind: 'use', itemId: 'item-1-rope' } })
-    await waitFor(() => expect(screen.queryByTestId('using-item')).toBeNull()) // used: deselected
+    await waitFor(() => expect(screen.queryByTestId('item-panel')).toBeNull()) // used: deselected
 
     await userEvent.click(screen.getByRole('button', { name: 'Coil of Rope' }))
     await userEvent.click(screen.getByRole('button', { name: 'Look for things to examine' }))

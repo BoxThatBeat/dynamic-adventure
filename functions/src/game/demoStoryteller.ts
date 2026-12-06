@@ -247,6 +247,11 @@ function followUp(ctx: Parsed, prev: NonNullable<ReturnType<typeof previousRound
   prev.calls.forEach((c, i) => {
     const res = prev.responses[i]?.response as { status?: string; characterId?: string } | undefined
     if (!res || res.status === 'rejected') return
+    if (c.name === 'skill_check' && c.args.intent === SEARCH_INTENT && c.args.difficulty === 'easy') {
+      const found = searchFind(ctx)
+      const events = (res as { events?: unknown }).events
+      if (found && Array.isArray(events) && events.some((e) => /— success/.test(String(e)))) out.push(call('give_item', { newItem: found }))
+    }
     if (c.name === 'create_room') out.push(call('move', { exitId: String(c.args.fromExitId) }))
     if (c.name === 'spawn_character' && res.characterId) {
       if (c.args.hostile) out.push(call('attack', { attackerId: 'player', targetId: res.characterId, ...weaponArg(ctx) }))
@@ -434,14 +439,8 @@ function firstRound(ctx: Parsed) {
   if (has(input, 'burn', 'smash', 'break')) {
     return [call('scar_room', { description: 'Something here is now broken and scorched.', editPrompt: 'add scorch marks and broken debris; keep everything else identical' })]
   }
-  if (has(input, 'search', 'rummage')) {
-    const held = new Set([...ctx.hotbar.map((h) => h.name), ...ctx.ground.map((g) => g.name)])
-    const found = FINDS.find((f) => !held.has(f.name))
-    return [
-      call('skill_check', { intent: 'search the area carefully', stat: 'wits', difficulty: 'easy' }),
-      ...(found ? [call('give_item', { newItem: found })] : []),
-    ]
-  }
+  // The find comes in round 2, and only if the search succeeded (see followUp).
+  if (has(input, 'search', 'rummage')) return [call('skill_check', { intent: SEARCH_INTENT, stat: 'wits', difficulty: 'easy' })]
   if (has(input, 'look', 'examine', 'inspect', 'investigate', 'listen')) {
     return [call('skill_check', { intent: 'search the area carefully', stat: 'wits', difficulty: 'medium' })]
   }
@@ -449,6 +448,14 @@ function firstRound(ctx: Parsed) {
 }
 
 // ---------------------------------------------------------------- items (M5)
+
+const SEARCH_INTENT = 'search the area carefully'
+
+/** The first find the player has not got yet (and is not lying here). */
+function searchFind(ctx: Parsed) {
+  const held = new Set([...ctx.hotbar.map((h) => h.name), ...ctx.ground.map((g) => g.name)])
+  return FINDS.find((f) => !held.has(f.name))
+}
 
 const FINDS = [
   { name: 'Rusty Hook', description: 'A bent iron hook on a short length of chain.', class: 'tool', tags: ['metal', 'sharp', 'climbing'], spritePrompt: 'a rusty iron grappling hook on a short chain', value: 4 },
