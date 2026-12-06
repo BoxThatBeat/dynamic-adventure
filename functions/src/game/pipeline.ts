@@ -6,6 +6,8 @@ import {
   applyCombatPass,
   applyToolCalls,
   attitudeOf,
+  forceEnding,
+  shouldForceEnding,
   memoryDue,
   noteEncounters,
   mergeResolutions,
@@ -99,6 +101,8 @@ export interface StoryTurnResult {
   memoryUpdated: string[]
   /** Recipes first made by this turn's craft_item calls; the commit stores them if still absent. */
   newRecipes: Recipe[]
+  /** M7: the story ran past PACING.forceEndTurn and the pipeline closed it (bittersweet). */
+  forcedEnding: boolean
 }
 
 /** Rejection codes that are story-relevant (the narrator describes them in-world). */
@@ -177,6 +181,18 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     }
   }
 
+  // M7 safety net: a story still running at PACING.forceEndTurn is closed here (bittersweet); the
+  // narrator then writes the epilogue. The storyteller was warned from the wrap-up turn on.
+  let forcedEnding = false
+  if (shouldForceEnding(current.adventure)) {
+    const closed = forceEnding(current, opts)
+    if (!closed.rejections.length) {
+      acc = mergeResolutions(acc, closed, original)
+      current = closed.world
+      forcedEnding = true
+    }
+  }
+
   // Character memory: note who took part this turn, then fold notes into memory for characters
   // the player has left (or with many notes). The summaries run on the cheap model in parallel
   // with the narrator, so they add no latency; a failed summary keeps the notes for next time.
@@ -192,7 +208,7 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     current = noted.world
   }
   const due = memoryDue(current)
-  const [told, summaries] = await Promise.all([narrate(gemini, current, turn.input, acc, via, crafting.refusals), summariseMemories(gemini, due)])
+  const [told, summaries] = await Promise.all([narrate(gemini, current, turn.input, acc, via, crafting.refusals, forcedEnding), summariseMemories(gemini, due)])
   if (summaries.length) {
     const r = applyToolCalls(
       current,
@@ -211,6 +227,7 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     memoryCalls: due.length,
     memoryUpdated: summaries.map((m) => m.characterId),
     newRecipes: crafting.newRecipes(),
+    forcedEnding,
   }
 }
 
@@ -369,15 +386,17 @@ export async function narrate(
   resolution: Pick<Resolution, 'events' | 'outcomes'>,
   via: ResolvedVia | null = null,
   extraRefusals: readonly string[] = [],
+  forcedEnding = false,
 ): Promise<{ narration: string; failed: boolean }> {
   const refusals = [...storyRefusals(resolution.outcomes), ...extraRefusals]
   try {
     const res = await gemini.generateText({
       system: narratorSystemPrompt(world.adventure.preset),
-      messages: [{ role: 'user', parts: [{ text: buildNarratorContext({ world, input, events: resolution.events, refusals, via }) }] }],
+      messages: [{ role: 'user', parts: [{ text: buildNarratorContext({ world, input, events: resolution.events, refusals, via, forcedEnding }) }] }],
       toolMode: 'none',
       temperature: 0.9,
-      maxOutputTokens: 600,
+      // The final turn's epilogue is longer than a normal turn (see epilogueBrief).
+      maxOutputTokens: world.adventure.status === 'ended' ? 900 : 600,
       tag: TAGS.narrate,
     })
     const text = res.text.trim()

@@ -26,6 +26,11 @@ import { PRESET_STYLES } from './prompts'
  * typed combat actions, and anything else passes the turn. "armour" / "disguise" alters a present
  * character's look ("unmask" restores it); "burn" / "smash" / "flood" scar the room with a
  * different lasting change each time.
+ * Endings (M7): "onward" advances the act when the engine allows it and otherwise raises tension by 10, so
+ * repeating it walks the story through the pacing guards; "finish" (victory), "sacrifice" (bittersweet) and
+ * "too late" / "tragedy" (tragedy) end the story once end_adventure is allowed (before that they act like
+ * "onward"). The final turn's narration is a deterministic epilogue. Defeat comes from dying three times
+ * ("challenge" brings a foe strong enough).
  */
 export function demoTextHandler(req: TextRequest): MockTextReply {
   if (req.tag === TAGS.setup) {
@@ -156,6 +161,8 @@ interface Parsed {
   roomCount: number
   canAdvance: boolean
   canEnd: boolean
+  /** Current act goal ("Act goal: …" in the Story section). */
+  goal: string | null
 }
 
 function firstUserText(messages: readonly Message[]): string {
@@ -224,6 +231,7 @@ export function parseContext(text: string): Parsed {
     roomCount: 1 + (known.match(/room-/g)?.length ?? 0),
     canAdvance: text.includes('advance_act: allowed'),
     canEnd: text.includes('end_adventure: allowed'),
+    goal: /^Act goal: (.+)$/m.exec(text)?.[1]?.trim() ?? null,
   }
 }
 
@@ -355,8 +363,14 @@ function firstRound(ctx: Parsed) {
     }
   }
 
-  if (has(input, 'finish', 'the end') && ctx.canEnd) return [call('end_adventure', { outcome: 'victory', summary: 'The hero prevails.' })]
-  if (has(input, 'onward') && ctx.canAdvance) return [call('advance_act', { reason: 'the player pushes the story onward' })]
+  // Endings (M7): "finish" (victory), "sacrifice" (bittersweet), "too late" / "tragedy" (tragedy). Before the
+  // ending is allowed these push the story on like "onward": advance the act when allowed, else raise tension.
+  const ending = endingFor(input)
+  if (ending && ctx.canEnd) return [call('end_adventure', { outcome: ending, summary: demoEpilogue(ending, ctx.goal) })]
+  if (has(input, 'onward') || ending) {
+    if (ctx.canAdvance) return [call('advance_act', { reason: 'the player pushes the story onward' })]
+    return [call('adjust_tension', { delta: 10, reason: 'the pressure builds' })]
+  }
 
   const named = ctx.exits.find((e) => words.includes(e.id) || words.some((w) => w.length > 3 && e.id.includes(w)))
   const exit = named ?? (has(input, 'back', 'return', 'leave') ? ctx.exits.find((e) => e.explored) : undefined)
@@ -506,6 +520,22 @@ function firstRound(ctx: Parsed) {
   return []
 }
 
+// ---------------------------------------------------------------- endings (M7)
+
+function endingFor(input: string): 'victory' | 'bittersweet' | 'tragedy' | null {
+  if (has(input, 'sacrifice', 'bittersweet')) return 'bittersweet'
+  if (has(input, 'tragedy', 'tragic', 'despair') || input.includes('too late')) return 'tragedy'
+  if (has(input, 'finish', 'victory') || input.includes('the end')) return 'victory'
+  return null
+}
+
+function demoEpilogue(outcome: 'victory' | 'bittersweet' | 'tragedy', goal: string | null): string {
+  const task = goal ? goal.toLowerCase().replace(/[.!?]+$/, '') : 'the last task'
+  if (outcome === 'victory') return `You managed to ${task}. The people you met spoke of it for years, and the road home felt short.`
+  if (outcome === 'bittersweet') return `You managed to ${task}, but not without a price you will carry. Some doors closed behind you for good.`
+  return `You could not ${task} in time. What was lost stays lost, yet the ones who remain remember that someone tried.`
+}
+
 // ---------------------------------------------------------------- combat and scars (M6)
 
 const PARLEY_INTENT = 'talk down'
@@ -640,9 +670,23 @@ export function demoRecipe(first: DemoItem, second: DemoItem) {
 // ---------------------------------------------------------------- narrate
 
 export function demoNarration(text: string): string {
+  if (text.includes('THIS IS THE FINAL TURN')) return demoEpilogueNarration(text)
   const happened = (text.split('What actually happened (in order):')[1] ?? '').split('\n\n')[0] ?? ''
   const lines = [...happened.matchAll(/^- (.+)$/gm)].map((m) => m[1]!).filter((l) => l !== 'Nothing changed.' && !/^Tension /.test(l))
   const refused = [...((text.split('Attempts the rules refused (describe in-story):')[1] ?? '').matchAll(/^- (.+)$/gm))].map((m) => `It doesn't work: ${m[1]}.`)
   const all = [...lines, ...refused]
   return all.length ? all.join(' ') : 'You take a moment. The world waits, quiet and watchful.'
+}
+
+/** The last turn (M7): the resolved moment, the storyteller's ending and the people met. */
+function demoEpilogueNarration(text: string): string {
+  const happened = (text.split('What actually happened (in order):')[1] ?? '').split('\n\n')[0] ?? ''
+  const moment = [...happened.matchAll(/^- (.+)$/gm)]
+    .map((m) => m[1]!)
+    .filter((l) => !/^Tension |^The adventure ends|^Nothing changed/.test(l))
+    .slice(0, 3)
+  const ending = /^The storyteller's ending: (.+)$/m.exec(text)?.[1] ?? ''
+  const met = /^People met along the way: (.+)\.$/m.exec(text)?.[1]
+  const people = met ? `Later you think of ${met.replace(/ \(defeated\)/g, '')}, and of the roads between.` : 'The roads you walked are quiet now.'
+  return [...moment, ending, people, 'The lanterns of memory burn low, and the story closes.'].filter(Boolean).join(' ')
 }

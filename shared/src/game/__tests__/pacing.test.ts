@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PACING, getPacing, runTurn, startTurn, type World } from '../index'
+import { PACING, forceEnding, getPacing, runTurn, shouldForceEnding, startTurn, tensionBand, type World } from '../index'
 import { OPTS, apply, newWorld, patch, types } from './fixtures'
 
 const at = (w: World, fields: Partial<World['adventure']>) => patch(w, (x) => Object.assign(x.adventure, fields))
@@ -80,5 +80,34 @@ describe('tension and acts', () => {
     expect(passive.act).toBe(3)
     // directive is read before the turn starts, so the ending lands one turn after the soft limit
     expect(passive.turn).toBe(PACING.softTurnLimit + 1)
+  })
+
+  it('reports phase, tension band and the wrap-up countdown (M7)', () => {
+    const w = newWorld()
+    expect(getPacing(w.adventure)).toMatchObject({ phase: 'setup', tensionBand: 'calm', wrapUp: false, forcedEndIn: null })
+    expect(getPacing(at(w, { act: 2, tension: 40 }).adventure)).toMatchObject({ phase: 'escalation', tensionBand: 'uneasy' })
+    expect(getPacing(at(w, { act: 3, turn: 20, actStartedTurn: 19, tension: 60 }).adventure)).toMatchObject({ phase: 'climax', tensionBand: 'tense' })
+    expect(getPacing(at(w, { act: 3, turn: 41, actStartedTurn: 20, tension: 90 }).adventure)).toMatchObject({
+      phase: 'resolution',
+      tensionBand: 'dire',
+      wrapUp: true,
+      forcedEndIn: PACING.forceEndTurn - 41,
+    })
+    expect([0, 29, 30, 54, 55, 79, 80, 100].map(tensionBand)).toEqual(['calm', 'calm', 'uneasy', 'uneasy', 'tense', 'tense', 'dire', 'dire'])
+  })
+
+  it('forces a bittersweet ending at the force-end turn, waiting for a fight until the hard limit', () => {
+    const w = newWorld()
+    expect(shouldForceEnding(at(w, { act: 3, turn: PACING.forceEndTurn - 1 }).adventure)).toBe(false)
+    expect(shouldForceEnding(at(w, { act: 3, turn: PACING.forceEndTurn }).adventure)).toBe(true)
+    const fight = { roomId: w.adventure.currentRoomId, round: 1, order: [], turnIndex: 0, enemyIds: [], playerDefending: false, startedTurn: 1 }
+    expect(shouldForceEnding(at(w, { act: 3, turn: PACING.forceEndTurn, combat: fight }).adventure)).toBe(false)
+    expect(shouldForceEnding(at(w, { act: 3, turn: PACING.hardTurnLimit, combat: fight }).adventure)).toBe(true)
+    const r = forceEnding(at(w, { act: 3, turn: PACING.forceEndTurn }), OPTS)
+    expect(r.rejections).toEqual([])
+    expect(r.world.adventure).toMatchObject({ status: 'ended', combat: null, ending: { outcome: 'bittersweet', turn: PACING.forceEndTurn } })
+    expect(r.world.adventure.ending!.summary).toContain(w.adventure.outline.acts[2]!.goal.toLowerCase().replace(/[.!?]+$/, ''))
+    expect(types(r)).toEqual(['adventure_ended'])
+    expect(forceEnding(r.world, OPTS).rejections[0]).toMatchObject({ code: 'adventure_over' })
   })
 })

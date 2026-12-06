@@ -203,7 +203,7 @@ export const TOOL_SCHEMAS = {
   }),
   end_adventure: z.object({
     outcome: z.enum(ENDING_OUTCOMES.filter((o) => o !== 'defeat') as ['victory', 'bittersweet', 'tragedy']),
-    summary: text(1000, 'How the story ends'),
+    summary: text(1000, 'The epilogue: how the final moment resolved and what became of the people and places met (2-4 past-tense sentences)'),
   }),
 } as const
 
@@ -247,7 +247,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     'Change a character\'s trust in the player by at most 20 per call when the player\'s words or deeds would really change how they feel (small talk ±0-5, help or insults ±5-15, life-changing ±15-20).',
   adjust_tension: 'Nudge story tension up or down by at most 10 for dramatic beats.',
   advance_act: 'Move the story to the next act when the current act\'s goal is reached. Rejected if too early.',
-  end_adventure: 'End the story in act 3 once its goal is resolved. Rejected if too early.',
+  end_adventure:
+    'End the story in act 3 in the turn its goal is settled: victory (achieved, little lost), bittersweet (in part or at a real cost) or tragedy (lost). Rejected if too early.',
 }
 
 /** JSON-Schema function declarations for Gemini (M2 passes these as `tools`). */

@@ -817,6 +817,24 @@ export function startTurn(world: World, opts: EngineOptions): Resolution {
   return finish(world, ctx, [outcome])
 }
 
+/**
+ * Close a story that ran past PACING.forceEndTurn without the storyteller ending it (M7). The
+ * ending is bittersweet and names the unfinished act-3 goal; the narrator turns it into the
+ * epilogue. Rejected (no change) if the adventure is already over.
+ */
+export function forceEnding(world: World, opts: EngineOptions): Resolution {
+  const ctx = new Ctx(world, opts.orientation)
+  const outcome = runOne(ctx, 0, 'force_ending', () => {
+    const goal = ctx.adv.outline.acts[2]?.goal?.trim().replace(/[.!?]+$/, '')
+    const who = ctx.adv.player.name
+    const summary = goal
+      ? `The tale draws to a close before the last task (${goal.toLowerCase()}) is wholly settled. ${who} walks on, changed by everything that happened.`
+      : `The tale draws to a close with some threads still loose. ${who} walks on, changed by everything that happened.`
+    endAdventure(ctx, 'bittersweet', summary.slice(0, TEXT_LIMITS.summary))
+  })
+  return finish(world, ctx, [outcome])
+}
+
 /** Merge resolutions produced one after another (events/outcomes concatenated, indices shifted). */
 export function mergeResolutions(first: Resolution, second: Resolution, original: World): Resolution {
   const offset = first.events.length

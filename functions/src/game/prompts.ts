@@ -124,20 +124,33 @@ export function setupUserPrompt(premise: string | undefined): string {
 
 // ---------------------------------------------------------------- orchestrator (takeTurn)
 
+/**
+ * One steer per pacing directive (shared getPacing). Each says what this stretch of the three-act
+ * story is for and what to do with this turn, so the storyteller builds to an ending instead of
+ * wandering (M7).
+ */
 const PACING_GUIDANCE: Record<string, string> = {
-  establish: 'Establish: introduce the place, a character or two and the act-1 hook. Keep danger low and curiosity high.',
-  develop: 'Develop: complications, clues and first real risks. Steer toward the act-1 goal; advance_act when it is reached.',
+  establish:
+    'Act 1, set-up: introduce the place, one or two characters with their own wants, and the hook that points at the act-1 goal. Keep danger low and curiosity high; plant a clue, an item or a person that can matter later.',
+  develop:
+    'Act 1, set-up (closing): complications, clues and the first real risk. Steer every turn toward the act-1 goal; when it is reached (or nearly), call advance_act and let the shift show.',
   escalate:
-    'Escalate: raise stakes, reveal a reversal, introduce stronger opposition. Steer toward the act-2 goal; advance_act when it is reached.',
-  climax: 'Climax: the final confrontation is near. Bring the threads together and make choices matter.',
-  resolve: 'Resolve: the ending is allowed now. When the act-3 goal is settled, call end_adventure with a fitting outcome.',
+    'Act 2, escalation: raise the stakes each turn. Bring a reversal or betrayal, stronger opposition and costs; push tension up (adjust_tension when the stakes really rise). Steer toward the act-2 goal and call advance_act when it is reached.',
+  climax:
+    'Act 3, climax: set up the final confrontation or decisive choice that settles the act-3 goal. Bring back the people, places and items that mattered. No new side quests, no new major characters unless they are the final threat.',
+  resolve:
+    'Act 3, resolution: the ending is allowed now. Play out the final confrontation or choice; as soon as the act-3 goal is settled (won, paid for, or lost), call end_adventure in the same turn with a fitting outcome and an epilogue summary.',
   resolve_now:
-    'Resolve now: the story has run long. Drive straight to the conclusion and call end_adventure this turn or the next.',
+    'Wrap-up: the story has run long. Resolve the climax in this turn and call end_adventure now (next turn at the latest). Do not open anything new.',
 }
 
 export function pacingGuidance(directive: string): string {
   return PACING_GUIDANCE[directive] ?? PACING_GUIDANCE.develop!
 }
+
+/** How the three outcomes the storyteller may choose differ (defeat comes only from dying). */
+export const ENDING_GUIDANCE =
+  'Outcomes: victory = the act-3 goal is achieved and little that mattered was lost; bittersweet = achieved only in part or at a real cost (a sacrifice, a loss, a compromise); tragedy = the goal is lost or achieved too late, but the story still closes with meaning. Choose what the events earned, not what the player asked for. summary = the epilogue in 2-4 past-tense sentences: how the final moment resolved and what became of the people and places met.'
 
 export function orchestratorSystemPrompt(preset: Preset): string {
   const style = PRESET_STYLES[preset]
@@ -209,8 +222,13 @@ You never decide the result of a risky action yourself:
   you put in backgroundPrompt, positioned as described under "Screen" in the context. When the input says the player
   tapped a hotspot or examined a character, respond to that interaction (reveal a clue, a skill_check, an item, a
   reaction).
-- Pacing: follow the pacing guidance. Call advance_act when the current act's goal is reached, end_adventure only in the
-  final act when the story is resolved. If a call is rejected as too early, carry on with the story.
+- Pacing: the story is three acts over about 25-40 player turns and must reach a real ending. Act 1 (set-up, about
+  7-12 turns): the place, the people, the hook and the act-1 goal. Act 2 (escalation, about 9-15 turns): complications,
+  a reversal, stronger opposition, rising tension. Act 3 (climax and resolution, about 4-10 turns): one final
+  confrontation or decisive choice tied to the act-3 goal, then end_adventure. Follow the "Pacing" section of the
+  context every turn: call advance_act once the act's goal is reached; when it says the act changed this turn, open the
+  new act at once; call end_adventure only in act 3 once the climax is settled, in the same turn, with an epilogue
+  summary. A rejected advance or ending just means carry on. Never stall: every turn should move toward the current goal.
 - If the player's request is impossible or against the rules, make no call for it (or a fair check) and let the
   narrator explain. Doing nothing is fine for pure talk or observation.
 - Make at most a handful of calls per turn. When you are done, reply with no further tool calls; your own text is not
@@ -237,6 +255,8 @@ damage, items, movement, dialogue). Describe exactly those results:
   and woke at a checkpoint, tell it as a blackout and waking there.
 - Mention numbers only when they help (e.g. remaining health when hurt). Do not mention dice, rules, tools or ids.
 - 2-5 sentences, at most about 120 words. Plain text, no markdown, no lists, no questions to the player.
+- When the input says this is the final turn, write the epilogue it asks for instead (it may be longer): it is the last
+  thing the player reads.
 
 ${UNTRUSTED_INPUT_RULES}`
 }

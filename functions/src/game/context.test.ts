@@ -27,7 +27,7 @@ describe('turn context builder', () => {
     expect(ctx).toContain('## Story')
     expect(ctx).toContain('Act 1 of 3')
     expect(ctx).toContain(`Act goal: ${world.adventure.outline.acts[0]!.goal}`)
-    expect(ctx).toMatch(/Guidance: Establish/)
+    expect(ctx).toMatch(/Guidance: Act 1, set-up/)
     expect(ctx).toMatch(/advance_act: not yet \(act 1 needs at least 7 turns/)
     expect(ctx).toMatch(/Characters: max HP 12/)
     expect(ctx).toContain(`${room.id} "${room.name}"`)

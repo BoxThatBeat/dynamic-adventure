@@ -1,6 +1,8 @@
 import {
   MAX_DEATHS,
+  PACING,
   PLAYER_ID,
+  attitudeOf,
   budgetFor,
   charactersInRoom,
   currentRoom,
@@ -18,7 +20,7 @@ import {
   type TurnVia,
   type World,
 } from '@adventure/shared'
-import { hotspotGuidance, pacingGuidance, wrapPlayerInput } from './prompts'
+import { ENDING_GUIDANCE, hotspotGuidance, pacingGuidance, wrapPlayerInput } from './prompts'
 
 /**
  * Builds the compact text context the orchestrator sees each turn. Ids are always shown so
@@ -150,6 +152,60 @@ function recentLines(recent: readonly TurnRecord[]): string[] {
   })
 }
 
+const PHASE_LABEL = { setup: 'set-up', escalation: 'escalation', climax: 'climax', resolution: 'climax and resolution' } as const
+
+/**
+ * The "## Pacing" section (M7): the story clock and its window, the act and its phase, tension,
+ * the directive's guidance, what the engine allows, a forced act change that happened at the
+ * start of this turn, the wrap-up countdown, and in act 3 a plan for the climax and ending.
+ * The demo storyteller parses the "advance_act: allowed" / "end_adventure: allowed" lines.
+ */
+export function pacingLines(world: World, startEvents: readonly ResolvedEvent[] = []): string[] {
+  const adv = world.adventure
+  const pacing = getPacing(adv)
+  const out: string[] = ['## Pacing']
+  out.push(
+    `Story clock: turn ${adv.turn}. The whole story should end between turn ${PACING.minTotalTurnsToEnd} and ${PACING.softTurnLimit}; from turn ${PACING.softTurnLimit} wrap up, and at the end of turn ${PACING.forceEndTurn} the story is closed for you.`,
+  )
+  out.push(
+    `Act ${adv.act} of 3 (${PHASE_LABEL[pacing.phase]}), ${pacing.turnsInAct} turns in${pacing.forcedAdvanceIn !== null ? `; this act is forced to end in ${pacing.forcedAdvanceIn} turns` : ''}. Tension ${adv.tension}/100 (${pacing.tensionBand}).`,
+  )
+  const forced = startEvents.find((e) => e.type === 'act_advanced' && e.forced)
+  if (forced?.type === 'act_advanced') {
+    const opened = adv.outline.acts[forced.to - 1]
+    out.push(
+      `THE ACT CHANGED THIS TURN: act ${forced.from} ran out of time, so the story is now in act ${forced.to}${opened ? ` (${opened.title})` : ''}. Open it in this turn's calls: a shift in place, threat or knowledge that fits the new act, bridging any loose end of act ${forced.from} in passing.`,
+    )
+  }
+  if (pacing.wrapUp) {
+    out.push(
+      `WRAP-UP (from turn ${PACING.softTurnLimit}): settle the climax now and call end_adventure this turn or next; ${pacing.forcedEndIn ? `in ${pacing.forcedEndIn} turns` : 'at the end of this turn'} the story is closed for you with a bittersweet ending.`,
+    )
+  }
+  out.push(`Guidance: ${pacingGuidance(pacing.directive)}`)
+  out.push(pacing.canAdvanceAct ? 'advance_act: allowed once the act goal is reached.' : `advance_act: not yet (${pacing.advanceBlockedReason}).`)
+  out.push(pacing.canEnd ? 'end_adventure: allowed when the story is resolved.' : `end_adventure: not yet (${pacing.endBlockedReason}).`)
+  if (adv.act === 3) out.push(...finalActPlan(world, pacing.canEnd))
+  return out
+}
+
+/** Act 3: tie the climax back to the outline and the people met, and say how to end well. */
+function finalActPlan(world: World, canEnd: boolean): string[] {
+  const adv = world.adventure
+  const [a1, a2] = adv.outline.acts
+  const out = ['Final act plan:']
+  if (a1 && a2) out.push(`- Earlier acts: 1 "${a1.title}" (${a1.goal}); 2 "${a2.title}" (${a2.goal}). The climax should pay these off.`)
+  const people = Object.values(world.characters)
+    .filter((c) => c.status !== 'departed')
+    .sort((a, b) => Number(b.role === 'boss') - Number(a.role === 'boss') || Number(b.hostile) - Number(a.hostile) || Math.abs(b.trust) - Math.abs(a.trust) || a.id.localeCompare(b.id))
+    .slice(0, 6)
+    .map((c) => `${c.name} (${c.status === 'defeated' ? 'defeated' : c.hostile ? 'hostile' : attitudeOf(c).word.toLowerCase()})`)
+  if (people.length) out.push(`- People who can matter at the end: ${people.join(', ')}.`)
+  out.push('- Build one final confrontation or decisive choice that settles the act goal, in a fitting place (create it if needed). No new side quests.')
+  if (canEnd) out.push(`- To end: call end_adventure in the turn the act goal is settled. ${ENDING_GUIDANCE}`)
+  return out
+}
+
 export interface TurnContextInput {
   world: World
   /** Oldest first. */
@@ -165,7 +221,6 @@ export interface TurnContextInput {
 
 export function buildTurnContext({ world, recent, startEvents = [], input, orientation = 'landscape', via = null }: TurnContextInput): string {
   const adv = world.adventure
-  const pacing = getPacing(adv)
   const act = adv.outline.acts[adv.act - 1]
   const nextAct = adv.act < 3 ? adv.outline.acts[adv.act] : null
   const b = budgetFor(adv.act)
@@ -184,12 +239,7 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
   }
   if (nextAct) out.push(`Next act (do not rush): ${nextAct.title} — ${nextAct.goal}`)
 
-  out.push('', '## Pacing')
-  out.push(`Turn ${adv.turn}, ${pacing.turnsInAct} turns into act ${adv.act}, tension ${adv.tension}/100.`)
-  out.push(`Guidance: ${pacingGuidance(pacing.directive)}`)
-  out.push(pacing.canAdvanceAct ? 'advance_act: allowed once the act goal is reached.' : `advance_act: not yet (${pacing.advanceBlockedReason}).`)
-  out.push(pacing.canEnd ? 'end_adventure: allowed when the story is resolved.' : `end_adventure: not yet (${pacing.endBlockedReason}).`)
-  if (pacing.forcedAdvanceIn !== null) out.push(`The act will be forced to end in ${pacing.forcedAdvanceIn} turns.`)
+  out.push('', ...pacingLines(world, startEvents))
 
   out.push('', `## Act ${adv.act} limits (the engine clamps above these)`)
   out.push(
@@ -292,9 +342,11 @@ export interface NarratorContextInput {
   /** Rule refusals worth describing in-story. */
   refusals: readonly string[]
   via?: ResolvedVia | null
+  /** M7: the pipeline closed a story that ran too long (the epilogue says so gently). */
+  forcedEnding?: boolean
 }
 
-export function buildNarratorContext({ world, input, events, refusals, via = null }: NarratorContextInput): string {
+export function buildNarratorContext({ world, input, events, refusals, via = null, forcedEnding = false }: NarratorContextInput): string {
   const room = currentRoom(world)
   const present = charactersInRoom(world)
   const p = world.adventure.player
@@ -318,8 +370,36 @@ export function buildNarratorContext({ world, input, events, refusals, via = nul
   out.push('', 'What actually happened (in order):', ...(lines.length || spoken.length ? lines : ['- Nothing changed.']))
   if (spoken.length) out.push('', 'Spoken this turn (already shown to the player in speech bubbles; do not repeat word for word):', ...spoken)
   if (refusals.length) out.push('', 'Attempts the rules refused (describe in-story):', ...refusals.map((r) => `- ${r}`))
-  if (world.adventure.status === 'ended') out.push('', 'This is the final turn: the adventure has ended. Close the story.')
+  if (world.adventure.status === 'ended') out.push('', ...epilogueBrief(world, forcedEnding))
   return out.join('\n')
+}
+
+const OUTCOME_TONE: Record<string, string> = {
+  victory: 'a victory: let it feel earned and warm, with a trace of what it cost',
+  bittersweet: 'bittersweet: something was won and something lost; hold both',
+  tragedy: 'a tragedy: grave and quiet, never cruel; find meaning in it',
+  defeat: 'a defeat: the hero fell for the last time; tell it gently, as the end of a legend',
+}
+
+/** The narrator's brief for the last turn (M7): an epilogue tied to the outline and the people met. */
+export function epilogueBrief(world: World, forced = false): string[] {
+  const adv = world.adventure
+  const ending = adv.ending
+  const outcome = ending?.outcome ?? 'defeat'
+  const met = Object.values(world.characters)
+    .filter((c) => c.status !== 'departed')
+    .sort((a, b) => a.createdTurn - b.createdTurn || a.id.localeCompare(b.id))
+    .slice(0, 6)
+    .map((c) => `${c.name}${c.status === 'defeated' ? ' (defeated)' : ''}`)
+  const goal = adv.outline.acts[2]?.goal
+  return [
+    `THIS IS THE FINAL TURN: the story has ended. The outcome is ${OUTCOME_TONE[outcome] ?? outcome}.`,
+    ...(ending?.summary ? [`The storyteller's ending: ${ending.summary}`] : []),
+    ...(goal ? [`The final goal was: ${goal}.`] : []),
+    ...(met.length ? [`People met along the way: ${met.join(', ')}.`] : []),
+    ...(forced ? ['The story ran out of time before the last thread was tied: close it gracefully anyway.'] : []),
+    'Write the epilogue instead of a normal turn: first this turn\'s resolved final moment, then in a few lines what became of the place and of the people met, then one closing image. Second person, past tense for the aftermath is fine. 4-7 sentences, at most about 180 words.',
+  ]
 }
 
 /** Plain fallback narration from event summaries (used when the narrator call fails). */

@@ -252,7 +252,13 @@ export const PACING = {
   minTotalTurnsToEnd: 25,
   /** From here the pacing directive says to resolve the story now. */
   softTurnLimit: 40,
-  /** From here end_adventure is accepted in any act. */
+  /**
+   * M7: if the story is still running at the end of this turn (and no fight is on), the turn
+   * pipeline closes it itself with a bittersweet ending (forceEnding). The storyteller is warned
+   * from softTurnLimit on, so this is only a safety net for a storyteller that never wraps up.
+   */
+  forceEndTurn: 45,
+  /** From here end_adventure is accepted in any act, and a forced ending ends a fight too. */
   hardTurnLimit: 50,
   /** Tension added by startTurn each story turn. */
   tensionPerTurn: 3,
