@@ -2,7 +2,7 @@ rules_version = '2';
 
 // All writes go through Cloud Functions (Admin SDK bypasses these rules).
 // Clients may only read: their own adventures (+ every subcollection) and the global
-// asset / recipe caches. Owner field name: `ownerUid` (OWNER_FIELD in shared/src/firestore.ts).
+// asset / recipe / theme caches. Owner field name: `ownerUid` (OWNER_FIELD in shared/src/firestore.ts).
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
@@ -31,6 +31,12 @@ service cloud.firestore {
     }
 
     match /recipes/{recipeId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    // Character themes (M9): global cache like assets; the client listens for a theme to be ready.
+    match /themes/{themeId} {
       allow read: if signedIn();
       allow write: if false;
     }

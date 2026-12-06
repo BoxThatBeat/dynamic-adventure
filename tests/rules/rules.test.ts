@@ -31,9 +31,11 @@ beforeAll(async () => {
     await setDoc(doc(db, 'users/alice/private/settings'), { voice: { characters: true } })
     await setDoc(doc(db, 'users/alice/other/x'), { secret: true })
     await setDoc(doc(db, 'ttsClips/t1'), { status: 'ready', url: 'u' })
+    await setDoc(doc(db, 'themes/th1'), { status: 'ready' })
     await setDoc(doc(db, 'somethingNew/x'), { a: 1 })
     await uploadString(ref(ctx.storage(), 'assets/h1.png'), 'png')
     await uploadString(ref(ctx.storage(), 'assets/tts/t1.mp3'), 'mp3')
+    await uploadString(ref(ctx.storage(), 'assets/themes/th1.mp3'), 'mp3')
     await uploadString(ref(ctx.storage(), 'asset-sources/h1'), 'raw model output')
   })
 })
@@ -108,6 +110,21 @@ describe('firestore rules, final layout (M8)', () => {
     await assertFails(setDoc(doc(alice, 'ttsClips/t2'), { status: 'ready' }))
     await assertFails(getDoc(doc(alice, 'somethingNew/x')))
     await assertFails(setDoc(doc(alice, 'somethingNew/y'), {}))
+  })
+
+  it('signed-in players read the theme cache; nobody writes it; anonymous callers cannot read it (M9)', async () => {
+    const alice = env.authenticatedContext('alice').firestore()
+    await assertSucceeds(getDoc(doc(alice, 'themes/th1')))
+    await assertFails(setDoc(doc(alice, 'themes/th2'), { status: 'ready' }))
+    await assertFails(setDoc(doc(alice, 'themes/th1'), { status: 'pending' }, { merge: true }))
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), 'themes/th1')))
+    // the allowance counters stay server-only (read through the getAllowances callable)
+    await assertFails(getDoc(doc(alice, 'users/alice')))
+  })
+
+  it('theme files under assets/themes/ are public-read and not client-writable (M9)', async () => {
+    await assertSucceeds(getBytes(ref(env.unauthenticatedContext().storage(), 'assets/themes/th1.mp3')))
+    await assertFails(uploadString(ref(env.authenticatedContext('alice').storage(), 'assets/themes/evil.mp3'), 'x'))
   })
 
   it('anonymous callers read nothing at all', async () => {
