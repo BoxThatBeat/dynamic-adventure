@@ -30,7 +30,8 @@ function audioProbe() {
   w.__audio = { plays: [], ended: [], errors: [], lastTheme: null }
   const original = HTMLMediaElement.prototype.play
   HTMLMediaElement.prototype.play = function play(this: HTMLMediaElement) {
-    const src = this.currentSrc || this.src
+    // src, not currentSrc: right after `el.src = url` currentSrc still names the previous clip.
+    const src = this.src
     // The engine's unlock trick plays a silent data: URI; only real clips count.
     if (src && !src.startsWith('data:')) {
       const entry: AudioPlay = { kind: src.includes('themes') ? 'theme' : 'voice', src }
@@ -39,7 +40,7 @@ function audioProbe() {
       this.addEventListener('ended', () => w.__audio.ended.push(entry), { once: true })
     }
     const p = original.call(this)
-    p?.catch?.((e: unknown) => w.__audio.errors.push(String(e)))
+    if (src && !src.startsWith('data:')) p?.catch?.((e: unknown) => w.__audio.errors.push(String(e)))
     return p
   }
 }
