@@ -7,7 +7,9 @@ import {
   PingResponseSchema,
   PlayerActionResponseSchema,
   RetryAssetResponseSchema,
+  SpeakLineResponseSchema,
   TakeTurnResponseSchema,
+  UpdateSettingsResponseSchema,
   type CallableName,
   type CraftItemsRequest,
   type CraftItemsResponse,
@@ -26,6 +28,10 @@ import {
   type RetryAssetResponse,
   type TakeTurnRequest,
   type TakeTurnResponse,
+  type SpeakLineRequest,
+  type SpeakLineResponse,
+  type UpdateSettingsRequest,
+  type UpdateSettingsResponse,
 } from '@adventure/shared'
 import { httpsCallable } from 'firebase/functions'
 import { functions } from './firebase'
@@ -68,3 +74,10 @@ export const retryAsset = (request: RetryAssetRequest): Promise<RetryAssetRespon
 /** Crafting may ask the model on a recipe-cache miss: same timeout as story calls. */
 export const craftItems = (request: CraftItemsRequest): Promise<CraftItemsResponse> =>
   invoke(CALLABLES.craftItems, CraftItemsResponseSchema, request, LLM_TIMEOUT_MS)
+
+/** Voice clip for a line or narration already in the log (M8). */
+export const speakLine = (request: SpeakLineRequest): Promise<SpeakLineResponse> => invoke(CALLABLES.speakLine, SpeakLineResponseSchema, request, 60_000)
+
+/** Change player settings (M8); returns the complete stored settings. */
+export const updateSettings = (request: UpdateSettingsRequest): Promise<UpdateSettingsResponse> =>
+  invoke(CALLABLES.updateSettings, UpdateSettingsResponseSchema, request)

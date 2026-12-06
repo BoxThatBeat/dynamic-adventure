@@ -10,12 +10,13 @@ import {
   type Character,
   type TurnVia,
 } from '@adventure/shared'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { craftItems, ensureOrientation, playerAction, takeTurn } from '../api'
 import { Spinner } from '../components/Spinner'
 import { CombatControls } from '../components/combat/CombatControls'
 import { DeathScreen, FightOverCard } from '../components/combat/CombatOutcome'
-import { EndingFlow, type EndView } from '../components/ending/EndingFlow'
+import type { EndView } from '../components/ending/EndingFlow'
+import { SoundMenu } from '../components/SoundMenu'
 import { CombatOverlay, HP_PLATE_LIFT } from '../components/combat/CombatOverlay'
 import { HpBar } from '../components/combat/HpBar'
 import { PlayerPanel } from '../components/game/PlayerPanel'
@@ -34,12 +35,16 @@ import { useObscuredInsets } from '../components/scene/useObscuredInsets'
 import { btn } from '../components/ui'
 import { useAdventureLive } from '../hooks/useAdventureLive'
 import { useFreshEntry } from '../hooks/useFreshEntry'
+import { useVoiceReader } from '../hooks/useVoiceReader'
 import { activeEnemies, attackWeapon, combatEnding, deathNotice, healingItems, hitFeedback, newestEntry, pickTarget, turnOrder } from '../lib/combat'
 import { currentSpeech } from '../lib/dialogue'
 import { toCallError, type CallError } from '../lib/errors'
 import { IDLE, pruneSelection, usingItem, type HotbarSelection } from '../lib/hotbarSelection'
 import { useOrientation } from '../lib/orientation'
 import { useNow } from '../lib/time'
+
+// The end screen and postcard (canvas drawing) load only when an adventure has ended (M8 code-split).
+const EndingFlow = lazy(() => import('../components/ending/EndingFlow').then((m) => ({ default: m.EndingFlow })))
 
 const LOG_PREF_KEY = 'fyoa.logOpen'
 /** Matches the server's TURN_LOCK_TTL_MS: an older lock is abandoned and no longer blocks input. */
@@ -115,6 +120,15 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const [endView, setEndView] = useState<EndView>(openPostcard ? 'postcard' : 'ending')
   const enemyIds = useMemo(() => new Set(enemies.map((e) => e.id)), [enemies])
   const charNames = useMemo(() => Object.fromEntries([...characters, ...fallen].map((c) => [c.id, c.name])), [characters, fallen])
+  // M8 character voices: new lines are read aloud in order (a brand-new adventure's opening too).
+  const [openedFresh] = useState(() => ({ at: Date.now() }))
+  const voice = useVoiceReader({
+    adventureId,
+    turns,
+    ready: live.status === 'ready' && !!adventure,
+    roomId: room?.id ?? null,
+    readOpening: !!adventure && adventure.logSeq === 1 && openedFresh.at - adventure.updatedAtMs < 120_000,
+  })
 
   useEffect(() => localStorage.setItem(LOG_PREF_KEY, String(logOpen)), [logOpen])
   // A weapon picked for a fight is not meant for the next typed line: entering or leaving a fight
@@ -245,6 +259,9 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
 
   const ended = adventure.status === 'ended'
   const otherTabBusy = !pending && !!adventure.lock && now - adventure.lock.startedAtMs < TURN_LOCK_TTL_MS
+  // A lock older than its TTL was left by a server that stopped mid-turn (M8 stuck-state recovery):
+  // it no longer blocks anything; say so and offer the input again.
+  const abandoned = !pending && !failure && !adventure.lastError && !!adventure.lock && !otherTabBusy ? adventure.lock : null
   const busy = !!pending || otherTabBusy
   const serverError = !failure && !pending && adventure.lastError ? adventure.lastError : null
   const player = adventure.player
@@ -317,6 +334,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
             <span className="hidden sm:inline">Look</span>
           </button>
         )}
+        <SoundMenu note={voice.limitNote} playing={!!voice.playingKey} onStop={voice.stop} />
         <button type="button" className={btn.ghost} aria-pressed={logOpen} onClick={() => setLogOpen((v) => !v)}>
           {logOpen ? 'Hide log' : 'Show log'}
         </button>
@@ -362,6 +380,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
               slotOf={slotOf}
               insets={insets}
               onReply={talkTo}
+              voice={voice.enabled ? { playingKey: voice.playingKey, onPlay: voice.play, onStop: voice.stop } : undefined}
               onDismiss={(key) => setDismissed((d) => new Set(d).add(key))}
             />
           )}
@@ -396,7 +415,13 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
         <div
           className={`min-h-16 overflow-y-auto overscroll-contain px-4 py-3 ${logOpen ? 'flex-1' : 'max-h-[20dvh] wide:flex-1 wide:max-h-none'}`}
         >
-          <StoryLog turns={turns} pending={pending?.kind === 'turn' ? pending.label : null} expanded={logOpen} names={charNames} />
+          <StoryLog
+            turns={turns}
+            pending={pending?.kind === 'turn' ? pending.label : null}
+            expanded={logOpen}
+            names={charNames}
+            earlier={live.hasEarlier ? { status: live.earlierStatus, load: live.loadEarlier } : null}
+          />
         </div>
 
         {/* The controls may shrink (the log keeps a few lines): status and the item panel scroll on
@@ -421,6 +446,18 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
                 <button type="button" className={btn.secondary} onClick={() => void submitTurn(serverError.input)}>
                   Retry
                 </button>
+              </div>
+            )}
+            {abandoned && !ended && (
+              <div role="status" className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-100">
+                <span className="flex-1">
+                  {abandoned.kind === 'turn' ? `“${abandoned.input}” didn't finish: the server stopped while working on it. Nothing was saved.` : "Your last action didn't finish. Nothing was saved."}
+                </span>
+                {abandoned.kind === 'turn' && abandoned.input && (
+                  <button type="button" className={btn.secondary} onClick={() => void submitTurn(abandoned.input)}>
+                    Try again
+                  </button>
+                )}
               </div>
             )}
             {notice && (
@@ -540,7 +577,11 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
       </section>
 
       {showDeath && death && <DeathScreen notice={death} roomName={room?.name ?? null} onContinue={dismissEntry} />}
-      {ended && <EndingFlow adventureId={adventureId} adventure={adventure} turns={turns} view={endView} onView={setEndView} />}
+      {ended && (
+        <Suspense fallback={null}>
+          <EndingFlow adventureId={adventureId} adventure={adventure} turns={turns} view={endView} onView={setEndView} />
+        </Suspense>
+      )}
     </div>
   )
 }

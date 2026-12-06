@@ -1,6 +1,7 @@
 import type { TurnRecord } from '@adventure/shared'
 import { useEffect, useMemo, useRef } from 'react'
 import { characterNames, makeNameOf, speechOf, type NameOf } from '../../lib/dialogue'
+import { prefersReducedMotion } from '../../lib/motion'
 import { Spinner } from '../Spinner'
 import { DiceResults } from './DiceResults'
 
@@ -12,6 +13,8 @@ interface Props {
   expanded: boolean
   /** Names of characters known from live state (present and fallen), for the dice log. */
   names?: Record<string, string>
+  /** Older entries can be loaded (M8 log paging). */
+  earlier?: { status: 'idle' | 'loading' | 'error'; load: () => void } | null
 }
 
 /** Engine summaries worth listing under "What happened" (image bookkeeping is not story). */
@@ -70,17 +73,24 @@ function Entry({ t, names, nameOf }: { t: TurnRecord; names: Record<string, stri
   )
 }
 
-export function StoryLog({ turns, pending, expanded, names: liveNames }: Props) {
+export function StoryLog({ turns, pending, expanded, names: liveNames, earlier }: Props) {
   const endRef = useRef<HTMLLIElement>(null)
   const shown = expanded ? turns : turns.slice(-1)
   const last = turns.at(-1)?.n
   const names = useMemo(() => ({ ...characterNames(turns), ...liveNames }), [turns, liveNames])
   const nameOf = useMemo(() => makeNameOf(names), [names])
   useEffect(() => {
-    endRef.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' })
+    endRef.current?.scrollIntoView?.({ block: 'end', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
   }, [last, pending, expanded])
   return (
     <ol className="flex flex-col gap-4" aria-label="Story log" aria-live="polite">
+      {expanded && earlier && (
+        <li className="flex justify-center">
+          <button type="button" className="min-h-10 rounded-full px-3 text-sm text-amber-300 underline-offset-2 hover:underline disabled:opacity-60" disabled={earlier.status === 'loading'} onClick={earlier.load}>
+            {earlier.status === 'loading' ? 'Loading earlier entries…' : earlier.status === 'error' ? 'Could not load earlier entries. Try again' : 'Show earlier entries'}
+          </button>
+        </li>
+      )}
       {shown.map((t) => (
         <Entry key={t.n} t={t} names={names} nameOf={nameOf} />
       ))}

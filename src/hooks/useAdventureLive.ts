@@ -10,8 +10,8 @@ import {
   type Room,
   type TurnRecord,
 } from '@adventure/shared'
-import { collection, doc, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore'
-import { useEffect, useState } from 'react'
+import { collection, doc, getDocs, limit, onSnapshot, orderBy, query, startAfter, where } from 'firebase/firestore'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { db } from '../firebase'
 
 /** Log entries kept live in the story log. */
@@ -26,8 +26,25 @@ export interface AdventureLive {
   characters: Character[]
   /** Characters defeated in the current room (drawn where they fell, M6). */
   fallen: Character[]
-  /** Oldest first. */
+  /** Oldest first: earlier pages the player loaded, then the live window. */
   turns: TurnRecord[]
+  /** Older log entries exist before `turns[0]`. */
+  hasEarlier: boolean
+  earlierStatus: 'idle' | 'loading' | 'error'
+  /** Load the previous page of the log (one-off read, not a listener). */
+  loadEarlier: () => void
+}
+
+/** Log entries per "Show earlier" page. */
+export const LOG_PAGE = 40
+
+function parseTurns(docs: { data(): unknown }[]): TurnRecord[] {
+  const list: TurnRecord[] = []
+  for (const d of docs) {
+    const parsed = TurnRecordSchema.safeParse(d.data())
+    if (parsed.success) list.push(parsed.data)
+  }
+  return list
 }
 
 /**
@@ -42,6 +59,8 @@ export function useAdventureLive(adventureId: string): AdventureLive {
   const [characters, setCharacters] = useState<Character[]>([])
   const [fallen, setFallen] = useState<Character[]>([])
   const [turns, setTurns] = useState<TurnRecord[]>([])
+  const [earlier, setEarlier] = useState<TurnRecord[]>([])
+  const [earlierStatus, setEarlierStatus] = useState<AdventureLive['earlierStatus']>('idle')
   const roomId = adventure?.currentRoomId ?? null
 
   // GameScreen is keyed by adventureId, so state starts fresh for each adventure.
@@ -71,14 +90,7 @@ export function useAdventureLive(adventureId: string): AdventureLive {
     )
     const unsubTurns = onSnapshot(
       query(collection(db, COLLECTIONS.adventures, adventureId, ADVENTURE_SUBCOLLECTIONS.turns), orderBy('n', 'desc'), limit(LOG_WINDOW)),
-      (snap) => {
-        const list: TurnRecord[] = []
-        for (const d of snap.docs) {
-          const parsed = TurnRecordSchema.safeParse(d.data())
-          if (parsed.success) list.push(parsed.data)
-        }
-        setTurns(list.reverse())
-      },
+      (snap) => setTurns(parseTurns(snap.docs).reverse()),
       fail,
     )
     return () => {
@@ -90,10 +102,16 @@ export function useAdventureLive(adventureId: string): AdventureLive {
   useEffect(() => {
     if (!roomId) return
     const base = [db, COLLECTIONS.adventures, adventureId] as const
+    // A listener error (lost permission, deleted save) shows the error screen with a way back.
+    const fail = (err: Error) => {
+      console.warn('room listener failed', err)
+      setError(err.message)
+      setStatus('error')
+    }
     const unsubRoom = onSnapshot(doc(...base, ADVENTURE_SUBCOLLECTIONS.rooms, roomId), (snap) => {
       const parsed = RoomSchema.safeParse(snap.data())
       setRoom(parsed.success ? parsed.data : null)
-    })
+    }, fail)
     const unsubChars = onSnapshot(query(collection(...base, ADVENTURE_SUBCOLLECTIONS.characters), where('roomId', '==', roomId)), (snap) => {
       const list: Character[] = []
       const down: Character[] = []
@@ -104,12 +122,45 @@ export function useAdventureLive(adventureId: string): AdventureLive {
       }
       setCharacters(list.sort((a, b) => a.id.localeCompare(b.id)))
       setFallen(down.sort((a, b) => a.id.localeCompare(b.id)))
-    })
+    }, fail)
     return () => {
       unsubRoom()
       unsubChars()
     }
   }, [adventureId, roomId])
 
-  return { status, error, adventure, room: room && room.id === roomId ? room : null, characters, fallen, turns }
+  const all = useMemo(() => {
+    const live = new Set(turns.map((t) => t.n))
+    return [...earlier.filter((t) => !live.has(t.n)), ...turns]
+  }, [earlier, turns])
+  const oldest = all[0]?.n ?? 0
+
+  const loadEarlier = useCallback(() => {
+    if (oldest <= 0 || earlierStatus === 'loading') return
+    setEarlierStatus('loading')
+    getDocs(query(collection(db, COLLECTIONS.adventures, adventureId, ADVENTURE_SUBCOLLECTIONS.turns), orderBy('n', 'desc'), startAfter(oldest), limit(LOG_PAGE))).then(
+      (snap) => {
+        const page = parseTurns(snap.docs).reverse()
+        setEarlier((cur) => [...page, ...cur])
+        setEarlierStatus('idle')
+      },
+      (err: unknown) => {
+        console.warn('could not load earlier log entries', err)
+        setEarlierStatus('error')
+      },
+    )
+  }, [adventureId, oldest, earlierStatus])
+
+  return {
+    status,
+    error,
+    adventure,
+    room: room && room.id === roomId ? room : null,
+    characters,
+    fallen,
+    turns: all,
+    hasEarlier: oldest > 0,
+    earlierStatus,
+    loadEarlier,
+  }
 }

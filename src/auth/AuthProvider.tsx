@@ -1,10 +1,8 @@
-import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut as fbSignOut } from 'firebase/auth'
+import { getRedirectResult, onAuthStateChanged, signOut as fbSignOut } from 'firebase/auth'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { auth } from '../firebase'
 import { AuthContext, type AuthState, type AuthUser } from './authContext'
-
-const provider = new GoogleAuthProvider()
-provider.setCustomParameters({ prompt: 'select_account' })
+import { IGNORED_AUTH_ERRORS, signInErrorText, signInWithGoogle } from './signIn'
 
 /** Google sign-in only (see .planning/README.md). */
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -30,6 +28,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  // A redirect sign-in comes back here: surface its error, if any.
+  useEffect(() => {
+    getRedirectResult(auth).catch((err: { code?: string; message?: string }) => {
+      if (err.code && IGNORED_AUTH_ERRORS.has(err.code)) return
+      setError(signInErrorText(err.code, err.message ?? String(err)))
+    })
+  }, [])
+
   const value = useMemo<AuthState>(
     () => ({
       user,
@@ -37,13 +43,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       error,
       signIn: async () => {
         setError(null)
-        try {
-          await signInWithPopup(auth, provider)
-        } catch (err) {
-          const code = (err as { code?: string }).code
-          if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return
-          setError(err instanceof Error ? err.message : String(err))
-        }
+        setError(await signInWithGoogle(auth))
       },
       signOut: () => fbSignOut(auth),
     }),

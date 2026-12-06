@@ -19,6 +19,8 @@ vi.mock('../api', () => ({
   playerAction: (req: unknown) => playerAction(req),
   ensureOrientation: vi.fn<() => Promise<{ changed: boolean }>>(async () => ({ changed: false })),
   retryAsset: vi.fn<() => Promise<never>>(),
+  speakLine: vi.fn<() => Promise<unknown>>(async () => ({ status: 'unavailable', url: null, cached: false, resetsAtMs: null })),
+  updateSettings: vi.fn<() => Promise<never>>(),
 }))
 
 const room: Room = {
@@ -309,7 +311,7 @@ describe('GameScreen combat (M6)', () => {
     fight({ combat: null, status: 'ended', ending: { outcome: 'defeat', summary: 'Lost in the dark.', turn: 5 } })
     live.turns = [turnRecord(5, { events: [{ type: 'adventure_ended', summary: '', outcome: 'defeat', epilogue: 'Lost in the dark.', turn: 5 }], narration: 'You fall, and the dark keeps you.' })]
     await open()
-    const end = screen.getByTestId('ending-screen')
+    const end = await screen.findByTestId('ending-screen')
     expect(end).toHaveAttribute('data-outcome', 'defeat')
     expect(screen.getByTestId('end-title')).toHaveTextContent('Defeated')
     expect(screen.getByTestId('epilogue')).toHaveTextContent('You fall, and the dark keeps you.')
@@ -329,7 +331,7 @@ describe('GameScreen combat (M6)', () => {
   it('a finished save opened from the saves screen on its postcard', async () => {
     fight({ combat: null, status: 'ended', ending: { outcome: 'victory', summary: 'The bell rang.', turn: 30 } })
     render(<GameScreen adventureId="adv-1" openPostcard />)
-    expect(screen.getByTestId('postcard-dialog')).toBeInTheDocument()
+    expect(await screen.findByTestId('postcard-dialog')).toBeInTheDocument()
     expect(screen.queryByTestId('ending-screen')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Close postcard' }))
     expect(screen.getByTestId('ending-screen')).toHaveAttribute('data-outcome', 'victory')

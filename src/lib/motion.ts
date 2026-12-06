@@ -15,3 +15,8 @@ const snapshot = () => (typeof window !== 'undefined' && !!window.matchMedia && 
 export function usePrefersReducedMotion(): boolean {
   return useSyncExternalStore(subscribe, snapshot, () => false)
 }
+
+/** One-off check (event handlers, effects). */
+export function prefersReducedMotion(): boolean {
+  return snapshot()
+}

@@ -18,6 +18,8 @@ interface Props {
   onDismiss: (key: string) => void
   /** Px to lift every anchor above the head (M6: clears the enemy HP plates in a fight). */
   headLift?: number
+  /** Character voices (M8): play/stop per bubble. Absent when voices are off. */
+  voice?: { playingKey: string | null; onPlay: (line: SpeechLine) => void; onStop: () => void }
 }
 
 /**
@@ -26,7 +28,7 @@ interface Props {
  * pushed apart when several characters speak. Long lines are clamped to three lines (tap to
  * read all); each bubble has Reply (address that character) and dismiss.
  */
-export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headLift = 0 }: Props) {
+export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headLift = 0, voice }: Props) {
   const geometry = useSceneGeometry()
   const { heights, ref } = useMeasuredHeights()
   const [pinned, setPinned] = useState<string | null>(null)
@@ -97,6 +99,7 @@ export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headL
             maxTextHeight={visibleHeight - 64}
             onToggle={() => setExpanded((e) => (e === l.key ? null : l.key))}
             onReply={() => onReply(l.characterId)}
+            voice={voice ? { playing: voice.playingKey === l.key, toggle: () => (voice.playingKey === l.key ? voice.onStop() : voice.onPlay(l)) } : undefined}
             onDismiss={() => {
               if (expanded === l.key) setExpanded(null)
               onDismiss(l.key)
@@ -120,9 +123,10 @@ interface BubbleProps {
   onToggle: () => void
   onReply: () => void
   onDismiss: () => void
+  voice?: { playing: boolean; toggle: () => void }
 }
 
-function Bubble({ boxRef, line, style, tailX, lines, expanded, maxTextHeight, onToggle, onReply, onDismiss }: BubbleProps) {
+function Bubble({ boxRef, line, style, tailX, lines, expanded, maxTextHeight, onToggle, onReply, onDismiss, voice }: BubbleProps) {
   const [overflowing, setOverflowing] = useState(false)
   const canToggle = overflowing || expanded
   const text = (
@@ -153,6 +157,20 @@ function Bubble({ boxRef, line, style, tailX, lines, expanded, maxTextHeight, on
           {line.name}
           {line.toName && <span className="font-normal text-slate-600"> → {line.toName}</span>}
         </h3>
+        {voice && (
+          <button
+            type="button"
+            onClick={voice.toggle}
+            className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-700 ${voice.playing ? 'bg-amber-900 text-amber-50' : 'text-amber-900 hover:bg-black/5'}`}
+            aria-label={voice.playing ? `Stop ${line.name}'s voice` : `Play ${line.name}'s voice`}
+            aria-pressed={voice.playing}
+            data-testid="bubble-voice"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">
+              {voice.playing ? <rect x="6" y="6" width="12" height="12" rx="1.5" /> : <path d="M8 5.5v13l11-6.5z" />}
+            </svg>
+          </button>
+        )}
         <button
           type="button"
           onClick={onReply}

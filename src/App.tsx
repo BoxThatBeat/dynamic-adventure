@@ -1,16 +1,55 @@
+import { lazy, Suspense } from 'react'
 import { AuthGate } from './auth/AuthGate'
+import { useAuth } from './auth/authContext'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { OfflineBanner } from './components/OfflineBanner'
+import { Spinner } from './components/Spinner'
 import { useRoute } from './lib/route'
-import { GameScreen } from './screens/GameScreen'
-import { NewGameScreen } from './screens/NewGameScreen'
+import { AudioBridge } from './settings/AudioBridge'
+import { SettingsProvider } from './settings/SettingsProvider'
 import { SavesScreen } from './screens/SavesScreen'
 
-export default function App() {
-  const route = useRoute()
+// Code-split (M8): the game screen (scene, combat, postcards) and the new-game form load on demand,
+// so the saves screen (the signed-in home) starts fast on a phone.
+const GameScreen = lazy(() => import('./screens/GameScreen').then((m) => ({ default: m.GameScreen })))
+const NewGameScreen = lazy(() => import('./screens/NewGameScreen').then((m) => ({ default: m.NewGameScreen })))
+
+function Loading() {
   return (
-    <AuthGate>
+    <main className="flex min-h-dvh items-center justify-center gap-2 text-slate-400" aria-busy="true">
+      <Spinner /> Loading…
+    </main>
+  )
+}
+
+function Screens() {
+  const route = useRoute()
+  const { user } = useAuth()
+  return (
+    <SettingsProvider uid={user!.uid}>
+      <AudioBridge />
       <div className="min-h-dvh bg-slate-950 text-slate-100">
-        {route.name === 'play' ? <GameScreen key={route.adventureId} adventureId={route.adventureId} openPostcard={!!route.postcard} /> : route.name === 'new' ? <NewGameScreen /> : <SavesScreen />}
+        <Suspense fallback={<Loading />}>
+          {route.name === 'play' ? (
+            <GameScreen key={route.adventureId} adventureId={route.adventureId} openPostcard={!!route.postcard} />
+          ) : route.name === 'new' ? (
+            <NewGameScreen />
+          ) : (
+            <SavesScreen />
+          )}
+        </Suspense>
       </div>
-    </AuthGate>
+    </SettingsProvider>
+  )
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <OfflineBanner />
+      <AuthGate>
+        <Screens />
+      </AuthGate>
+    </ErrorBoundary>
   )
 }
