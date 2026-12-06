@@ -106,6 +106,10 @@ aspect `9:16`/`16:9`; sprites/icons have `orientation: null`. No resolution logi
 - Spawning a hostile character does not start combat; the model must call `attack` (ambush) or the player attacks.
 - M3: consume `imageRequestsOf(events)`; compute the hash from kind/prompt/artStyle/orientation/parent asset id
   (`assetIdAt(world, request.parent)`), then `withAssetId(world, request.target, hash)` and persist.
+- Saves (plan commit c52e4d3): `MAX_SAVES = 5` is exported from `shared/src/config.ts`. A save slot can show `adventure.title`,
+  `preset`, `act`, `turn`, `updatedAtMs` (the engine never sets timestamps; M2 sets `updatedAtMs` on each write) and the current
+  room's `currentBackgroundTarget(room, orientation)` asset as thumbnail. Every engine call returns the full new world, so
+  auto-saving after each turn/craft/drop/combat action is one write of `adventure` + `changed` docs.
 - M5: `applyPlayerAction({ kind: 'craft', itemIdA, itemIdB, result })` with the LLM's (or cached `Recipe`'s) result; key the cache
   with `recipePairKey` (also present on the `item_crafted` event).
 - M6: combat UI drives `applyPlayerAction` combat kinds; `adventure.combat.order/turnIndex/round` and `attack` / `damaged` events

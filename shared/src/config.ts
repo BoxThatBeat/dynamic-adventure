@@ -16,3 +16,6 @@ export const EMULATOR_PORTS = {
 
 /** Project id used for all local emulator runs ("demo-" prefix = never touches real resources). */
 export const EMULATOR_PROJECT_ID = 'demo-dynamic-adventure'
+
+/** Saved games (adventure documents, finished ones included) a player may keep. Enforced by createAdventure (M2). */
+export const MAX_SAVES = 5
