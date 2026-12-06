@@ -59,6 +59,9 @@ export function HotspotLayer({ hotspots, revealed, disabled, onActivate, topInse
     <div ref={layerRef} data-testid="hotspot-layer" className="absolute inset-0">
       {items.map(({ h, box, hit }) => {
         const shown = revealed || armed === h.id || hovered === h.id
+        // Every label at once (Look, or "always outlined"): short labels that fit their own box,
+        // so neighbours do not overlap; the full action shows on hover / focus.
+        const compact = revealed && hovered !== h.id && armed !== h.id
         const action = usingItem ? itemUseText(usingItem, { label: h.label }) : hotspotActionText(h)
         const verb = usingItem ? `Use ${usingItem} on` : hotspotVerb(h.kind)
         const labelAbove = box.top - 30 > topInset
@@ -92,10 +95,10 @@ export function HotspotLayer({ hotspots, revealed, disabled, onActivate, topInse
             {shown && (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute z-10 whitespace-nowrap rounded-full bg-slate-950/85 px-2.5 py-1 text-xs font-semibold text-amber-100 shadow"
-                style={{ ...align, ...(labelAbove ? { bottom: hit.top + hit.height - box.top + 4 } : { top: box.top - hit.top + box.height + 4 }) }}
+                className={`pointer-events-none absolute z-10 rounded-full bg-slate-950/85 px-2.5 py-1 text-xs font-semibold text-amber-100 shadow ${compact ? 'w-max whitespace-normal rounded-xl text-center leading-tight' : 'whitespace-nowrap'}`}
+                style={{ ...align, ...(compact && { maxWidth: Math.max(80, box.width) }), ...(labelAbove ? { bottom: hit.top + hit.height - box.top + 4 } : { top: box.top - hit.top + box.height + 4 }) }}
               >
-                {armed === h.id && !revealed ? `Tap again: ${verb} ${h.label}` : `${verb} ${h.label}`}
+                {armed === h.id && !revealed ? `Tap again: ${verb} ${h.label}` : compact ? h.label.charAt(0).toUpperCase() + h.label.slice(1) : `${verb} ${h.label}`}
               </span>
             )}
           </button>

@@ -89,7 +89,7 @@ export class ThemePlayer {
   private ducked = false
   private waitUntil = 0
   private waitTimer: unknown = null
-  private readonly unsubscribe: () => void
+  private unsubscribe: (() => void) | null = null
   private readonly listeners = new Set<() => void>()
 
   constructor(
@@ -98,7 +98,21 @@ export class ThemePlayer {
     private readonly now: () => number = () => Date.now(),
   ) {
     this.wasUnlocked = engine.unlocked
-    this.unsubscribe = engine.subscribe(() => this.onEngine())
+  }
+
+  /**
+   * Start following the engine (unlock, voices for ducking). Returns the teardown (= dispose).
+   * Done in an effect rather than the constructor, so a React StrictMode mount / unmount / mount
+   * leaves exactly one live subscription.
+   */
+  connect(): () => void {
+    if (!this.unsubscribe) {
+      this.unsubscribe = this.engine.subscribe(() => this.onEngine())
+      this.wasUnlocked = this.engine.unlocked
+      this.onEngine()
+      this.tick()
+    }
+    return () => this.dispose()
   }
 
   update(scene: ThemeScene): void {
@@ -116,10 +130,16 @@ export class ThemePlayer {
     return () => this.listeners.delete(listener)
   }
 
-  /** Leaving the game screen: fade out and stop listening. */
+  /** Leaving the game screen: fade out and stop listening (connect() again to resume). */
   dispose(): void {
-    this.unsubscribe()
+    this.unsubscribe?.()
+    this.unsubscribe = null
     if (this.waitTimer) this.timers.clearTimeout(this.waitTimer)
+    this.waitTimer = null
+    if (this.ducked) {
+      this.ducked = false
+      this.emit()
+    }
     if (this.current) this.stopCurrent(THEME_FADE_OUT_MS, false)
     this.engine.channel('music').duck(1, 0)
   }

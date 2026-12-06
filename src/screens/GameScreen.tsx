@@ -46,6 +46,9 @@ import { hrefFor } from '../lib/route'
 import { useNow } from '../lib/time'
 import { useSettings } from '../settings/settingsContext'
 
+/** Room name chip under the header: hotspot labels go below hotspots that reach into it. */
+const ROOM_NAME_CHIP_PX = 40
+
 // The end screen and postcard (canvas drawing) load only when an adventure has ended (M8 code-split).
 const EndingFlow = lazy(() => import('../components/ending/EndingFlow').then((m) => ({ default: m.EndingFlow })))
 
@@ -380,7 +383,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
           spriteEffects={spriteEffects}
           below={
             !ended && room ? (
-              <HotspotLayer hotspots={room.hotspots} revealed={lookMode || outlineHotspots} disabled={busy} onActivate={tapHotspot} topInset={insets.top} usingItem={using?.name ?? null} />
+              <HotspotLayer hotspots={room.hotspots} revealed={lookMode || outlineHotspots} disabled={busy} onActivate={tapHotspot} topInset={insets.top + ROOM_NAME_CHIP_PX} usingItem={using?.name ?? null} />
             ) : null
           }
         >

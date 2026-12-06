@@ -18,7 +18,7 @@ import { useSettings } from '../settings/settingsContext'
  * sound panel (`from` = the adventure to go back to).
  */
 export function SettingsScreen({ from }: { from: string | null }) {
-  const { settings, update, error, ready } = useSettings()
+  const { settings, update, error, ready, saving } = useSettings()
   const [confirmReset, setConfirmReset] = useState(false)
   const s = settings
   const save = (patch: Parameters<typeof update>[0]) => void update(patch)
@@ -37,9 +37,13 @@ export function SettingsScreen({ from }: { from: string | null }) {
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 px-3 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6">
         <div className="flex items-baseline justify-between gap-3 px-1">
           <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-          {!ready && (
+          {!ready ? (
             <span className="flex items-center gap-2 text-sm text-slate-400" aria-busy="true">
               <Spinner /> Loading…
+            </span>
+          ) : (
+            <span className="text-sm text-slate-400" role="status" data-testid="settings-saving" data-saving={saving ? 'true' : 'false'}>
+              {saving ? 'Saving…' : ''}
             </span>
           )}
         </div>
@@ -101,7 +105,7 @@ export function SettingsScreen({ from }: { from: string | null }) {
           />
           <Slider
             label="Story panel opacity"
-            hint="How solid the story panel is over the picture."
+            hint="How solid the story panel is where it covers the picture (phones and narrow windows)."
             value={s.display.panelOpacity}
             min={0.6}
             max={1}
@@ -131,6 +135,7 @@ export function SettingsScreen({ from }: { from: string | null }) {
             onChange={(v) => save({ play: { defaultPreset: v } })}
             options={PRESETS.map((p) => ({ value: p, label: PRESET_INFO[p].label }))}
             testId="set-default-preset"
+            twoRowsOnPhones
           />
         </SettingsGroup>
 

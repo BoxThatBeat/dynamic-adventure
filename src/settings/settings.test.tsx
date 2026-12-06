@@ -1,5 +1,7 @@
+import { DEFAULT_SETTINGS, applySettingsPatch, type SettingsPatch } from '@adventure/shared'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useEffect } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { firestoreMock } from '../test/firestoreMock'
 import { SettingsProvider } from './SettingsProvider'
@@ -58,5 +60,47 @@ describe('SettingsProvider (M8)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'toggle' }))
     expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { characters: false } } })
     expect(screen.getByTestId('voices')).toHaveTextContent('false')
+  })
+
+  it('sends one save at a time; changes made meanwhile go in one merged follow-up save (M9)', async () => {
+    const releases: Array<() => void> = []
+    updateSettings.mockImplementation(
+      (req) =>
+        new Promise((resolve) => {
+          const patch = (req as { patch: SettingsPatch }).patch
+          releases.push(() => resolve({ settings: applySettingsPatch(DEFAULT_SETTINGS, patch) }))
+        }),
+    )
+    const grabbed: { current: ReturnType<typeof useSettings> | null } = { current: null }
+    function Grab() {
+      const state = useSettings()
+      useEffect(() => {
+        grabbed.current = state
+      })
+      return null
+    }
+    const api = () => grabbed.current!
+    render(
+      <SettingsProvider uid="u3">
+        <Grab />
+      </SettingsProvider>,
+    )
+    act(() => firestoreMock.emit('users/u3/private/settings', null))
+    let first!: Promise<void>
+    let second!: Promise<void>
+    act(() => {
+      first = api().update({ music: { themes: false } })
+      void api().update({ display: { textSize: 'large' } })
+      second = api().update({ display: { showDice: false }, music: { volume: 0.2 } })
+    })
+    expect(api().settings).toMatchObject({ music: { themes: false, volume: 0.2 }, display: { textSize: 'large', showDice: false } })
+    expect(updateSettings).toHaveBeenCalledTimes(1)
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { music: { themes: false } } })
+    await act(async () => releases[0]!())
+    await first
+    expect(updateSettings).toHaveBeenCalledTimes(2)
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { display: { textSize: 'large', showDice: false }, music: { volume: 0.2 } } })
+    await act(async () => releases[1]!())
+    await second
   })
 })

@@ -82,7 +82,7 @@ export function useThemeMusic({
     })
   }, [player, characters, resolved, fighting, spoke, enabled])
 
-  useEffect(() => () => player.dispose(), [player])
+  useEffect(() => player.connect(), [player])
 
   // Test hook for the emulator browser drive (headless audio cannot be heard): never in production.
   useEffect(() => {

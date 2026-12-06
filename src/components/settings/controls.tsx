@@ -105,6 +105,7 @@ export function Segmented<T extends string>({
   onChange,
   hint,
   testId,
+  twoRowsOnPhones,
 }: {
   label: string
   value: T
@@ -112,6 +113,8 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void
   hint?: ReactNode
   testId?: string
+  /** Long labels: two per row on phones, one row from `sm` up. */
+  twoRowsOnPhones?: boolean
 }) {
   const id = useId()
   return (
@@ -119,7 +122,7 @@ export function Segmented<T extends string>({
       <span id={id} className="text-slate-100">
         {label}
       </span>
-      <div role="radiogroup" aria-labelledby={id} className="flex flex-wrap gap-1.5">
+      <div role="radiogroup" aria-labelledby={id} className={twoRowsOnPhones ? 'grid grid-cols-2 gap-1.5 sm:flex' : 'flex flex-wrap gap-1.5'}>
         {options.map((o) => (
           <button
             key={o.value}

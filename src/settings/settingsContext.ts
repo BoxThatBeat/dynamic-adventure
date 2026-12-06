@@ -19,6 +19,8 @@ export interface SettingsState {
   ready: boolean
   /** Last save failure, if any (the change was rolled back). */
   error: string | null
+  /** A change is on its way to the server (M9: shown as "Saving…" on the settings screen). */
+  saving?: boolean
   update: (patch: SettingsPatch) => Promise<void>
 }
 

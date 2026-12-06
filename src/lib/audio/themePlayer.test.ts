@@ -65,6 +65,7 @@ beforeEach(() => {
   clock = 0
   engine = new FakeEngine()
   player = new ThemePlayer(engine, { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>) }, () => clock)
+  player.connect()
 })
 afterEach(() => vi.useRealTimers())
 const advance = async (ms: number) => {
@@ -98,6 +99,7 @@ describe('ThemePlayer (M9)', () => {
     expect(player.snapshot().playing).toBe('mira')
     // A fresh player (new session / reload) also plays on meeting.
     const again = new ThemePlayer(engine)
+    again.connect()
     again.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
     expect(again.snapshot().playing).toBe('mira')
   })
@@ -162,6 +164,7 @@ describe('ThemePlayer (M9)', () => {
   it('nothing before the first gesture; starts once unlocked if still present', () => {
     engine.unlocked = false
     const p = new ThemePlayer(engine)
+    p.connect()
     p.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
     expect(engine.plays).toEqual([])
     engine.unlocked = true
@@ -190,5 +193,24 @@ describe('ThemePlayer (M9)', () => {
     player.dispose()
     expect(engine.stops).toEqual([THEME_FADE_OUT_MS])
     expect(engine.ducks.at(-1)).toBe(1)
+  })
+
+  it('React StrictMode (connect, teardown, connect): one live subscription; unlock and ducking still work', () => {
+    player.dispose()
+    engine = new FakeEngine()
+    engine.unlocked = false
+    const p = new ThemePlayer(engine)
+    const teardown = p.connect()
+    teardown()
+    p.connect()
+    p.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
+    expect(engine.plays).toEqual([])
+    engine.unlocked = true
+    engine.notify()
+    expect(engine.plays.map((x) => x.url)).toEqual(['mira.mp3'])
+    engine.isSpeaking = true
+    engine.notify()
+    expect(p.snapshot().ducked).toBe(true)
+    expect(engine.ducks).toEqual([1, DUCK_LEVEL])
   })
 })
