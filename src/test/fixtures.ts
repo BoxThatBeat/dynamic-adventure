@@ -43,7 +43,7 @@ export function turnRecord(n: number, overrides: Partial<TurnRecord> = {}): Turn
   return {
     n,
     storyTurn: n,
-    input: { kind: 'text', text: `input ${n}`, ref: null, to: null },
+    input: { kind: 'text', text: `input ${n}`, ref: null, to: null, item: null },
     orientation: 'portrait',
     narration: `narration ${n}`,
     events: [],

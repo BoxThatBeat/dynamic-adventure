@@ -7,7 +7,7 @@ const recent: TurnRecord[] = [
   {
     n: 0,
     storyTurn: 0,
-    input: { kind: 'system', text: 'New adventure', ref: null, to: null },
+    input: { kind: 'system', text: 'New adventure', ref: null, to: null, item: null },
     orientation: 'portrait',
     narration: 'You stand at the gate.',
     events: [],

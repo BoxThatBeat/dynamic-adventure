@@ -42,3 +42,18 @@ export function hotspotActionText(h: Pick<Hotspot, 'kind' | 'label'>): string {
 export function examineCharacterText(name: string): string {
   return `I take a closer look at ${name.trim() || 'them'}`
 }
+
+/**
+ * Text of using a selected hotbar item on a target (M5): "I use the coil of rope on the rusty
+ * lever" / "I use the tonic on Mira" / "I use the coil of rope". Item names keep their case.
+ */
+export function useItemText(itemName: string, target?: { label: string; character?: boolean } | null): string {
+  const item = bare(itemName)
+  if (!target) return `I use the ${item}`
+  return `I use the ${item} on ${target.character ? target.label.trim() || 'them' : `the ${bare(target.label)}`}`
+}
+
+/** Text of combining two hotbar items (log line of a craft). */
+export function combineText(nameA: string, nameB: string): string {
+  return `Combine ${nameA.trim()} and ${nameB.trim()}`
+}

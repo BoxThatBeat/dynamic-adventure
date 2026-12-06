@@ -75,7 +75,7 @@ describe('serialisation', () => {
       const record = {
         n: r.world.adventure.turn,
         storyTurn: r.world.adventure.turn,
-        input: { kind: 'text', text: 'attack', ref: null, to: null },
+        input: { kind: 'text', text: 'attack', ref: null, to: null, item: null },
         orientation: 'landscape',
         narration: 'Steel rings.',
         events: r.events,
@@ -105,6 +105,7 @@ describe('serialisation', () => {
 
   it('recipes validate', () => {
     const recipe = { pairKey: 'oil__torch', inputs: ['Oil', 'Torch'], result: { name: 'Firebomb', description: '', class: 'consumable', tags: ['explosive'], spritePrompt: 'bomb' }, createdAtMs: 0, uses: 1 }
-    expect(RecipeSchema.parse(recipe)).toEqual(recipe)
+    // Older docs without the M5 fields still parse (defaults).
+    expect(RecipeSchema.parse(recipe)).toEqual({ ...recipe, refusal: null, source: 'llm', version: 1 })
   })
 })

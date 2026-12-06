@@ -28,7 +28,7 @@ function dice(d: { count: number; sides: number; bonus: number }): string {
   return `${d.count}d${d.sides}${d.bonus ? (d.bonus > 0 ? `+${d.bonus}` : d.bonus) : ''}`
 }
 
-export function describeItem(it: Item): string {
+export function describeItem(it: Item, withDescription = false): string {
   const a = it.attributes
   const bits: string[] = [it.class]
   if (it.tags.length) bits.push(`tags ${it.tags.join(',')}`)
@@ -39,7 +39,8 @@ export function describeItem(it: Item): string {
   if (a.uses !== null) bits.push(`uses ${a.uses}`)
   if (a.keyId) bits.push(`key ${a.keyId}`)
   if (a.value) bits.push(`value ${a.value}`)
-  return `${it.id} "${it.name}" — ${bits.join('; ')}`
+  const desc = withDescription && it.description ? ` — ${truncate(it.description, 160)}` : ''
+  return `${it.id} "${it.name}" — ${bits.join('; ')}${desc}`
 }
 
 const HELP: Record<string, string> = {
@@ -73,10 +74,24 @@ export type ResolvedVia =
   | { kind: 'reply'; character: Character }
   | { kind: 'examine'; character: Character }
   | { kind: 'hotspot'; hotspot: Hotspot }
+  /** M5: a selected hotbar item used with the input, on a hotspot or a character if they are still here. */
+  | { kind: 'use'; item: Item; slot: number; hotspot: Hotspot | null; character: Character | null }
 
-/** Check a client's `via` against the world; targets that are gone are dropped (the text still plays). */
+/**
+ * Check a client's `via` against the world; targets that are gone are dropped (the text still
+ * plays). For `use`, an item no longer in the hotbar drops the whole via; a vanished target
+ * keeps the item (the player still wants to use it).
+ */
 export function resolveVia(world: World, via: TurnVia | undefined | null): ResolvedVia | null {
   if (!via) return null
+  if (via.kind === 'use') {
+    const slot = world.adventure.player.hotbar.findIndex((it) => it?.id === via.itemId)
+    const item = slot >= 0 ? world.adventure.player.hotbar[slot] : null
+    if (!item) return null
+    const character = via.characterId ? (charactersInRoom(world).find((c) => c.id === via.characterId) ?? null) : null
+    const hotspot = !character && via.hotspotId ? (currentRoom(world).hotspots.find((h) => h.id === via.hotspotId) ?? null) : null
+    return { kind: 'use', item, slot, hotspot, character }
+  }
   if (via.kind === 'hotspot') {
     const hotspot = currentRoom(world).hotspots.find((h) => h.id === via.hotspotId)
     return hotspot ? { kind: 'hotspot', hotspot } : null
@@ -95,6 +110,17 @@ export function viaLine(via: ResolvedVia | null): string | null {
       return `Examining: ${via.character.id} "${via.character.name}" (the player tapped them to take a closer look).`
     case 'hotspot':
       return `Tapped hotspot: ${describeHotspot(via.hotspot)} (the player found and tapped it in the scene).`
+    case 'use': {
+      const target = via.character
+        ? ` on character ${via.character.id} "${via.character.name}"`
+        : via.hotspot
+          ? ` on hotspot ${describeHotspot(via.hotspot)}`
+          : ''
+      return (
+        `Using item: ${via.item.id} "${via.item.name}" (hotbar slot ${via.slot + 1})${target}. The player selected this item to use` +
+        `${target ? ' on that target' : ''}: resolve it with use_item (itemId ${via.item.id}) unless the input clearly asks for something else.`
+      )
+    }
   }
 }
 
@@ -165,8 +191,8 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
   out.push(
     `player "${p.name}": HP ${p.stats.hp}/${p.stats.maxHp}, might ${p.stats.might} agility ${p.stats.agility} wits ${p.stats.wits} armour ${p.stats.armor}, gold ${p.gold}, lives left ${Math.max(0, MAX_DEATHS - p.deaths)}.`,
   )
-  const held = p.hotbar.map((it, i) => (it ? `- slot ${i + 1}: ${describeItem(it)}` : null)).filter((l): l is string => !!l)
-  out.push(held.length ? 'Hotbar:' : 'Hotbar: empty.')
+  const held = p.hotbar.map((it, i) => (it ? `- slot ${i + 1}: ${describeItem(it, true)}` : null)).filter((l): l is string => !!l)
+  out.push(held.length ? `Hotbar (${held.length}/${p.hotbar.length} slots used; class, tags and numbers are what use_item and crafting judge):` : 'Hotbar: empty.')
   out.push(...held)
 
   out.push('', '## Current room')
@@ -261,7 +287,9 @@ export function buildNarratorContext({ world, input, events, refusals, via = nul
         ? `The player tapped "${via.hotspot.label}" in the scene:`
         : via?.kind === 'examine'
           ? `The player looked closely at ${via.character.name}:`
-          : 'The player wrote:'
+          : via?.kind === 'use'
+            ? `The player used their ${via.item.name}${via.character ? ` on ${via.character.name}` : via.hotspot ? ` on the ${via.hotspot.label}` : ''}:`
+            : 'The player wrote:'
   out.push('', lead, wrapPlayerInput(input))
   const lines = narratableEvents(events).map((e) => `- ${e.summary}`)
   const spoken = dialogueLines(events)

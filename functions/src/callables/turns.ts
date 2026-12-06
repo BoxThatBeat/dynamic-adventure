@@ -8,6 +8,7 @@ import {
   ensureOrientation as ensureOrientationPure,
   imageRequestsOf,
   missingImageRequests,
+  usableRecipe,
   type ClientPlayerAction,
   type EnsureOrientationResponse,
   type PlayerActionResponse,
@@ -28,6 +29,11 @@ import { ERROR_REASONS, fail, toHttpsError } from './errors'
 import { parseInput, requireAuth } from './util'
 
 const busyMessage = 'Your previous action is still being played. Wait a moment.'
+
+/** Recipe cache read for story turns (outside any transaction; see runStoryTurn's `recipes`). */
+async function lookupRecipe(pairKey: string) {
+  return usableRecipe((await refs.recipe(pairKey).get()).data())
+}
 
 /**
  * One story turn (README "Turn pipeline"):
@@ -64,7 +70,14 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
     try {
       const { world } = await loadOwnedWorld(input.adventureId, uid)
       const recent = await loadRecentTurns(input.adventureId, RECENT_TURNS_IN_CONTEXT)
-      const result = await runStoryTurn(storyteller(), { world, input: input.text, recent, orientation: input.orientation, via: input.via ?? null })
+      const result = await runStoryTurn(storyteller(), {
+        world,
+        input: input.text,
+        recent,
+        orientation: input.orientation,
+        via: input.via ?? null,
+        recipes: lookupRecipe,
+      })
       const final = result.resolution
       const nowMs = Date.now()
 
@@ -75,11 +88,13 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
         if (doc.lock?.token !== token || doc.turn !== world.adventure.turn) {
           throw fail('aborted', 'This turn was interrupted. Please try again.', ERROR_REASONS.turnInProgress)
         }
+        // Recipes first made by this turn's craft_item calls: stored unless someone else's is there now.
+        const recipeSnaps = result.newRecipes.length ? await tx.getAll(...result.newRecipes.map((r) => refs.recipe(r.pairKey))) : []
         const prepared = await prepareImageRequests(tx, final.world, imageRequestsOf(final.events))
         const record: TurnRecord = {
           n: doc.logSeq,
           storyTurn: prepared.world.adventure.turn,
-          input: turnInputOf(input.text, result.via),
+          input: turnInputOf(input.text, result.via, input.via?.kind === 'use' && !!input.via.tap),
           orientation: input.orientation,
           narration: result.narration,
           events: final.events,
@@ -98,6 +113,9 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
           touch: nowMs,
           record,
         })
+        result.newRecipes.forEach((r, i) => {
+          if (!usableRecipe(recipeSnaps[i]?.data())) tx.set(refs.recipe(r.pairKey), r)
+        })
         return doc.logSeq
       })
       return { n, turn: final.world.adventure.turn, narration: result.narration, status: final.world.adventure.status }
@@ -111,16 +129,20 @@ export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
 )
 
 /** Log input for a story turn: typed (possibly addressed to a character) or a scene tap. */
-export function turnInputOf(text: string, via: ResolvedVia | null): TurnRecord['input'] {
+export function turnInputOf(text: string, via: ResolvedVia | null, tapped = false): TurnRecord['input'] {
   switch (via?.kind) {
     case 'reply':
-      return { kind: 'text', text, ref: null, to: via.character.id }
+      return { kind: 'text', text, ref: null, to: via.character.id, item: null }
     case 'examine':
-      return { kind: 'hotspot', text, ref: via.character.id, to: null }
+      return { kind: 'hotspot', text, ref: via.character.id, to: null, item: null }
     case 'hotspot':
-      return { kind: 'hotspot', text, ref: via.hotspot.id, to: null }
+      return { kind: 'hotspot', text, ref: via.hotspot.id, to: null, item: null }
+    case 'use':
+      // Tapped a hotspot/character with the item selected, or typed with it selected.
+      if (tapped && (via.hotspot || via.character)) return { kind: 'hotspot', text, ref: via.hotspot?.id ?? via.character!.id, to: null, item: via.item.id }
+      return { kind: 'text', text, ref: via.hotspot?.id ?? null, to: via.character?.id ?? null, item: via.item.id }
     default:
-      return { kind: 'text', text, ref: null, to: null }
+      return { kind: 'text', text, ref: null, to: null, item: null }
   }
 }
 
@@ -185,7 +207,7 @@ export const playerAction = onCall<unknown, Promise<PlayerActionResponse>>(async
     const record: TurnRecord = {
       n: doc.logSeq,
       storyTurn: prepared.world.adventure.turn,
-      input: { kind: 'action', text: describeAction(action, world), ref: action.kind, to: null },
+      input: { kind: 'action', text: describeAction(action, world), ref: action.kind, to: null, item: null },
       orientation: input.orientation,
       narration,
       events: res.events,

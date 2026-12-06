@@ -21,6 +21,8 @@ export const TurnRecordSchema = z.object({
     ref: z.string().nullable(),
     /** Character the player addressed directly (Reply / Talk in the UI), if any (M4). */
     to: z.string().nullable().default(null),
+    /** Hotbar item the player selected and used with this input (M5 select-to-use), if any. */
+    item: z.string().nullable().default(null),
   }),
   orientation: OrientationSchema,
   narration: z.string().max(8000),

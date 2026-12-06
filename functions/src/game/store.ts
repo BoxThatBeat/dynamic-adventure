@@ -26,6 +26,7 @@ import { consumeQuota, refundQuota } from './quota'
  *   adventures/{id}/turns/{n}        TurnRecord (n = log sequence)
  *   users/{uid}                      { quota: { day, turns, images: { day, count } }, lastCreatedAtMs? }
  *   assets/{hash}                    AssetDoc (global image cache, M3: functions/src/images/)
+ *   recipes/{pairKey}                Recipe (global crafting cache, M5: callables/crafting.ts)
  */
 
 export const refs = {
@@ -37,6 +38,7 @@ export const refs = {
   turns: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.turns),
   assets: () => db().collection(COLLECTIONS.assets),
   asset: (id: string) => db().collection(COLLECTIONS.assets).doc(id),
+  recipe: (pairKey: string) => db().collection(COLLECTIONS.recipes).doc(pairKey),
 }
 
 /** Reads through a transaction when given one. */

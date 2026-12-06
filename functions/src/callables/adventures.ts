@@ -68,7 +68,7 @@ export const createAdventure = onCall<unknown, Promise<CreateAdventureResponse>>
         const record: TurnRecord = {
           n: 0,
           storyTurn: 0,
-          input: { kind: 'system', text: input.premise ? `New adventure: ${input.premise}` : 'New adventure', ref: null, to: null },
+          input: { kind: 'system', text: input.premise ? `New adventure: ${input.premise}` : 'New adventure', ref: null, to: null, item: null },
           orientation: input.orientation,
           narration: opening || startRoom.description || `You arrive at ${startRoom.name}.`,
           events: created.events,

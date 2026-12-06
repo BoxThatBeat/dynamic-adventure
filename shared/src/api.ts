@@ -16,6 +16,7 @@ export const CALLABLES = {
   deleteAdventure: 'deleteAdventure',
   ensureOrientation: 'ensureOrientation',
   retryAsset: 'retryAsset',
+  craftItems: 'craftItems',
 } as const
 
 export type CallableName = (typeof CALLABLES)[keyof typeof CALLABLES]
@@ -71,13 +72,27 @@ export type CreateAdventureResponse = z.infer<typeof CreateAdventureResponseSche
  * Where a turn's text came from (M4), so the orchestrator knows what it is about:
  *  - reply:   typed text addressed to a present character (speech bubble Reply / character Talk);
  *  - hotspot: the player tapped a scene hotspot (text = hotspotActionText);
- *  - examine: the player tapped a character's Examine (text = examineCharacterText).
- * A target that is no longer present when the turn runs is ignored (the text still plays).
+ *  - examine: the player tapped a character's Examine (text = examineCharacterText);
+ *  - use:     a hotbar item was selected (M5): the text uses `itemId`, optionally on a tapped
+ *             hotspot (`hotspotId`) or a character (`characterId`: card "Use", or typed while
+ *             talking to them). Typed text keeps the player's words; taps use useItemText.
+ * A target that is no longer present when the turn runs is ignored (the text still plays); an
+ * item no longer in the hotbar drops the whole `via`.
  */
 export const TurnViaSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reply'), characterId: IdSchema }).strict(),
   z.object({ kind: z.literal('hotspot'), hotspotId: z.string().min(1).max(40) }).strict(),
   z.object({ kind: z.literal('examine'), characterId: IdSchema }).strict(),
+  z
+    .object({
+      kind: z.literal('use'),
+      itemId: IdSchema,
+      hotspotId: z.string().min(1).max(40).optional(),
+      characterId: IdSchema.optional(),
+      /** True when the text is a tap's (useItemText), false/absent when the player typed it. */
+      tap: z.boolean().optional(),
+    })
+    .strict(),
 ])
 export type TurnVia = z.infer<typeof TurnViaSchema>
 
@@ -104,11 +119,11 @@ export const TakeTurnResponseSchema = z.object({
 export type TakeTurnResponse = z.infer<typeof TakeTurnResponseSchema>
 
 /**
- * Direct actions the client may send (no LLM). `craft` needs an LLM-proposed result and is
- * handled by M5; the client can never supply the crafted item itself.
+ * Direct actions the client may send (no LLM). `craft` carries the crafted item itself, which
+ * the client must never supply: crafting goes through the `craftItems` callable instead.
  */
 export const ClientPlayerActionSchema = PlayerActionSchema.refine((a) => a.kind !== 'craft', {
-  message: 'crafting is not available yet',
+  message: 'use craftItems to combine items',
 })
 export type ClientPlayerAction = z.infer<typeof ClientPlayerActionSchema>
 
@@ -152,6 +167,42 @@ export const EnsureOrientationResponseSchema = z.object({
   changed: z.boolean(),
 })
 export type EnsureOrientationResponse = z.infer<typeof EnsureOrientationResponseSchema>
+
+// ---------------------------------------------------------------- crafting (M5)
+
+/**
+ * Combine two hotbar items. The server looks up the global recipe for the pair of names
+ * (`recipes/{recipePairKey}`) and asks the model only on a miss; the result is clamped to the
+ * current act's budget. Respects the turn lock; a model failure changes nothing.
+ */
+export const CraftItemsRequestSchema = z
+  .object({
+    adventureId: AdventureIdSchema,
+    itemIdA: IdSchema,
+    itemIdB: IdSchema,
+    orientation: OrientationSchema,
+  })
+  .strict()
+  .refine((r) => r.itemIdA !== r.itemIdB, { message: 'Pick two different items.' })
+export type CraftItemsRequest = z.infer<typeof CraftItemsRequestSchema>
+
+export const CraftItemsResponseSchema = z.object({
+  /**
+   * crafted: the new item is in the hotbar (log entry `n`);
+   * refused: the pair cannot be combined (`reason`; cached, nothing changed);
+   * rejected: the rules refused (e.g. during combat; nothing changed).
+   */
+  status: z.enum(['crafted', 'refused', 'rejected']),
+  n: z.int().min(0).nullable(),
+  /** Id and name of the crafted item. */
+  itemId: z.string().nullable(),
+  itemName: z.string().nullable(),
+  /** True if the recipe came from the global cache (no model call). */
+  cached: z.boolean(),
+  reason: z.string().nullable(),
+  narration: z.string(),
+})
+export type CraftItemsResponse = z.infer<typeof CraftItemsResponseSchema>
 
 // ---------------------------------------------------------------- images (M3)
 

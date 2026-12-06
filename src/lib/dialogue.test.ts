@@ -27,7 +27,7 @@ describe('dialogue from turn records', () => {
 
   it('shows the latest story entry: direct actions do not clear bubbles, the next turn does', () => {
     const talk = turnRecord(1, { events: [spoke('char-1', 'Mira', 'Hello.')] })
-    const drop = turnRecord(2, { input: { kind: 'action', text: 'Drop Torch', ref: 'drop', to: null } })
+    const drop = turnRecord(2, { input: { kind: 'action', text: 'Drop Torch', ref: 'drop', to: null, item: null } })
     expect(currentSpeech([talk, drop]).map((l) => l.text)).toEqual(['Hello.'])
     expect(currentSpeech([talk, drop, turnRecord(3)])).toEqual([])
     expect(currentSpeech([])).toEqual([])

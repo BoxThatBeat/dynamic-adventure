@@ -41,8 +41,8 @@ describe('StoryLog dialogue (M4)', () => {
     render(
       <StoryLog
         turns={[
-          turnRecord(1, { input: { kind: 'text', text: 'hello', ref: null, to: 'char-1' }, narration: 'She looks up.', events: [spoke] }),
-          turnRecord(2, { input: { kind: 'hotspot', text: 'I examine the rusty lever', ref: 'lever', to: null }, narration: 'It is stuck.' }),
+          turnRecord(1, { input: { kind: 'text', text: 'hello', ref: null, to: 'char-1', item: null }, narration: 'She looks up.', events: [spoke] }),
+          turnRecord(2, { input: { kind: 'hotspot', text: 'I examine the rusty lever', ref: 'lever', to: null, item: null }, narration: 'It is stuck.' }),
         ]}
         pending={null}
         expanded
@@ -57,9 +57,9 @@ describe('StoryLog dialogue (M4)', () => {
 
 describe('StoryLog', () => {
   const turns = [
-    turnRecord(0, { input: { kind: 'system', text: 'New adventure', ref: null, to: null }, narration: 'You arrive.' }),
-    turnRecord(1, { input: { kind: 'text', text: 'look around', ref: null, to: null }, narration: 'You see a well.' }),
-    turnRecord(2, { input: { kind: 'action', text: 'Drop Torch', ref: 'drop', to: null }, narration: 'Traveller drops Torch.' }),
+    turnRecord(0, { input: { kind: 'system', text: 'New adventure', ref: null, to: null, item: null }, narration: 'You arrive.' }),
+    turnRecord(1, { input: { kind: 'text', text: 'look around', ref: null, to: null, item: null }, narration: 'You see a well.' }),
+    turnRecord(2, { input: { kind: 'action', text: 'Drop Torch', ref: 'drop', to: null, item: null }, narration: 'Traveller drops Torch.' }),
   ]
 
   it('shows inputs and narration in order, plus the pending input', () => {

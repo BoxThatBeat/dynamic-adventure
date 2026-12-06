@@ -1,12 +1,15 @@
 import {
   AdventureSetupSchema,
+  ItemProposalSchema,
   MEMORY,
   applyToolCalls,
   attitudeOf,
   memoryDue,
   noteEncounters,
   mergeResolutions,
+  newRecipe,
   outcomeToFunctionResponse,
+  recipePairKey,
   simplifyJsonSchema,
   startTurn,
   toolDeclarations,
@@ -17,6 +20,7 @@ import {
   type Orientation,
   type Preset,
   type RawToolCall,
+  type Recipe,
   type Resolution,
   type TurnRecord,
   type TurnVia,
@@ -39,7 +43,7 @@ import { memorySystemPrompt, memoryUserPrompt, narratorSystemPrompt, orchestrato
  */
 
 /** Mock routing tags (MockGemini and the demo storyteller look at `request.tag`). */
-export const TAGS = { setup: 'setup', orchestrate: 'orchestrate', narrate: 'narrate', memory: 'memory' } as const
+export const TAGS = { setup: 'setup', orchestrate: 'orchestrate', narrate: 'narrate', memory: 'memory', craft: 'craft' } as const
 
 /** The model call itself failed (network, quota, blocked, unusable output). Nothing was saved. */
 export class StorytellerError extends Error {
@@ -49,7 +53,7 @@ export class StorytellerError extends Error {
   }
 }
 
-async function callModel(gemini: GeminiProvider, request: TextRequest): Promise<TextResponse> {
+export async function callModel(gemini: GeminiProvider, request: TextRequest): Promise<TextResponse> {
   try {
     return await gemini.generateText(request)
   } catch (err) {
@@ -63,9 +67,18 @@ export interface StoryTurnInput {
   /** Recent log entries, oldest first. */
   recent: readonly TurnRecord[]
   orientation: Orientation
-  /** Where the input came from (reply / hotspot / examine), as sent by the client. */
+  /** Where the input came from (reply / hotspot / examine / use), as sent by the client. */
   via?: TurnVia | null
+  /**
+   * Global recipe cache lookup (M5). When the orchestrator proposes craft_item, the established
+   * recipe for that pair of item names replaces its proposed result (a cached refusal rejects
+   * the call), so typed crafting gives the same item as the Combine button. Omitted: no cache.
+   */
+  recipes?: RecipeLookup
+  nowMs?: number
 }
+
+export type RecipeLookup = (pairKey: string) => Promise<Recipe | null>
 
 export interface StoryTurnResult {
   /** Merged resolution of startTurn and every applied tool call (outcome 0 = turn start). */
@@ -81,6 +94,8 @@ export interface StoryTurnResult {
   /** Memory summary calls made this turn (cheap model), and the characters whose memory was updated. */
   memoryCalls: number
   memoryUpdated: string[]
+  /** Recipes first made by this turn's craft_item calls; the commit stores them if still absent. */
+  newRecipes: Recipe[]
 }
 
 /** Rejection codes that are story-relevant (the narrator describes them in-world). */
@@ -114,6 +129,7 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
   let budget = MAX_TOOL_CALLS_PER_TURN
   let rounds = 0
   let droppedCalls = 0
+  const crafting = new CraftResolver(turn.recipes ?? null, turn.nowMs ?? Date.now())
 
   for (let round = 0; round < MAX_TOOL_ROUNDS && current.adventure.status === 'active'; round++) {
     const res = await callModel(gemini, { system, messages, tools, toolMode: 'auto', temperature: 0.8, tag: TAGS.orchestrate })
@@ -123,13 +139,22 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     const dropped = res.functionCalls.slice(applied.length)
     droppedCalls += dropped.length
     budget -= applied.length
-    const raw: RawToolCall[] = applied.map((c) => ({ name: c.name, args: c.args }))
-    const r = applyToolCalls(current, raw, opts)
+    // Crafting calls take the cached recipe's result (or are refused by a cached refusal).
+    const prepared = await crafting.prepare(current, applied.map((c) => ({ name: c.name, args: c.args })))
+    const runnable = prepared.flatMap((p, i) => (p.refusal === null ? [{ call: p.call, i }] : []))
+    const r = applyToolCalls(current, runnable.map((x) => x.call), opts)
+    crafting.settle(runnable.map((x) => prepared[x.i]!.key), r.outcomes)
     acc = mergeResolutions(acc, r, original)
     current = r.world
+    const responseFor = (i: number): Record<string, unknown> => {
+      const refusal = prepared[i]!.refusal
+      if (refusal !== null) return { status: 'rejected', reason: refusal }
+      const at = runnable.findIndex((x) => x.i === i)
+      return outcomeToFunctionResponse(r.outcomes[at]!, r.events)
+    }
     const responses: Part[] = [
       ...applied.map((c, i) => ({
-        functionResponse: { ...(c.id ? { id: c.id } : {}), name: c.name, response: outcomeToFunctionResponse(r.outcomes[i]!, r.events) },
+        functionResponse: { ...(c.id ? { id: c.id } : {}), name: c.name, response: responseFor(i) },
       })),
       ...dropped.map((c) => ({
         functionResponse: { ...(c.id ? { id: c.id } : {}), name: c.name, response: { status: 'rejected', reason: 'too many tool calls this turn' } },
@@ -154,7 +179,7 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     current = noted.world
   }
   const due = memoryDue(current)
-  const [told, summaries] = await Promise.all([narrate(gemini, current, turn.input, acc, via), summariseMemories(gemini, due)])
+  const [told, summaries] = await Promise.all([narrate(gemini, current, turn.input, acc, via, crafting.refusals), summariseMemories(gemini, due)])
   if (summaries.length) {
     const r = applyToolCalls(
       current,
@@ -172,6 +197,81 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     via,
     memoryCalls: due.length,
     memoryUpdated: summaries.map((m) => m.characterId),
+    newRecipes: crafting.newRecipes(),
+  }
+}
+
+/**
+ * Keeps orchestrator craft_item calls consistent with the global recipe cache (M5): a cached
+ * recipe replaces the proposed result; a cached refusal rejects the call; an uncached pair keeps
+ * the orchestrator's proposal and remembers it as a new recipe if the engine accepts the craft.
+ */
+class CraftResolver {
+  private readonly seen = new Map<string, Recipe | null>()
+  private readonly fresh = new Map<string, Recipe>()
+  readonly refusals: string[] = []
+
+  constructor(
+    private readonly lookup: RecipeLookup | null,
+    private readonly nowMs: number,
+  ) {}
+
+  private async find(key: string): Promise<Recipe | null> {
+    if (this.fresh.has(key)) return this.fresh.get(key)!
+    if (!this.seen.has(key)) {
+      let found: Recipe | null = null
+      try {
+        found = this.lookup ? await this.lookup(key) : null
+      } catch (err) {
+        console.warn('recipe lookup failed; using the proposed result', key, err)
+      }
+      this.seen.set(key, found)
+    }
+    return this.seen.get(key) ?? null
+  }
+
+  async prepare(world: World, calls: RawToolCall[]): Promise<{ call: RawToolCall; key: string | null; refusal: string | null }[]> {
+    const out: { call: RawToolCall; key: string | null; refusal: string | null }[] = []
+    for (const call of calls) {
+      const args = (call.args ?? {}) as { itemIdA?: unknown; itemIdB?: unknown; result?: unknown }
+      const byId = (id: unknown) => world.adventure.player.hotbar.find((it) => !!it && it.id === id) ?? null
+      const a = call.name === 'craft_item' ? byId(args.itemIdA) : null
+      const b = call.name === 'craft_item' ? byId(args.itemIdB) : null
+      if (!a || !b || a.id === b.id) {
+        out.push({ call, key: null, refusal: null })
+        continue
+      }
+      const key = recipePairKey(a.name, b.name)
+      const recipe = await this.find(key)
+      if (recipe?.result) {
+        out.push({ call: { name: call.name, args: { ...args, result: recipe.result } }, key: null, refusal: null })
+      } else if (recipe) {
+        const why = `${a.name} and ${b.name} cannot be combined: ${recipe.refusal ?? 'they do not fit together'}`
+        this.refusals.push(why)
+        out.push({ call, key: null, refusal: why })
+      } else {
+        const proposal = ItemProposalSchema.safeParse(args.result)
+        if (!proposal.success) {
+          out.push({ call, key: null, refusal: null }) // the engine rejects it as invalid
+          continue
+        }
+        const made = newRecipe(a.name, b.name, { result: proposal.data }, 'turn', this.nowMs)
+        this.fresh.set(key, made)
+        out.push({ call: { name: call.name, args: { ...args, result: made.result } }, key, refusal: null })
+      }
+    }
+    return out
+  }
+
+  /** Forget new recipes whose craft the engine rejected (keys in the order of the applied calls). */
+  settle(keys: (string | null)[], outcomes: readonly CallOutcome[]): void {
+    keys.forEach((key, i) => {
+      if (key && outcomes[i]?.status === 'rejected') this.fresh.delete(key)
+    })
+  }
+
+  newRecipes(): Recipe[] {
+    return [...this.fresh.values()]
   }
 }
 
@@ -239,8 +339,9 @@ export async function narrate(
   input: string,
   resolution: Pick<Resolution, 'events' | 'outcomes'>,
   via: ResolvedVia | null = null,
+  extraRefusals: readonly string[] = [],
 ): Promise<{ narration: string; failed: boolean }> {
-  const refusals = storyRefusals(resolution.outcomes)
+  const refusals = [...storyRefusals(resolution.outcomes), ...extraRefusals]
   try {
     const res = await gemini.generateText({
       system: narratorSystemPrompt(world.adventure.preset),

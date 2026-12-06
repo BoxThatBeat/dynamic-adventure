@@ -109,7 +109,7 @@ describe('characters, dialogue and memory (M4)', () => {
     )
     const t2 = await turn(uid, id, 'What do you need?', { kind: 'reply', characterId: miraId })
     const r2 = await record(id, t2.n)
-    expect(r2.input).toEqual({ kind: 'text', text: 'What do you need?', ref: null, to: miraId })
+    expect(r2.input).toEqual({ kind: 'text', text: 'What do you need?', ref: null, to: miraId, item: null })
     expect((await characterDoc(id, miraId)).notes).toHaveLength(2)
 
     // Turn 3: the player leaves; one cheap summary call folds the notes into memory.
@@ -169,7 +169,7 @@ describe('characters, dialogue and memory (M4)', () => {
     )
     const t1 = await turn(uid, id, 'I examine the rusty lever', { kind: 'hotspot', hotspotId: 'rusty-lever' })
     const r1 = await record(id, t1.n)
-    expect(r1.input).toEqual({ kind: 'hotspot', text: 'I examine the rusty lever', ref: 'rusty-lever', to: null })
+    expect(r1.input).toEqual({ kind: 'hotspot', text: 'I examine the rusty lever', ref: 'rusty-lever', to: null, item: null })
     expect(r1.events.find((e) => e.type === 'skill_check')).toMatchObject({ intent: 'pull the rusty lever' })
 
     mock.queueText(
@@ -180,7 +180,7 @@ describe('characters, dialogue and memory (M4)', () => {
       MockGemini.textReply('Nothing there.'),
     )
     const t2 = await turn(uid, id, 'I examine the statue', { kind: 'hotspot', hotspotId: 'no-such-thing' })
-    expect((await record(id, t2.n)).input).toEqual({ kind: 'text', text: 'I examine the statue', ref: null, to: null })
+    expect((await record(id, t2.n)).input).toEqual({ kind: 'text', text: 'I examine the statue', ref: null, to: null, item: null })
     expect(mock.pending().text).toBe(0)
   })
 })

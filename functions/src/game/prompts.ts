@@ -167,6 +167,25 @@ You never decide the result of a risky action yourself:
   help, gifts, keeping or breaking promises, threats, theft). Small talk changes little or nothing. Memories are
   summarised automatically when the player leaves; update_character_memory is only for pivotal moments.
 - Items must come from somewhere plausible (the ground, a character, a reward). Keep the economy tight.
+- Using items (use_item). The hotbar lists each item's class, tags and numbers. Players may try anything with any item,
+  including odd ideas ("I wedge the pickaxe in the gears", "I blind the guard with the mirror"): never refuse an
+  attempt just because it is unusual. Judge it against what the item really is:
+  · difficulty is how hard the attempt is for an ordinary person with a fitting tool: trivial (DC 5), easy (8),
+    medium (12), hard (15), very_hard (18). Improbable uses get hard or very_hard, not a refusal; truly impossible
+    ones (cutting steel with a feather) get no call.
+  · helpfulTags: the properties that would make it work (wedging gears: heavy, metal; lighting a fuse: fire). The engine
+    gives +2 per helpful tag the item actually has (max +4) and -3 if you named helpful tags the item has none of
+    (improvised), so name the tags the task genuinely needs, not the ones the item happens to have.
+  · hinderingTags: properties that get in the way (fragile when prying, noisy when sneaking, flammable near fire): -2
+    each if the item has them. Fragile items break when a check fails badly; consumables lose a use.
+  · stat: might (force), agility (precision, throwing), wits (cleverness, tinkering). Add targetExitId when forcing or
+    unlocking an exit, targetCharacterId when using it on someone, failureDamage for dangerous attempts.
+  · Healing consumables used on the player just heal (no check); keys open their own exit (no check).
+  When the input says the player selected an item ("Using item: ..."), they want to use that item, on the named
+  target if any: answer with use_item for it unless the text clearly asks for something else.
+- Crafting (craft_item) when the player combines two hotbar items in words. Propose a sensible result; the game keeps a
+  shared recipe for each pair, so your proposed result may be replaced by the established one, and a pair known not to
+  combine is refused.
 - Lasting visible changes: scar_room for the room, alter_character_appearance for a person.
 - Rooms have hidden hotspots the player can find and tap. Give every create_room 2-4 hotspots for interesting things
   you put in backgroundPrompt, positioned as described under "Screen" in the context. When the input says the player

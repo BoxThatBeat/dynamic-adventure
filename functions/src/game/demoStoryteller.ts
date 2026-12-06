@@ -15,6 +15,11 @@ import { PRESET_STYLES } from './prompts'
  * down), take|grab|pick, search|look, use <item>, rest, burn|smash (scar the room), onward
  * (advance act), finish (end). Replies, hotspot taps and Examine (M4) are answered first; memory
  * summaries are deterministic (demoMemory).
+ * Items (M5): a selected item ("Using item: …") or "use <item>" rolls use_item with the item's own
+ * tags as helpful tags; "search" finds an item (Rusty Hook, Oily Rag, Glass Vial); "give me" /
+ * "spare" makes a friendly character hand over a bandage; "combine A and B" proposes craft_item;
+ * the crafting call (tag craft) returns a deterministic recipe (demoRecipe; keys and two misc
+ * items are refused).
  */
 export function demoTextHandler(req: TextRequest): MockTextReply {
   if (req.tag === TAGS.setup) {
@@ -24,6 +29,7 @@ export function demoTextHandler(req: TextRequest): MockTextReply {
   if (req.tag === TAGS.narrate) return MockGemini.textReply(demoNarration(firstUserText(req.messages)))
   if (req.tag === TAGS.orchestrate) return demoOrchestrate(req.messages)
   if (req.tag === TAGS.memory) return MockGemini.textReply(demoMemory(firstUserText(req.messages)))
+  if (req.tag === TAGS.craft) return MockGemini.textReply(JSON.stringify(demoRecipeFromPrompt(firstUserText(req.messages))))
   return MockGemini.textReply('[demo] ok')
 }
 
@@ -133,7 +139,9 @@ interface Parsed {
   hotspots: { id: string; label: string; kind: string; target: string | null }[]
   /** Where the input came from (reply / examine / hotspot), from the "## Player input" section. */
   via: { kind: 'reply' | 'examine' | 'hotspot'; id: string } | null
-  hotbar: { id: string; name: string; cls: string }[]
+  /** M5: the selected item and its target ("Using item: …"). */
+  using: { itemId: string; target: { kind: 'hotspot' | 'character'; id: string } | null } | null
+  hotbar: { id: string; name: string; cls: string; tags: string[] }[]
   ground: { id: string; name: string }[]
   roomCount: number
   canAdvance: boolean
@@ -181,7 +189,14 @@ export function parseContext(text: string): Parsed {
   const inputSection = section(text, 'Player input')
   const viaMatch = /^(Addressed to|Examining|Tapped hotspot): (\S+)/m.exec(inputSection)
   const via = viaMatch ? { kind: ({ 'Addressed to': 'reply', Examining: 'examine', 'Tapped hotspot': 'hotspot' } as const)[viaMatch[1] as 'Addressed to'], id: viaMatch[2]! } : null
-  const hotbar = [...section(text, 'Player').matchAll(/^- slot \d+: (item-\S+) "([^"]+)" — (\w+)/gm)].map((m) => ({ id: m[1]!, name: m[2]!, cls: m[3]! }))
+  const usingMatch = /^Using item: (\S+) "[^"]*" \(hotbar slot \d+\)(?: on (hotspot|character) (\S+))?/m.exec(inputSection)
+  const using = usingMatch ? { itemId: usingMatch[1]!, target: usingMatch[2] ? { kind: usingMatch[2] as 'hotspot' | 'character', id: usingMatch[3]! } : null } : null
+  const hotbar = [...section(text, 'Player').matchAll(/^- slot \d+: (item-\S+) "([^"]+)" — (\w+)(?:; tags ([a-z_,]+))?/gm)].map((m) => ({
+    id: m[1]!,
+    name: m[2]!,
+    cls: m[3]!,
+    tags: m[4] ? m[4].split(',') : [],
+  }))
   const known = section(text, 'Known places')
   return {
     input,
@@ -190,6 +205,7 @@ export function parseContext(text: string): Parsed {
     characters,
     hotspots,
     via,
+    using,
     hotbar,
     ground,
     roomCount: 1 + (known.match(/room-/g)?.length ?? 0),
@@ -273,6 +289,12 @@ function firstRound(ctx: Parsed) {
   const input = ctx.input.toLowerCase()
   const words = input.split(/[^a-z0-9-]+/).filter(Boolean)
 
+  // A selected item (M5) says exactly what the input is about.
+  if (ctx.using) {
+    const item = ctx.hotbar.find((h) => h.id === ctx.using!.itemId)
+    if (item) return [itemUseCall(ctx, item, ctx.using.target)]
+  }
+
   // Taps and direct replies (M4) come first: they say exactly what the input is about.
   if (ctx.via?.kind === 'reply') {
     const who = ctx.characters.find((c) => c.id === ctx.via!.id)
@@ -335,6 +357,20 @@ function firstRound(ctx: Parsed) {
   }
 
   const friendly = ctx.characters.filter((c) => !c.hostile)
+  if (has(input, 'combine', 'craft')) {
+    const [a, b] = ctx.hotbar.filter((h) => words.some((w) => w.length > 2 && h.name.toLowerCase().includes(w)))
+    if (a && b) {
+      const r = demoRecipe(toDemoItem(a), toDemoItem(b))
+      if (r.result) return [call('craft_item', { itemIdA: a.id, itemIdB: b.id, result: r.result })]
+    }
+  }
+  if (friendly.length && (input.includes('give me') || has(input, 'spare'))) {
+    const giver = friendly[0]!
+    return [
+      call('speak', { characterId: giver.id, line: 'Here, take this. You look like you need it more than I do.', emotion: 'kind' }),
+      call('give_item', { fromCharacterId: giver.id, newItem: BANDAGE }),
+    ]
+  }
   if (has(input, 'trade', 'buy', 'shop', 'merchant', 'sell')) {
     const merchant = friendly.find((c) => c.role === 'merchant')
     if (merchant && merchant.carries[0] && has(input, 'buy')) return [call('give_item', { itemId: merchant.carries[0], fromCharacterId: merchant.id, price: 6 })]
@@ -389,19 +425,124 @@ function firstRound(ctx: Parsed) {
     if (item) return [call('give_item', { itemId: item.id })]
   }
 
-  if (has(input, 'use', 'drink', 'light', 'swing')) {
+  if (has(input, 'use', 'drink', 'light', 'swing', 'wedge', 'throw')) {
     const item = ctx.hotbar.find((h) => words.some((w) => w.length > 2 && h.name.toLowerCase().includes(w)))
-    if (item) return [call('use_item', { itemId: item.id, intent: ctx.input.slice(0, 200), stat: 'wits', difficulty: 'medium' })]
+    if (item) return [itemUseCall(ctx, item, null)]
   }
 
   if (has(input, 'rest', 'sleep')) return [call('heal', { targetId: 'player', amount: 3, source: 'a short rest' })]
   if (has(input, 'burn', 'smash', 'break')) {
     return [call('scar_room', { description: 'Something here is now broken and scorched.', editPrompt: 'add scorch marks and broken debris; keep everything else identical' })]
   }
-  if (has(input, 'search', 'look', 'examine', 'inspect', 'investigate', 'listen')) {
+  if (has(input, 'search', 'rummage')) {
+    const held = new Set([...ctx.hotbar.map((h) => h.name), ...ctx.ground.map((g) => g.name)])
+    const found = FINDS.find((f) => !held.has(f.name))
+    return [
+      call('skill_check', { intent: 'search the area carefully', stat: 'wits', difficulty: 'easy' }),
+      ...(found ? [call('give_item', { newItem: found })] : []),
+    ]
+  }
+  if (has(input, 'look', 'examine', 'inspect', 'investigate', 'listen')) {
     return [call('skill_check', { intent: 'search the area carefully', stat: 'wits', difficulty: 'medium' })]
   }
   return []
+}
+
+// ---------------------------------------------------------------- items (M5)
+
+const FINDS = [
+  { name: 'Rusty Hook', description: 'A bent iron hook on a short length of chain.', class: 'tool', tags: ['metal', 'sharp', 'climbing'], spritePrompt: 'a rusty iron grappling hook on a short chain', value: 4 },
+  { name: 'Oily Rag', description: 'A rag soaked in lamp oil. It would burn nicely.', class: 'misc', tags: ['cloth', 'flammable'], spritePrompt: 'a crumpled oily cloth rag', value: 1 },
+  { name: 'Glass Vial', description: 'An empty vial of thin glass with a cork.', class: 'misc', tags: ['fragile', 'container'], spritePrompt: 'a small empty glass vial with a cork stopper', value: 2 },
+]
+
+const BANDAGE = {
+  name: 'Clean Bandage',
+  description: 'A roll of clean linen. Stops the bleeding.',
+  class: 'consumable',
+  tags: ['cloth', 'healing'],
+  spritePrompt: 'a rolled linen bandage',
+  heal: 4,
+  uses: 1,
+  value: 3,
+}
+
+/** use_item for a hotbar item: its own tags help; force-type tags roll might, the rest wits. */
+function itemUseCall(ctx: Parsed, item: Parsed['hotbar'][number], target: { kind: 'hotspot' | 'character'; id: string } | null) {
+  const spot = target?.kind === 'hotspot' ? ctx.hotspots.find((h) => h.id === target.id) : undefined
+  const who = target?.kind === 'character' ? ctx.characters.find((c) => c.id === target.id) : undefined
+  const on = spot ? ` on the ${spot.label}` : who ? ` on ${who.name}` : ''
+  const helpful = item.tags.filter((t) => t !== 'fragile' && t !== 'noisy').slice(0, 2)
+  const might = item.tags.some((t) => t === 'heavy' || t === 'blunt' || t === 'metal')
+  return call('use_item', {
+    itemId: item.id,
+    intent: `use the ${item.name.toLowerCase()}${on}`,
+    stat: might ? 'might' : 'wits',
+    difficulty: spot || who ? 'medium' : 'easy',
+    ...(helpful.length ? { helpfulTags: helpful } : {}),
+    ...(item.tags.includes('fragile') ? { hinderingTags: ['fragile'] } : {}),
+    ...(who ? { targetCharacterId: who.id } : {}),
+    ...(spot?.kind === 'exit' && spot.target ? { targetExitId: spot.target } : {}),
+  })
+}
+
+interface DemoItem {
+  name: string
+  cls: string
+  tags: string[]
+  damage: { count: number; sides: number; bonus: number } | null
+  heal: number
+}
+
+function toDemoItem(h: Parsed['hotbar'][number]): DemoItem {
+  return { name: h.name, cls: h.cls, tags: h.tags, damage: h.cls === 'weapon' ? { count: 1, sides: 6, bonus: 0 } : null, heal: h.tags.includes('healing') ? 4 : 0 }
+}
+
+/** Parse the crafting prompt's two `<item>` lines (see craftUserPrompt). */
+export function demoRecipeFromPrompt(prompt: string) {
+  const items = [...prompt.matchAll(/<item>name: ([^;]+); class: (\w+); tags: ([^;]+?)(?:; ([^;]*?))?; description:/g)].map((m): DemoItem => {
+    const nums = m[4] ?? ''
+    const d = /damage (\d+)d(\d+)(?:\+(\d+))?/.exec(nums)
+    return {
+      name: m[1]!.trim(),
+      cls: m[2]!,
+      tags: m[3] === 'none' ? [] : m[3]!.split(',').map((t) => t.trim()),
+      damage: d ? { count: Number(d[1]), sides: Number(d[2]), bonus: Number(d[3] ?? 0) } : null,
+      heal: Number(/heals (\d+)/.exec(nums)?.[1] ?? 0),
+    }
+  })
+  if (items.length < 2) return { combinable: false, reason: 'Nothing to combine.' }
+  return demoRecipe(items[0]!, items[1]!)
+}
+
+const lastWord = (name: string) => name.trim().split(/\s+/).at(-1) ?? name
+
+/** Deterministic, order-independent crafting result for the emulator (A+B = B+A). */
+export function demoRecipe(first: DemoItem, second: DemoItem) {
+  const [x, y] = [first, second].sort((p, q) => p.name.localeCompare(q.name))
+  if (x!.cls === 'key' || y!.cls === 'key') return { combinable: false, reason: 'A key is too precise a thing to tinker with.' }
+  if (x!.cls === 'misc' && y!.cls === 'misc') return { combinable: false, reason: 'Neither has anything the other could hold on to.' }
+  const weapon = [x!, y!].find((i) => i.cls === 'weapon')
+  const healer = [x!, y!].find((i) => i.heal > 0)
+  const main = weapon ?? y!
+  const other = main === x ? y! : x!
+  const name = `${lastWord(other.name)}-bound ${lastWord(main.name)}`
+  const cls = weapon ? 'weapon' : healer ? 'consumable' : 'tool'
+  const d = weapon?.damage ?? { count: 1, sides: 6, bonus: 0 }
+  return {
+    combinable: true,
+    reason: `The ${other.name.toLowerCase()} is lashed onto the ${main.name.toLowerCase()}.`,
+    result: {
+      name,
+      description: `${x!.name} and ${y!.name}, lashed together into something new.`,
+      class: cls,
+      tags: [...new Set([...x!.tags, ...y!.tags])].slice(0, 8),
+      spritePrompt: `${name.toLowerCase()}, made from ${x!.name.toLowerCase()} and ${y!.name.toLowerCase()}`,
+      value: 10,
+      ...(cls === 'weapon' ? { damage: { ...d, bonus: d.bonus + 1 }, attackBonus: 1 } : {}),
+      ...(cls === 'consumable' ? { heal: (healer?.heal ?? 2) + 2, uses: 1 } : {}),
+    },
+  }
 }
 
 // ---------------------------------------------------------------- narrate

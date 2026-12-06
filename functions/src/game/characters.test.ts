@@ -70,9 +70,9 @@ describe('turn context: characters, trust effects, memory, taps (M4)', () => {
     expect(buildTurnContext({ world, recent: [], input: 'x', via: resolveVia(world, { kind: 'examine', characterId: id }) })).toContain(`Examining: ${id} "Mira"`)
     expect(resolveVia(world, { kind: 'hotspot', hotspotId: 'gone' })).toBeNull()
     expect(resolveVia(world, { kind: 'reply', characterId: 'char-404-nobody' })).toBeNull()
-    expect(turnInputOf('thanks', reply)).toEqual({ kind: 'text', text: 'thanks', ref: null, to: id })
-    expect(turnInputOf('I examine the rusty lever', spot)).toEqual({ kind: 'hotspot', text: 'I examine the rusty lever', ref: 'rusty-lever', to: null })
-    expect(turnInputOf('look', null)).toEqual({ kind: 'text', text: 'look', ref: null, to: null })
+    expect(turnInputOf('thanks', reply)).toEqual({ kind: 'text', text: 'thanks', ref: null, to: id, item: null })
+    expect(turnInputOf('I examine the rusty lever', spot)).toEqual({ kind: 'hotspot', text: 'I examine the rusty lever', ref: 'rusty-lever', to: null, item: null })
+    expect(turnInputOf('look', null)).toEqual({ kind: 'text', text: 'look', ref: null, to: null, item: null })
   })
 
   it('keeps dialogue out of the narrated event list and tells the narrator not to repeat it', () => {

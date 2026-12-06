@@ -75,7 +75,9 @@ export function giveToPlayer(
     overflow,
     pricePaid,
   })
-  if (from === 'new' && item.sprite.assetId === null) {
+  // Any item without an icon yet gets one (new items, a character's goods, old loot). The
+  // asset hash depends only on the picture's description, so identical items share one image.
+  if (item.sprite.assetId === null) {
     ctx.emit({ type: 'image_requested', summary: `Draw icon for ${item.name}.`, request: itemIconRequest(item, ctx.adv.artStyle) })
   }
 }
@@ -245,6 +247,7 @@ export function defeatCharacter(ctx: Ctx, c: Character): void {
       dropped.push(it.id)
     }
   }
+  const lootWithoutIcon = room ? room.groundItems.filter((it) => dropped.includes(it.id) && it.sprite.assetId === null) : []
   freeSlot(ctx, c)
   ctx.emit({
     type: 'character_defeated',
@@ -253,6 +256,9 @@ export function defeatCharacter(ctx: Ctx, c: Character): void {
     name: c.name,
     droppedItemIds: dropped,
   })
+  for (const it of lootWithoutIcon) {
+    ctx.emit({ type: 'image_requested', summary: `Draw icon for ${it.name}.`, request: itemIconRequest(it, ctx.adv.artStyle) })
+  }
   if (c.hostile) ctx.addTension(PACING.deltas.enemyDefeated, 'enemy defeated')
   checkCombatOver(ctx)
 }
