@@ -47,3 +47,10 @@ functions/.secret.local
 functions/.runtimeconfig.json
 *.pem
 service-account*.json
+
+# Playwright (browser e2e tests)
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+ms-playwright/

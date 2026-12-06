@@ -33,7 +33,7 @@ function Entry({ t, names, nameOf, showDice }: { t: TurnRecord; names: Record<st
   const used = t.input.item && t.input.kind === 'text' ? t.events.find((e) => e.type === 'item_used' && e.itemId === t.input.item) : undefined
   const withItem = used?.type === 'item_used' ? used.itemName : null
   return (
-    <li className="flex flex-col gap-1.5" data-testid="log-entry">
+    <li className="flex flex-col gap-1.5" data-testid="log-entry" data-n={t.n}>
       {t.input.kind === 'text' && (
         <p className="self-end rounded-2xl rounded-br-sm bg-amber-500/15 px-3 py-1.5 text-amber-100">
           <span className="sr-only">You: </span>

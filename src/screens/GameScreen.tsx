@@ -455,7 +455,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
         <div className="flex min-h-0 flex-col gap-2 border-t border-slate-800 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 wide:bg-slate-950">
           <div className="flex max-h-[30dvh] min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain wide:max-h-[45dvh]">
             {failure && (
-              <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+              <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200" data-testid="call-error">
                 <span className="flex-1">{failure.error.message}</span>
                 {failure.retry && (
                   <button type="button" className={btn.secondary} onClick={failure.retry}>
@@ -492,7 +492,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
               </p>
             )}
             {pending?.kind === 'action' && (
-              <p className="flex items-center gap-2 text-sm text-slate-400">
+              <p className="flex items-center gap-2 text-sm text-slate-400" data-testid="action-pending">
                 <Spinner /> {pending.label}…
               </p>
             )}
