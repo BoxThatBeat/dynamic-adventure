@@ -80,9 +80,11 @@ function Modal({ label, children, onClose, tone }: { label: string; children: Re
 export function DeathScreen({ notice, roomName, onContinue }: { notice: DeathNotice; roomName: string | null; onContinue: () => void }) {
   return (
     <Modal label="You fell" onClose={onContinue} tone="border-red-500/50 bg-slate-950">
-      <p className="text-3xl font-black tracking-wide text-red-400" aria-hidden="true">
-        ✝
-      </p>
+      {/* A broken heart (drawn, so it looks the same everywhere; no emoji). */}
+      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-10 w-10 text-red-500" fill="currentColor">
+        <path d="M11 6.2C9.4 4.9 8.2 4.5 6.6 4.5 3 4.5.9 8.2 2.4 11.7 4.5 16.4 11 20.6 11 20.6l1.2-5.1-2.4-3.3 2.6-2.7z" />
+        <path d="M13 20.6s6.5-4.2 8.6-8.9c1.5-3.5-.6-7.2-4.2-7.2-1.6 0-2.8.4-4.4 1.7l1.4 3.3-2.6 2.8 2.3 3.2z" />
+      </svg>
       <h2 className="text-xl font-bold text-red-200">You fell</h2>
       <p className="text-sm text-slate-300">{notice.cause}</p>
       <p className="text-sm text-slate-200" data-testid="death-restore">

@@ -228,6 +228,20 @@ describe('GameScreen combat (M6)', () => {
     expect(screen.getByRole('dialog', { name: 'Mira' })).toBeInTheDocument()
   })
 
+  it('a weapon picked for the fight is deselected when the fight ends', async () => {
+    fight()
+    const view = render(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    await userEvent.click(screen.getByRole('button', { name: 'Dagger' }))
+    expect(screen.getByTestId('attack-weapon')).toHaveTextContent('with Dagger')
+    expect(screen.queryByTestId('item-panel')).toBeNull() // the combat controls show it instead
+    live.adventure = { ...live.adventure, combat: null }
+    view.rerender(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    expect(screen.queryByTestId('item-panel')).toBeNull()
+    expect(screen.getByLabelText('Your action')).toBeInTheDocument()
+  })
+
   it('hit marks only for entries that arrive while playing (not when a save opens)', async () => {
     fight()
     live.turns = [turnRecord(5, { events: [attackEvent('hit', { targetId: ghoul.id })] })]

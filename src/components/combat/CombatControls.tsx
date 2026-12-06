@@ -18,6 +18,8 @@ interface Props {
   /** An action or turn is being resolved (the enemies are acting). */
   busy: boolean
   onAction: (action: ClientPlayerAction) => void
+  /** Drop the hotbar selection (Attack goes back to the best weapon). */
+  onClearWeapon?: () => void
 }
 
 const big =
@@ -30,7 +32,7 @@ const big =
  * (healing), Flee. Every button is a direct `playerAction` (no storyteller call); typed text
  * still works as a creative combat action.
  */
-export function CombatControls({ combat, player, enemies, order, target, onTarget, weapon, healing, selectedHealing, busy, onAction }: Props) {
+export function CombatControls({ combat, player, enemies, order, target, onTarget, weapon, healing, selectedHealing, busy, onAction, onClearWeapon }: Props) {
   const [picking, setPicking] = useState(false)
   const useTarget = selectedHealing ?? (healing.length === 1 ? healing[0]! : null)
   const useLabel = useTarget ? `${consumeVerb(useTarget)} ${useTarget.name}` : 'Use item'
@@ -44,7 +46,7 @@ export function CombatControls({ combat, player, enemies, order, target, onTarge
 
   return (
     <section aria-label="Combat" data-testid="combat-controls" className="flex flex-col gap-2 rounded-xl border border-red-500/50 bg-red-950/40 p-2.5">
-      <header className="flex items-center gap-2 text-xs">
+      <header className="flex items-center gap-2 text-xs wide:text-sm">
         <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2 py-0.5 font-bold uppercase tracking-wide text-white">Fight</span>
         <span className="text-red-100">Round {combat.round}</span>
         <span className={`font-semibold ${busy ? 'text-slate-300' : 'text-amber-200'}`} role="status">
@@ -101,10 +103,16 @@ export function CombatControls({ combat, player, enemies, order, target, onTarge
         })}
       </div>
 
-      <p className="text-xs leading-snug text-slate-300" data-testid="attack-weapon">
+      <p className="text-xs leading-snug text-slate-300 wide:text-sm" data-testid="attack-weapon">
         Attack {target ? <strong className="text-slate-100">{target.name}</strong> : 'nobody'} with <strong className="text-slate-100">{weapon.label}</strong>
         <span className="text-slate-400"> ({weapon.detail})</span>
-        <span className="hidden text-slate-500 sm:inline"> · tap an item below to swing something else</span>
+        {weapon.chosen && onClearWeapon ? (
+          <button type="button" className="ml-1.5 inline-flex min-h-10 items-center rounded-full border border-slate-600 px-2 align-middle text-[11px] text-slate-300 hover:bg-slate-800" onClick={onClearWeapon}>
+            ✕ best weapon
+          </button>
+        ) : (
+          <span className="text-slate-500"> · tap an item to switch</span>
+        )}
       </p>
 
       <div className="grid grid-cols-4 gap-1.5">

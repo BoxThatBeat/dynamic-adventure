@@ -29,7 +29,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
  * the cover-cropped background on any screen: an HP plate above each enemy's head (kept clear
  * of the header and the phone story sheet; tap it to target that enemy, the target gets a red
  * ring) and the hit / miss / critical marks of the newest log entry over the sprites (hits on
- * the player float at the top of the scene). Motion is toned down under prefers-reduced-motion
+ * the player float at the bottom of the visible scene). Motion is toned down under prefers-reduced-motion
  * (see index.css .hit-*).
  */
 export function CombatOverlay({ enemies, slotOf, fallen, targetId, insets, feedback, onTarget }: Props) {
@@ -83,7 +83,9 @@ export function CombatOverlay({ enemies, slotOf, fallen, targetId, insets, feedb
               data-target="player"
               role="status"
               className={`hit-float pointer-events-none absolute z-30 whitespace-nowrap rounded-full bg-slate-950/70 px-3 py-1 text-base font-black drop-shadow ${tone}`}
-              style={{ left: W / 2, top: insets.top + 36 }}
+              // Bottom of the visible scene, next to the player's HP in the controls (heads, plates
+              // and speech bubbles are at the top).
+              style={{ left: W / 2, top: Math.max(top, H - insets.bottom - 56) }}
             >
               {m.kind === 'miss' ? 'They miss you' : `You ${label}`}
             </div>

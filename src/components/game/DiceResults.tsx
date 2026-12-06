@@ -35,7 +35,7 @@ function CheckResult({ e }: { e: Check }) {
   const mods = e.modifiers.filter((m) => m.value !== 0)
   return (
     <li
-      className={`flex flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 text-xs ${ok ? 'border-emerald-500/40 bg-emerald-500/10' : 'border-red-500/40 bg-red-500/10'}`}
+      className={`flex flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 text-xs wide:text-[13px] ${ok ? 'border-emerald-500/40 bg-emerald-500/10' : 'border-red-500/40 bg-red-500/10'}`}
       data-testid="dice-result"
       aria-label={`${e.intent}: rolled ${face}, total ${e.roll.total} against ${e.dc}, ${ok ? 'success' : 'failure'}`}
     >
@@ -80,7 +80,7 @@ function AttackResult({ e, nameOf }: { e: Attack; nameOf: NameOf }) {
   const target = nameOf(e.targetId)
   return (
     <li
-      className={`flex flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 text-xs ${tone}`}
+      className={`flex flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 text-xs wide:text-[13px] ${tone}`}
       data-testid="attack-result"
       data-outcome={!e.hit ? 'miss' : e.critical ? 'crit' : 'hit'}
       aria-label={`${attacker} attacks ${target} with ${e.weapon}: rolled ${face}, total ${e.roll.total} against defence ${e.defense}, ${outcome.toLowerCase()}${e.hit ? ` for ${e.damage} damage` : ''}`}
@@ -129,7 +129,7 @@ function FleeResult({ e }: { e: EventOf<'flee_attempt'> }) {
   const face = e.roll.dice[0] ?? 0
   return (
     <li
-      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${e.success ? 'border-sky-500/40 bg-sky-500/10' : 'border-red-500/40 bg-red-500/10'}`}
+      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs wide:text-[13px] ${e.success ? 'border-sky-500/40 bg-sky-500/10' : 'border-red-500/40 bg-red-500/10'}`}
       data-testid="flee-result"
       aria-label={`Flee: rolled ${face}, total ${e.roll.total} against ${e.roll.target}, ${e.success ? 'escaped' : 'failed'}`}
     >
@@ -147,7 +147,7 @@ function FleeResult({ e }: { e: EventOf<'flee_attempt'> }) {
 
 function Line({ children, tone = 'text-slate-300', testId }: { children: ReactNode; tone?: string; testId?: string }) {
   return (
-    <li className={`px-1 text-xs ${tone}`} data-testid={testId}>
+    <li className={`px-1 text-xs wide:text-[13px] ${tone}`} data-testid={testId}>
       {children}
     </li>
   )
@@ -233,7 +233,7 @@ export function DiceResults({ events, nameOf = makeNameOf({}) }: { events: reado
       case 'item_removed':
         if (e.cause === 'broken' || e.cause === 'consumed') {
           rows.push(
-            <li key={i} className="text-xs text-amber-200" data-testid="item-lost">
+            <li key={i} className="text-xs text-amber-200 wide:text-[13px]" data-testid="item-lost">
               {e.cause === 'broken' ? `${e.itemName} broke.` : `${e.itemName} is used up.`}
             </li>,
           )
