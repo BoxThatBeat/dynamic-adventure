@@ -628,3 +628,28 @@ After the owner turned on billing for the key, the remaining checks ran with the
   hotspot on empty wall; an item hotspot added during play (a dropped prybar) is not in the painted background.
 - **Spend for the whole test**: image calls 19 (3 refused on the Free tier, 16 billed, about $0.55 at the listed
   price), music 3 (1 refused, 2 billed, $0.08), TTS about 27 lines, text about 120 calls.
+
+## First deploy (2026-12-06)
+
+Deployed to https://dynamic-adventure.web.app from `master` by the orchestrating session.
+
+- **Region:** the Firestore database is in `northamerica-northeast1`, so `FUNCTIONS_REGION` was changed
+  from `us-central1` to match. Firestore triggers only run in the database's own region.
+- **Three attempts were needed.** The first stopped while granting roles to service accounts that had
+  only just been created; the second hit Google's "first time using 2nd-gen functions, retry in a few
+  minutes" delay after creating 3 of 15 functions; the third succeeded.
+- **Public invoker was missing on 11 callables.** Functions first created during the failed attempt
+  came up without the `allUsers` Cloud Run invoker binding that callables need, so every call got a
+  403 from Google before reaching our code. Fixed by hand with
+  `gcloud run services add-iam-policy-binding <service> --region northamerica-northeast1 --member=allUsers --role=roles/run.invoker`
+  on the 13 callable services. The two triggers (`generateasset`, `generatetheme`) stay private. If a
+  callable ever returns an HTML "403 Forbidden", check this binding first.
+- **Done on the live project:** bucket CORS applied from `cors.json`; the owner's address added to
+  `allowlist`; container image cleanup policy set for the functions' artifact repository.
+- **Verified live without signing in:** site loads with security headers and the PWA manifest; every
+  callable answers `UNAUTHENTICATED` to a signed-out caller; browser preflight from the site origin is
+  allowed; anonymous Firestore reads are denied; both Eventarc triggers exist; the client bundle
+  points at `northamerica-northeast1`.
+- **Not verified live:** anything behind Google sign-in (the session cannot sign in as a person):
+  creating an adventure, turns, image/theme triggers running in production, voice, postcards. The same
+  code passed a real-model run on the local emulators the same day.
