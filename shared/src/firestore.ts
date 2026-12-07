@@ -12,6 +12,12 @@ export const COLLECTIONS = {
   ttsClips: 'ttsClips',
   /** Global character-theme cache (M9): `themes/{hash}`; signed-in clients may read. */
   themes: 'themes',
+  /**
+   * Guest list: `allowlist/{lower-cased email}` (document may be empty; optional `note`,
+   * `addedAtMs`). Managed in the Firebase console or with `npm run allowlist`; never
+   * client-writable. A signed-in player may `get` only their own entry.
+   */
+  allowlist: 'allowlist',
 } as const
 
 /** Per-player private docs under `users/{uid}/private/{doc}` (owner may read; no client writes). */
@@ -37,5 +43,16 @@ export const paths = {
     `${COLLECTIONS.adventures}/${adventureId}/${ADVENTURE_SUBCOLLECTIONS.turns}/${turnNumber}`,
   asset: (assetId: string) => `${COLLECTIONS.assets}/${assetId}`,
   recipe: (pairKey: string) => `${COLLECTIONS.recipes}/${pairKey}`,
+  allowlistEntry: (email: string) => `${COLLECTIONS.allowlist}/${allowlistId(email)}`,
   settings: (uid: string) => `${COLLECTIONS.users}/${uid}/${USER_PRIVATE.collection}/${USER_PRIVATE.settings}`,
+}
+
+/**
+ * Allowlist document id for an email address: trimmed and lower-cased, nothing else. Gmail dots
+ * and `+tags` are deliberately NOT normalised (`first.last@gmail.com` and `firstlast@gmail.com`
+ * are different entries): the match is exact apart from letter case, so an entry admits exactly
+ * the address the owner typed.
+ */
+export function allowlistId(email: string): string {
+  return email.trim().toLowerCase()
 }

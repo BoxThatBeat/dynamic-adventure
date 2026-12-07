@@ -15,6 +15,7 @@ import { MockGemini, setGeminiProvider, type TextRequest } from '../../src/gemin
 import { assetBucketName } from '../../src/images/storage'
 import { ttsPaths } from '../../src/tts/clip'
 import { sampleAssetDoc } from '../assetFixtures'
+import { callableRequest } from '../request'
 
 /**
  * M8 through the real callables against the Firestore and Storage emulators (MockGemini):
@@ -29,7 +30,7 @@ const mock = new MockGemini()
 const ORIENTATION: Orientation = 'portrait'
 
 function req(data: unknown, uid: string): CallableRequest {
-  return { data, rawRequest: {} as CallableRequest['rawRequest'], acceptsStreaming: false, auth: { uid, token: { uid } as never, rawToken: 'test' } } as CallableRequest
+  return callableRequest(data, uid)
 }
 const responseOf = (r: TextRequest) => (r.messages.at(-1)!.parts[0] as { functionResponse: { response: Record<string, unknown> } }).functionResponse.response
 const adventureTurn = async (id: string) => ((await db().doc(`adventures/${id}`).get()).get('turn') as number | undefined) ?? 0

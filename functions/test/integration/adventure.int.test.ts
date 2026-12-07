@@ -16,6 +16,7 @@ import { db } from '../../src/firebase'
 import { demoSetup, demoTextHandler } from '../../src/game/demoStoryteller'
 import { utcDay } from '../../src/game/quota'
 import { MockGemini, setGeminiProvider, type TextRequest } from '../../src/gemini'
+import { callableRequest } from '../request'
 
 /**
  * Plays adventures through the real callables (in-process) against the Firestore emulator,
@@ -29,12 +30,7 @@ const mock = new MockGemini()
 const ORIENTATION: Orientation = 'portrait'
 
 function req(data: unknown, uid?: string): CallableRequest {
-  return {
-    data,
-    rawRequest: {} as CallableRequest['rawRequest'],
-    acceptsStreaming: false,
-    ...(uid && { auth: { uid, token: { uid } as never, rawToken: 'test' } }),
-  } as CallableRequest
+  return callableRequest(data, uid)
 }
 
 const call = {

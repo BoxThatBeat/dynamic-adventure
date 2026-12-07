@@ -12,6 +12,7 @@ import { utcDay } from '../../src/game/quota'
 import { MockGemini, setGeminiProvider, type TextRequest } from '../../src/gemini'
 import { assetBucketName, firebaseAssetStore } from '../../src/images/storage'
 import { runThemeJob } from '../../src/music/job'
+import { callableRequest } from '../request'
 
 /**
  * M9 through the real callables against the Firestore and Storage emulators (MockGemini):
@@ -27,7 +28,7 @@ const mock = new MockGemini()
 const ORIENTATION: Orientation = 'portrait'
 
 function req(data: unknown, uid: string | null): CallableRequest {
-  return { data, rawRequest: {} as CallableRequest['rawRequest'], acceptsStreaming: false, ...(uid ? { auth: { uid, token: { uid } as never, rawToken: 'test' } } : {}) } as CallableRequest
+  return callableRequest(data, uid ?? undefined)
 }
 const responseOf = (r: TextRequest) => (r.messages.at(-1)!.parts[0] as { functionResponse: { response: Record<string, unknown> } }).functionResponse.response
 const adventureTurn = async (id: string) => ((await db().doc(`adventures/${id}`).get()).get('turn') as number | undefined) ?? 0

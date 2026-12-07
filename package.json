@@ -24,6 +24,7 @@
     "test:e2e": "node e2e/run.mjs",
     "test:e2e:headed": "node e2e/run.mjs --headed",
     "test:e2e:ui": "node e2e/run.mjs --ui",
+    "allowlist": "node scripts/allowlist.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

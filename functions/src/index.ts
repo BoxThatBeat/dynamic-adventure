@@ -2,6 +2,8 @@
 import './globalOptions'
 
 export { ping } from './callables/ping'
+export { getAccess } from './callables/access'
+// Every other callable is declared with playerCallable (callables/player.ts): guest list first.
 export { createAdventure, renameAdventure, deleteAdventure } from './callables/adventures'
 export { takeTurn, playerAction, ensureOrientation } from './callables/turns'
 export { retryAsset } from './callables/assets'

@@ -25,6 +25,7 @@ import { utcDay } from '../../src/game/quota'
 import { MockGemini, setGeminiProvider } from '../../src/gemini'
 import { runAssetJob } from '../../src/images/job'
 import { firebaseAssetStore } from '../../src/images/storage'
+import { callableRequest } from '../request'
 
 /**
  * M6 through the real callables against the Firestore and Storage emulators, played with the
@@ -40,7 +41,7 @@ const mock = new MockGemini()
 const PORTRAIT: Orientation = 'portrait'
 
 function req(data: unknown, uid: string): CallableRequest {
-  return { data, rawRequest: {} as CallableRequest['rawRequest'], acceptsStreaming: false, auth: { uid, token: { uid } as never, rawToken: 'test' } } as CallableRequest
+  return callableRequest(data, uid)
 }
 
 async function create(uid: string, seed: string): Promise<string> {

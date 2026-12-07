@@ -14,6 +14,7 @@ export default defineConfig({
     name: 'functions-integration',
     environment: 'node',
     include: ['test/integration/**/*.int.test.ts'],
+    setupFiles: ['test/integration/setup.ts'],
     fileParallelism: false,
     testTimeout: 60000,
     hookTimeout: 30000,

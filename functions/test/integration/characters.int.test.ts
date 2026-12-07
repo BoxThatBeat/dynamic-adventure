@@ -8,6 +8,7 @@ import { db } from '../../src/firebase'
 import { demoSetup } from '../../src/game/demoStoryteller'
 import { TAGS } from '../../src/game/pipeline'
 import { MockGemini, setGeminiProvider, type TextRequest } from '../../src/gemini'
+import { callableRequest } from '../request'
 
 /**
  * M4 through the real callables against the Firestore emulator, with a scripted MockGemini:
@@ -22,7 +23,7 @@ const mock = new MockGemini()
 const ORIENTATION: Orientation = 'portrait'
 
 function req(data: unknown, uid: string): CallableRequest {
-  return { data, rawRequest: {} as CallableRequest['rawRequest'], acceptsStreaming: false, auth: { uid, token: { uid } as never, rawToken: 'test' } } as CallableRequest
+  return callableRequest(data, uid)
 }
 const create = async (uid: string) => {
   mock.queueText(MockGemini.textReply(JSON.stringify(demoSetup('fantasy', ORIENTATION))))

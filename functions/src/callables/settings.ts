@@ -7,12 +7,12 @@ import {
   type SettingsDoc,
   type UpdateSettingsResponse,
 } from '@adventure/shared'
-import { onCall } from 'firebase-functions/v2/https'
 import { db } from '../firebase'
 import { DAILY_IMAGE_LIMIT, DAILY_MUSIC_LIMIT, DAILY_TTS_LIMIT, DAILY_TURN_LIMIT } from '../config/limits'
 import { usedToday } from '../game/quota'
 import { enforceRateLimit, nextUtcMidnight, refs } from '../game/store'
-import { parseInput, requireAuth } from './util'
+import { playerCallable } from './player'
+import { parseInput } from './util'
 
 /**
  * Player settings (M8, see shared/src/settings.ts). The doc `users/{uid}/private/settings` is
@@ -21,8 +21,7 @@ import { parseInput, requireAuth } from './util'
  * Settings never raise a server cap; they only switch optional generation off or change
  * presentation.
  */
-export const updateSettings = onCall<unknown, Promise<UpdateSettingsResponse>>(async (request) => {
-  const uid = requireAuth(request)
+export const updateSettings = playerCallable<UpdateSettingsResponse>(async (request, uid) => {
   const input = parseInput(UpdateSettingsRequestSchema, request.data)
   await enforceRateLimit(uid, 'settings')
   const settings = await db().runTransaction(async (tx) => {
@@ -40,8 +39,7 @@ export const updateSettings = onCall<unknown, Promise<UpdateSettingsResponse>>(a
  * (it also holds rate-limit buckets), so the counters are read here instead of loosening rules.
  * The limits themselves are game rules in code; this only reports them.
  */
-export const getAllowances = onCall<unknown, Promise<GetAllowancesResponse>>(async (request) => {
-  const uid = requireAuth(request)
+export const getAllowances = playerCallable<GetAllowancesResponse>(async (request, uid) => {
   parseInput(GetAllowancesRequestSchema, request.data ?? {})
   await enforceRateLimit(uid, 'allowances')
   const nowMs = Date.now()

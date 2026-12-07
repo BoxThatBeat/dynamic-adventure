@@ -23,6 +23,7 @@ import { playerAction, takeTurn } from '../../src/callables/turns'
 import { db } from '../../src/firebase'
 import { installDemoStoryteller } from '../../src/game/demoStoryteller'
 import { MockGemini, setGeminiProvider } from '../../src/gemini'
+import { callableRequest } from '../request'
 
 /**
  * M7 through the real callables against the Firestore emulator, played with the deterministic
@@ -38,7 +39,7 @@ const mock = new MockGemini()
 const PORTRAIT: Orientation = 'portrait'
 
 function req(data: unknown, uid: string): CallableRequest {
-  return { data, rawRequest: {} as CallableRequest['rawRequest'], acceptsStreaming: false, auth: { uid, token: { uid } as never, rawToken: 'test' } } as CallableRequest
+  return callableRequest(data, uid)
 }
 
 const adventure = async (id: string): Promise<AdventureDoc> => AdventureDocSchema.parse((await db().doc(`adventures/${id}`).get()).data())

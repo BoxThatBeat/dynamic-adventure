@@ -16,7 +16,6 @@ import {
   type World,
 } from '@adventure/shared'
 import { FieldValue, type Transaction } from 'firebase-admin/firestore'
-import { onCall } from 'firebase-functions/v2/https'
 import { LLM_CALLABLE_TIMEOUT_SECONDS, TURN_LOCK_TTL_MS } from '../config/limits'
 import { GEMINI_SECRETS } from '../config/secrets'
 import { db } from '../firebase'
@@ -26,7 +25,8 @@ import { StorytellerError, actionNarration } from '../game/pipeline'
 import { storyteller } from '../game/provider'
 import { consumeQuotaTx, enforceRateLimit, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
-import { parseInput, requireAuth } from './util'
+import { playerCallable } from './player'
+import { parseInput } from './util'
 
 const busyMessage = 'Your previous action is still being played. Wait a moment.'
 
@@ -45,10 +45,9 @@ const busyMessage = 'Your previous action is still being played. Wait a moment.'
  * A model failure releases the lock and refunds the quota; nothing else was written, so both
  * ingredients stay in the hotbar.
  */
-export const craftItems = onCall<unknown, Promise<CraftItemsResponse>>(
+export const craftItems = playerCallable<CraftItemsResponse>(
   { secrets: GEMINI_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
-  async (request) => {
-    const uid = requireAuth(request)
+  async (request, uid) => {
     const input = parseInput(CraftItemsRequestSchema, request.data)
     await enforceRateLimit(uid, 'craft')
     const advRef = refs.adventure(input.adventureId)

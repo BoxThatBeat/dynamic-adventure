@@ -9,14 +9,14 @@ import {
   type Character,
   type SpeakLineResponse,
 } from '@adventure/shared'
-import { onCall } from 'firebase-functions/v2/https'
 import { TTS_CALLABLE_TIMEOUT_SECONDS } from '../config/limits'
 import { NARRATOR_VOICES } from '../config/models'
 import { GEMINI_SECRETS } from '../config/secrets'
 import { enforceRateLimit, ownedAdventure, refs } from '../game/store'
 import { synthesiseClip, type ClipSpec } from '../tts/clip'
 import { toHttpsError } from './errors'
-import { parseInput, requireAuth } from './util'
+import { playerCallable } from './player'
+import { parseInput } from './util'
 
 const unavailable: SpeakLineResponse = { status: 'unavailable', url: null, cached: false, resetsAtMs: null }
 
@@ -36,8 +36,7 @@ export function characterVoice(c: Pick<Character, 'name' | 'description' | 'voic
  * model trouble or the daily voice cap: those come back as a status and the game goes on
  * silently.
  */
-export const speakLine = onCall<unknown, Promise<SpeakLineResponse>>({ secrets: GEMINI_SECRETS, timeoutSeconds: TTS_CALLABLE_TIMEOUT_SECONDS }, async (request) => {
-  const uid = requireAuth(request)
+export const speakLine = playerCallable<SpeakLineResponse>({ secrets: GEMINI_SECRETS, timeoutSeconds: TTS_CALLABLE_TIMEOUT_SECONDS }, async (request, uid) => {
   const input = parseInput(SpeakLineRequestSchema, request.data)
   await enforceRateLimit(uid, 'tts')
   try {

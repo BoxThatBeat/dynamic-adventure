@@ -9,6 +9,7 @@ import {
   USER_PRIVATE,
   RoomSchema,
   TurnRecordSchema,
+  allowlistId,
   assetIdAt,
   currentBackgroundTarget,
   type AdventureDoc,
@@ -49,6 +50,8 @@ export const refs = {
   settings: (uid: string) => refs.user(uid).collection(USER_PRIVATE.collection).doc(USER_PRIVATE.settings),
   theme: (id: string) => db().collection(COLLECTIONS.themes).doc(id),
   ttsClip: (hash: string) => db().collection(COLLECTIONS.ttsClips).doc(hash),
+  /** Guest-list entry for an address (normalised with `allowlistId`). */
+  allowlistEntry: (email: string) => db().collection(COLLECTIONS.allowlist).doc(allowlistId(email)),
 }
 
 /** Reads through a transaction when given one. */

@@ -21,6 +21,7 @@ export const CALLABLES = {
   speakLine: 'speakLine',
   updateSettings: 'updateSettings',
   getAllowances: 'getAllowances',
+  getAccess: 'getAccess',
 } as const
 
 export type CallableName = (typeof CALLABLES)[keyof typeof CALLABLES]
@@ -267,6 +268,28 @@ export const GetAllowancesResponseSchema = z.object({
 })
 export type GetAllowancesResponse = z.infer<typeof GetAllowancesResponseSchema>
 
+// ---------------------------------------------------------------- access (allowlist)
+
+/**
+ * Is the signed-in caller on the guest list? No input. Never throws for a stranger (the answer
+ * is `allowed: false`), so the client can show the "not on the guest list" screen; every other
+ * callable except `ping` rejects strangers with `permission-denied` / `not_invited`.
+ */
+export const GetAccessRequestSchema = z.object({}).strict()
+export type GetAccessRequest = z.infer<typeof GetAccessRequestSchema>
+
+/** Why access was refused: not listed, or the sign-in cannot be matched to an address safely. */
+export const ACCESS_DENIALS = ['not_invited', 'no_email', 'email_unverified', 'wrong_provider'] as const
+export type AccessDenial = (typeof ACCESS_DENIALS)[number]
+
+export const GetAccessResponseSchema = z.object({
+  allowed: z.boolean(),
+  /** The address the server matched (lower-cased), or null when the token carries none. */
+  email: z.string().nullable(),
+  reason: z.enum(ACCESS_DENIALS).nullable(),
+})
+export type GetAccessResponse = z.infer<typeof GetAccessResponseSchema>
+
 // ---------------------------------------------------------------- errors (M8)
 
 /**
@@ -281,5 +304,7 @@ export const ERROR_REASONS = {
   staleTurn: 'stale_turn',
   ended: 'adventure_ended',
   storyteller: 'storyteller_unavailable',
+  /** The caller's Google account is not on the allowlist (or cannot be matched to it). */
+  notInvited: 'not_invited',
 } as const
 export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS]

@@ -1,10 +1,10 @@
 import { AssetDocSchema, RetryAssetRequestSchema, type AssetDoc, type RetryAssetResponse } from '@adventure/shared'
-import { onCall } from 'firebase-functions/v2/https'
 import { db } from '../firebase'
 import { allocateImages } from '../game/quota'
 import { enforceRateLimit, refs } from '../game/store'
 import { retryDecision, revivePatch } from '../images/lifecycle'
-import { parseInput, requireAuth } from './util'
+import { playerCallable } from './player'
+import { parseInput } from './util'
 
 /** Longest parent chain followed (background + up to 6 scars, sprite + 6 variants). */
 const MAX_CHAIN = 12
@@ -14,8 +14,7 @@ const MAX_CHAIN = 12
  * failed/deferred ancestor is re-queued instead (the edit follows once it is ready). Costs the
  * caller one image against today's limit; bounded by MAX_ASSET_ATTEMPTS per cooldown window.
  */
-export const retryAsset = onCall<unknown, Promise<RetryAssetResponse>>(async (request) => {
-  const uid = requireAuth(request)
+export const retryAsset = playerCallable<RetryAssetResponse>(async (request, uid) => {
   const input = parseInput(RetryAssetRequestSchema, request.data)
   await enforceRateLimit(uid, 'retryAsset')
   return db().runTransaction(async (tx) => {

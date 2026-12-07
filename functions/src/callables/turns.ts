@@ -18,7 +18,6 @@ import {
   type TurnRecord,
   type World,
 } from '@adventure/shared'
-import { onCall } from 'firebase-functions/v2/https'
 import { LLM_CALLABLE_TIMEOUT_SECONDS, RECENT_TURNS_IN_CONTEXT, TURN_LOCK_TTL_MS } from '../config/limits'
 import { GEMINI_SECRETS } from '../config/secrets'
 import { db } from '../firebase'
@@ -29,7 +28,8 @@ import { planThemes } from '../music/prepare'
 import { storyteller } from '../game/provider'
 import { consumeQuotaTx, enforceRateLimit, loadOwnedWorld, loadRecentTurns, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
-import { parseInput, requireAuth } from './util'
+import { playerCallable } from './player'
+import { parseInput } from './util'
 
 const busyMessage = 'Your previous action is still being played. Wait a moment.'
 
@@ -49,10 +49,9 @@ async function lookupRecipe(pairKey: string) {
  * On any failure before the commit: nothing of the turn is written, the lock is released,
  * the input is kept in `lastError` for a retry, and the quota is refunded.
  */
-export const takeTurn = onCall<unknown, Promise<TakeTurnResponse>>(
+export const takeTurn = playerCallable<TakeTurnResponse>(
   { secrets: GEMINI_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
-  async (request) => {
-    const uid = requireAuth(request)
+  async (request, uid) => {
     const input = parseInput(TakeTurnRequestSchema, request.data)
     await enforceRateLimit(uid, 'turn')
     const advRef = refs.adventure(input.adventureId)
@@ -202,8 +201,7 @@ export function describeAction(action: ClientPlayerAction, world: World): string
  * transaction: load, apply, save. A rejected action writes nothing and is returned as
  * `status: 'rejected'` (not an error) so the UI can show the reason.
  */
-export const playerAction = onCall<unknown, Promise<PlayerActionResponse>>(async (request) => {
-  const uid = requireAuth(request)
+export const playerAction = playerCallable<PlayerActionResponse>(async (request, uid) => {
   const input = parseInput(PlayerActionRequestSchema, request.data)
   await enforceRateLimit(uid, 'action')
   const action = input.action as ClientPlayerAction
@@ -253,8 +251,7 @@ export const playerAction = onCall<unknown, Promise<PlayerActionResponse>>(async
  * generation. Also repairs visible images that never got an asset id (saves from before M3).
  * No-op while a turn is in flight (the turn itself initialises the variant for its orientation).
  */
-export const ensureOrientation = onCall<unknown, Promise<EnsureOrientationResponse>>(async (request) => {
-  const uid = requireAuth(request)
+export const ensureOrientation = playerCallable<EnsureOrientationResponse>(async (request, uid) => {
   const input = parseInput(EnsureOrientationRequestSchema, request.data)
   await enforceRateLimit(uid, 'orientation')
   const advRef = refs.adventure(input.adventureId)

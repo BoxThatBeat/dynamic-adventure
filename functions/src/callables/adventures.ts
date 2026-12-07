@@ -11,7 +11,6 @@ import {
   type OkResponse,
   type TurnRecord,
 } from '@adventure/shared'
-import { onCall } from 'firebase-functions/v2/https'
 import { LLM_CALLABLE_TIMEOUT_SECONDS } from '../config/limits'
 import { GEMINI_SECRETS } from '../config/secrets'
 import { prepareImageRequests } from '../game/images'
@@ -21,7 +20,8 @@ import { storyteller } from '../game/provider'
 import { db } from '../firebase'
 import { assertOwner, consumeQuotaTx, enforceRateLimit, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
-import { parseInput, requireAuth } from './util'
+import { playerCallable } from './player'
+import { parseInput } from './util'
 
 const savesFullMessage = `You already have ${MAX_SAVES} saved adventures. Delete one to start a new adventure.`
 
@@ -35,10 +35,9 @@ function ownerQuery(uid: string) {
  * is enforced in the final transaction (which also reads and writes users/{uid}, so two
  * concurrent creates by one player serialise and cannot both squeeze into the last slot).
  */
-export const createAdventure = onCall<unknown, Promise<CreateAdventureResponse>>(
+export const createAdventure = playerCallable<CreateAdventureResponse>(
   { secrets: GEMINI_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
-  async (request) => {
-    const uid = requireAuth(request)
+  async (request, uid) => {
     const input = parseInput(CreateAdventureRequestSchema, request.data)
     await enforceRateLimit(uid, 'create')
     const nowMs = Date.now()
@@ -91,8 +90,7 @@ export const createAdventure = onCall<unknown, Promise<CreateAdventureResponse>>
 )
 
 /** Rename a save (owner only). Does not change "last played". */
-export const renameAdventure = onCall<unknown, Promise<OkResponse>>(async (request) => {
-  const uid = requireAuth(request)
+export const renameAdventure = playerCallable<OkResponse>(async (request, uid) => {
   const input = parseInput(RenameAdventureRequestSchema, request.data)
   await enforceRateLimit(uid, 'manage')
   await db().runTransaction(async (tx) => {
@@ -108,8 +106,7 @@ export const renameAdventure = onCall<unknown, Promise<OkResponse>>(async (reque
  * are shared with other players and are kept. A turn still in flight for this adventure
  * fails its final transaction (the doc is gone) and writes nothing.
  */
-export const deleteAdventure = onCall<unknown, Promise<OkResponse>>(async (request) => {
-  const uid = requireAuth(request)
+export const deleteAdventure = playerCallable<OkResponse>(async (request, uid) => {
   const input = parseInput(DeleteAdventureRequestSchema, request.data)
   await enforceRateLimit(uid, 'manage')
   const ref = refs.adventure(input.adventureId)

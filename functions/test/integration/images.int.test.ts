@@ -12,6 +12,7 @@ import { utcDay } from '../../src/game/quota'
 import { MockGemini, setGeminiProvider } from '../../src/gemini'
 import { runAssetJob, type AssetJobDeps } from '../../src/images/job'
 import { IMMUTABLE_CACHE_CONTROL, assetBucketName, firebaseAssetStore } from '../../src/images/storage'
+import { callableRequest } from '../request'
 
 /**
  * M3 image pipeline against the Firestore and Storage emulators. Callables run in-process; the
@@ -28,7 +29,7 @@ const mock = new MockGemini()
 const deps = (): AssetJobDeps => ({ gemini: mock, store: firebaseAssetStore(), now: Date.now })
 
 function req(data: unknown, uid: string): CallableRequest {
-  return { data, rawRequest: {} as CallableRequest['rawRequest'], acceptsStreaming: false, auth: { uid, token: { uid } as never, rawToken: 'test' } } as CallableRequest
+  return callableRequest(data, uid)
 }
 
 const call = {
