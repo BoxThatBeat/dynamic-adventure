@@ -137,7 +137,9 @@ describe('objectives (M11)', () => {
     expect(adv.player.gold).toBe(gold + 5)
     expect(adv.player.hotbar.some((it) => it?.id === satchel.id)).toBe(false)
     const last = (await log(id)).at(-1)!
-    expect(changesIn(last)).toEqual(['obj-2 progress', 'obj-2 completed'])
+    // Only obj-2's changes: the search takes a dice-dependent number of turns, so the engine may
+    // place an overdue main-quest item on this same turn.
+    expect(changesIn(last).filter((c) => c.startsWith('obj-2'))).toEqual(['obj-2 progress', 'obj-2 completed'])
     // The bookkeeping is not told as story; the hand-over is.
     expect(last.narration).not.toMatch(/Quest (step|complete)/)
   })
