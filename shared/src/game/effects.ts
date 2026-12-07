@@ -22,9 +22,28 @@ import { currentRoom, currentSpriteTarget, firstFreeSlot, hotbarIndexOf, itemIco
 // ---------------------------------------------------------------- lookups with rejection
 
 export function requireCharacter(ctx: Ctx, id: string): Character {
-  const c = ctx.world.characters[id]
+  const c = findCharacter(ctx, id)
   if (!c) reject('not_found', `no character "${id}"`)
   return c
+}
+
+/**
+ * The model sometimes passes a name where an id belongs, typically for a character it spawned
+ * in the same round, whose id it has not seen yet (seen live with gemini-3.8-flash: spawn_character
+ * "Finbar", then speak characterId "Finbar"). Accept an exact name (case and spacing ignored) when
+ * it picks out one active character, preferring those in the current room.
+ */
+export function findCharacter(ctx: Ctx, idOrName: string): Character | undefined {
+  return ctx.world.characters[idOrName] ?? characterByName(ctx, idOrName)
+}
+
+function characterByName(ctx: Ctx, name: string): Character | undefined {
+  const key = name.trim().toLowerCase()
+  if (!key) return undefined
+  const named = Object.values(ctx.world.characters).filter((c) => c.status === 'active' && c.name.trim().toLowerCase() === key)
+  const here = named.filter((c) => c.roomId === ctx.adv.currentRoomId)
+  const pick = here.length > 0 ? here : named
+  return pick.length === 1 ? pick[0] : undefined
 }
 
 export function requirePresent(ctx: Ctx, id: string): Character {

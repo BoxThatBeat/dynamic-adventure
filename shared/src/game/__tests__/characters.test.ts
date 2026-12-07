@@ -16,7 +16,7 @@ import {
   type ResolvedEvent,
   type World,
 } from '../index'
-import { apply, eventOf, newWorld, ok, patch, spawn } from './fixtures'
+import { apply, ENEMY_STATS, eventOf, newWorld, ok, patch, spawn } from './fixtures'
 
 function twoCharacters(): { world: World; a: string; b: string } {
   const first = spawn(newWorld(), { hostile: false, role: 'npc', name: 'Mira', trust: 10 })
@@ -32,6 +32,22 @@ describe('speech (M4)', () => {
     const { world, a } = twoCharacters()
     const r = ok(world, [{ name: 'speak', args: { characterId: a, line: '*yawns* Who goes there?' } }])
     expect(r.events.find((e) => e.type === 'character_spoke')).toMatchObject({ line: 'Who goes there?' })
+  })
+
+  it('accepts a unique name where an id belongs (the model names a character it just spawned)', () => {
+    const { world, a, b } = twoCharacters()
+    const r = ok(world, [{ name: 'speak', args: { characterId: ' mira ', line: 'Over here, Joss.', toCharacterId: 'Joss' } }])
+    expect(eventOf(r.events, 'character_spoke')).toMatchObject({ characterId: a, to: b })
+    // Same round as the spawn, as gemini-3.8-flash did live.
+    const spawned = ok(world, [
+      { name: 'spawn_character', args: { name: 'Finbar', description: 'A soaked deckhand.', spritePrompt: 'deckhand', role: 'npc', hostile: false, species: 'human', personality: 'jumpy', goal: 'stay warm', stats: ENEMY_STATS } },
+      { name: 'speak', args: { characterId: 'Finbar', line: "Don't skewer me!" } },
+    ])
+    expect(eventOf(spawned.events, 'character_spoke')).toMatchObject({ name: 'Finbar' })
+    // Ambiguous or unknown names are still refused.
+    const twins = spawn(spawn(world, { hostile: false, role: 'npc', name: 'Twin' }).world, { hostile: false, role: 'npc', name: 'Twin' }).world
+    expect(apply(twins, { name: 'speak', args: { characterId: 'Twin', line: 'Hi.' } }).rejections[0]).toMatchObject({ code: 'not_found' })
+    expect(apply(world, { name: 'speak', args: { characterId: 'Nobody', line: 'Hi.' } }).rejections[0]).toMatchObject({ code: 'not_found' })
   })
 
   it('records who is addressed; a missing addressee falls back to the player', () => {

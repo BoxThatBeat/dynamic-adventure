@@ -25,6 +25,15 @@ export function HealthBar({ hp, maxHp }: { hp: number; maxHp: number }) {
 }
 
 /**
+ * An exit id as words for its chip: the model writes slugs like 'stairs-down' (seen live), and
+ * labels are whole sentences ("Spiral stairs down to the boathouse"), too long for a chip.
+ */
+function exitName(id: string): string {
+  const words = id.replace(/[-_]+/g, ' ').trim()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/**
  * The player's status (health, gold, lives) and the room's ways out as input suggestions.
  * Items live in the hotbar and the ground tray (M5: components/items).
  */
@@ -47,7 +56,7 @@ export function PlayerPanel({ adventure, room, disabled, onSuggest }: Props) {
           <div className="-my-0.5 flex min-w-0 flex-1 gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none]">
             {room.exits.map((e) => (
               <button key={e.id} type="button" className={`${btn.chip} shrink-0`} disabled={disabled} onClick={() => onSuggest(`go ${e.id}`)} title={e.label}>
-                {e.id}
+                {exitName(e.id)}
                 {e.locked && <span className="text-xs text-slate-400">(locked)</span>}
               </button>
             ))}

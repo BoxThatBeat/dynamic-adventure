@@ -41,6 +41,7 @@ import {
   departCharacter,
   endAdventure,
   enterRoom,
+  findCharacter,
   giveToPlayer,
   healCharacter,
   healPlayer,
@@ -349,7 +350,7 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     if (!said) reject('invalid_args', 'the line is empty')
     let to: Character | null = null
     if (toCharacterId && toCharacterId !== PLAYER_ID) {
-      const target = ctx.world.characters[toCharacterId]
+      const target = findCharacter(ctx, toCharacterId)
       if (target && target.id !== c.id && target.status === 'active' && target.roomId === ctx.adv.currentRoomId) to = target
       else ctx.clamp('toCharacterId', toCharacterId, PLAYER_ID, 'not a present character; spoken to the player')
     }

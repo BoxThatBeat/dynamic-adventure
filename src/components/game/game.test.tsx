@@ -86,7 +86,10 @@ describe('PlayerPanel', () => {
       id: 'room-1-square',
       name: 'Square',
       description: '',
-      exits: [{ id: 'north', label: 'Lane', targetRoomId: null, locked: false, keyId: null }],
+      exits: [
+        { id: 'north', label: 'Lane', targetRoomId: null, locked: false, keyId: null },
+        { id: 'stairs-down', label: 'Spiral stairs down to the boathouse', targetRoomId: null, locked: false, keyId: null },
+      ],
       hotspots: [],
       slots: [],
       groundItems: [],
@@ -99,8 +102,11 @@ describe('PlayerPanel', () => {
     render(<PlayerPanel adventure={adv} room={room} disabled={false} onSuggest={onSuggest} />)
     expect(screen.getByLabelText('Health 14 of 20')).toBeInTheDocument()
     expect(screen.getByText('10 gold')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: /north/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'North' }))
     expect(onSuggest).toHaveBeenCalledWith('go north')
+    // Slugs from the model read as words; the suggestion keeps the id the engine knows.
+    await userEvent.click(screen.getByRole('button', { name: 'Stairs down' }))
+    expect(onSuggest).toHaveBeenLastCalledWith('go stairs-down')
   })
 })
 
