@@ -1,5 +1,6 @@
 /** Region every callable / trigger is deployed to. Client and functions must agree. */
-export const FUNCTIONS_REGION = 'us-central1'
+// Must be the Firestore database's region: Firestore triggers only run in the database's own region.
+export const FUNCTIONS_REGION = 'northamerica-northeast1'
 
 /**
  * Local emulator ports. Must match the "emulators" block in firebase.json.

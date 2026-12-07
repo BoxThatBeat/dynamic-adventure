@@ -296,7 +296,7 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Game balance (HP, pacing, deaths, caps on scars/variants) | `shared/src/game/balance.ts` | see `.planning/NOTES-FOR-USER.md` |
 | Saves per player | `shared/src/config.ts` `MAX_SAVES` | 5 |
 | Guest list cache (how long a removed player may still call functions) | `functions/src/access/allowlist.ts` `ALLOWLIST_CACHE_TTL_MS` | 60 s per warm instance; refusals never cached |
-| Functions region, max instances | `shared/src/config.ts` `FUNCTIONS_REGION`, `functions/src/globalOptions.ts` | `us-central1`, 10 |
+| Functions region, max instances | `shared/src/config.ts` `FUNCTIONS_REGION`, `functions/src/globalOptions.ts` | `northamerica-northeast1` (must match the Firestore database region), 10 |
 | Music model, stored bitrate | `models.ts` `MODELS.music`, `MUSIC_OUTPUT` | `lyria-3-clip-preview`, 64 kbit/s mono MP3 (≈ 240 kB per 30 s) |
 | New themes per player per day | `limits.ts` `DAILY_MUSIC_LIMIT` | 10 (cache hits free) |
 | New themes per adventure | `limits.ts` `MAX_THEMES_PER_ADVENTURE` | 5 |
@@ -371,7 +371,7 @@ Do these in order. Nothing in this list has been run by the build agent; it only
 2. In the Firebase console:
    - Authentication > Sign-in method: enable **Google**. Under Settings > Authorized domains, check that
      `dynamic-adventure.web.app` and `dynamic-adventure.firebaseapp.com` (and any custom domain) are listed.
-   - Firestore: create the database (production mode, a region near your players, e.g. `us-central1` to match Functions).
+   - Firestore: create the database (production mode, the region must match `FUNCTIONS_REGION`, because Firestore triggers only run in the database region; this project uses `northamerica-northeast1`).
    - Storage: create the default bucket (`dynamic-adventure.firebasestorage.app`).
    - Project settings > Your apps: add a **Web app**, copy its config into `.env.local` (from `.env.example`).
 3. Gemini API key from https://aistudio.google.com/apikey for the same Google Cloud project, with billing enabled

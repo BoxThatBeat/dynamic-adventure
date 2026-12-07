@@ -15,7 +15,7 @@ function watchTraffic(page: Page) {
   const firestore: string[] = []
   page.on('request', (req) => {
     const url = req.url()
-    const fn = /\/demo-dynamic-adventure\/us-central1\/(\w+)/.exec(url)?.[1]
+    const fn = /\/demo-dynamic-adventure\/[\w-]+\/(\w+)/.exec(url)?.[1]
     if (fn && req.method() === 'POST') callables.push(fn)
     if (/google\.firestore\.v1\.Firestore\/(Listen|Write)/.test(url)) firestore.push(url)
   })
