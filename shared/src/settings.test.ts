@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS, SettingsPatchSchema, applySettingsPatch, drawOptionsOf, normaliseSettings, resetPatch } from './settings'
+import { DEFAULT_SETTINGS, SettingsDocSchema, SettingsPatchSchema, applySettingsPatch, drawOptionsOf, normaliseSettings, resetPatch } from './settings'
 
 describe('player settings (M8)', () => {
   it('defaults: character voices on, narration off, not muted', () => {
@@ -32,7 +32,7 @@ describe('player settings (M9)', () => {
   it('defaults: themes on, character voice on, narration off, everything else as shipped', () => {
     expect(DEFAULT_SETTINGS.music.themes).toBe(true)
     expect(DEFAULT_SETTINGS.voice).toMatchObject({ characters: true, narration: false })
-    expect(DEFAULT_SETTINGS.display).toEqual({ textSize: 'medium', motion: 'system', panelOpacity: 0.85, showDice: true, showTension: true, hotspots: 'tap' })
+    expect(DEFAULT_SETTINGS.display).toEqual({ textSize: 'medium', motion: 'system', panelOpacity: 0.85, showDice: true, hotspots: 'tap' })
     expect(DEFAULT_SETTINGS.play).toEqual({ confirmDrop: true, autoScroll: true, defaultPreset: 'fantasy' })
     expect(DEFAULT_SETTINGS.generation).toEqual({ woundedSprites: true, sceneEdits: true, appearanceEdits: true })
     expect(drawOptionsOf(DEFAULT_SETTINGS)).toEqual({ wounded: true, scenes: true, appearance: true })
@@ -64,5 +64,16 @@ describe('player settings (M9)', () => {
     const changed = applySettingsPatch(DEFAULT_SETTINGS, { music: { themes: false }, display: { textSize: 'xlarge' } })
     expect(SettingsPatchSchema.safeParse(resetPatch()).success).toBe(true)
     expect(applySettingsPatch(changed, resetPatch())).toEqual(DEFAULT_SETTINGS)
+  })
+
+  it('M11: a stored doc or a patch that still has showTension parses, and the key is dropped', () => {
+    const stored = { ...DEFAULT_SETTINGS, display: { ...DEFAULT_SETTINGS.display, showDice: false, showTension: false }, updatedAtMs: 1 }
+    expect(SettingsDocSchema.safeParse(stored).success).toBe(true)
+    const s = normaliseSettings(stored)
+    expect(s.display.showDice).toBe(false)
+    expect(s.display).not.toHaveProperty('showTension')
+    expect(SettingsPatchSchema.safeParse({ display: { showTension: true } }).success).toBe(true)
+    const patched = applySettingsPatch(DEFAULT_SETTINGS, { display: { showTension: true, textSize: 'large' } })
+    expect(patched.display).toEqual({ ...DEFAULT_SETTINGS.display, textSize: 'large' })
   })
 })

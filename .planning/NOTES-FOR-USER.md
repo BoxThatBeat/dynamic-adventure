@@ -70,7 +70,10 @@ to check:
 | Daily voice units per player (line = 1, narration = 1 per 500 chars, cache hits free) | 200 (≈ $0.90 max; $1.80 from 2027) | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` |
 | Short-window rate limits (e.g. turns: 5 at once, then 1 per 3 s) | per callable | `limits.ts` `RATE_LIMITS` |
 | Character themes on (volume 50 %), character voices on, narration off, not muted, pause sound in the background | defaults | `shared/src/settings.ts` `DEFAULT_SETTINGS` |
-| Display/play defaults: medium text, motion follows the device, panel 85 %, dice and tension shown, hotspots via Look, confirm drops, auto-scroll, fantasy preset; all optional pictures on | defaults | `DEFAULT_SETTINGS` |
+| Display/play defaults: medium text, motion follows the device, panel 85 %, dice shown, hotspots via Look, confirm drops, auto-scroll, fantasy preset; all optional pictures on (the tension display and its setting were removed in M11) | defaults | `DEFAULT_SETTINGS` |
+| Quests: 2 steps per act in the main quest, 1–2 per side quest, at most 3 side quests open (16 in a story), none offered in act 3 | | `balance.ts` `PRIMARY_GATES_PER_ACT`, `SECONDARY_GATES`, `MAX_ACTIVE_SECONDARIES`, `MAX_OBJECTIVES` |
+| Missing quest things ("debts"): due 5 / 6 / 3 turns into acts 1 / 2 / 3 (side quests: 4 turns after they start), placed by the engine 2 turns later | | `balance.ts` `DEBT` |
+| Stuck on the main quest: a hint from 4 turns, easier checks from 7; a chapter done in under half the act's minimum turns adds 10 tension | | `balance.ts` `STALL`, `RUSH` |
 | New themes per player per day / per adventure | 10 ($0.40) / 5 ($0.20) | `limits.ts` `DAILY_MUSIC_LIMIT`, `MAX_THEMES_PER_ADVENTURE` |
 | Who gets a theme | bosses, merchants; npcs/allies with a proper name; named enemies after they talk | `shared/src/music.ts` |
 | Theme plays twice, then quiet until the cast changes; voices duck music to 30 % | | `src/lib/audio/themePlayer.ts` |
@@ -699,3 +702,56 @@ with mock pictures, voices and story only; nothing is deployed.
   - That moving between rooms never shows a half-drawn scene.
   - That a tapped hotspot disappears.
   - That the narration never quotes numbers (only real model output can show this).
+
+## M11 — objectives, one health bar, no tension display (2026-12-07)
+
+Details are in the Handoff section of `.planning/M11-objectives.md`. Built and tested on the emulators with MockGemini
+and the demo storyteller only; nothing is deployed and no real model was called.
+
+- **Quests**: every new adventure has a main quest with one chapter (2 steps) per act, shown once after the loading
+  screen and always in the **Journal** (button next to gold and lives; in a fight, in the fight panel). The act cannot
+  move on, and the story cannot end in victory, until the chapter's steps are done. Characters can give side quests
+  (at most 3 open, none in the last act) with a reward; they pass when their act ends and fail if someone they need
+  falls. The storyteller only proposes; the rules engine ticks steps, pays rewards and fails quests.
+- **Step types** (what the engine can check): have an item, reach a place, meet someone, defeat someone, win someone's
+  trust (friendly or devoted), hand an item to someone. "Use item X on Y" was left out: nothing in the world records it.
+- **Never stuck**: something a step needs that is not in the story yet is a "debt" with a due turn; when overdue the
+  engine itself puts it in the current room (an item on the ground, a person, a way to a new place). If even that is
+  impossible, the step is dropped. A forced act change (the act ran out of time) also drops the old chapter's open
+  steps. Stuck for 4 turns: the storyteller is told to hint; for 7: to make it obvious, and checks get one step easier
+  until you make progress. A chapter done very fast adds tension (a complication).
+- **Quest items are safe**: no Drop, Combine or Drink on them (the item panel says why), and the server refuses it
+  too. People a quest needs cannot be sent away or killed by the story itself, only by your own blows.
+- **Losing the main quest = dying**: a quest can say "Keep X alive: if they fall, the quest is lost." (shown from the
+  start). If you kill them anyway, it is exactly a death: a life spent, back to the checkpoint (they live again), and
+  on the last life the defeat ending, worded "The quest is lost" / "Your quest was lost for good."
+- **Old saves** (from before M11) have no quests: no journal button, no gates, they play exactly as before.
+- **One health bar**: only the heart and numbers in the header, in and out of a fight. Enemy health stays.
+- **No tension display**: the bars and the "Show tension" setting are gone. Tension still drives pacing inside the
+  engine. Saved settings that still have the old switch load fine.
+- **Deviations**:
+  - The journal button sits in the story sheet (status row / fight panel), not over the scene: on a phone the scene is
+    mostly sprites, and the sheet is where the thumb is.
+  - The only fail condition is "keep X alive". "The deadline passes because of your choices" was not built: the engine
+    cannot tell your choices from the story's pacing.
+  - Easier checks while stuck apply to every check until progress, not only the next one.
+  - No side quests in act 3 (the climax).
+  - Completed quests are on the end screen only, not on the postcard.
+  - Toasts appear for new, ticked, completed, failed and expired quests; not for steps the story dropped.
+- **Known risks** (never tried with the real model):
+  - The setup call must now also return the main quest. A reply without a usable one is retried once, like any other
+    setup error, and then the adventure fails to start.
+  - A real model may name things slightly differently from the step ("the Silver Key" vs "Silver key" is fine;
+    "the key" is not). Then the engine places the thing itself when it is overdue.
+  - Overdue rooms are added as a new way out of the current room, which may look abrupt.
+- **Test counts** (all passing): `npm test` 405 tests in 47 files (client + shared) and 221 in 25 files (functions);
+  `npm run test:rules` 20; `npm run test:integration` 68 in 10 files (new: `objectives.int.test.ts`); `npm run
+  test:e2e` 58 (new: `objectives.spec.ts`, 2 tests on both phone and desktop). Lint and build clean. The known flaky
+  phone theme test ("character themes…") passed in this run; its cause (a theme counted 4 plays instead of 2) was not
+  found cheaply, so it is not fixed.
+- **Firestore rules**: unchanged (quests are a field of the adventure document, written only by the server).
+- **Please check on your phone**:
+  - The quest card after the loading screen, and the Journal button and sheet (thumb reach, readability).
+  - Whether the quest toasts at the top of the scene feel helpful or noisy.
+  - That a quest item really cannot be dropped, and the wording of why.
+  - With the real model: whether its main quest steps are sensible and whether it introduces owed things in time.

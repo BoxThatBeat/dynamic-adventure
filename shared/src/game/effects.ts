@@ -10,6 +10,7 @@ import {
 } from './balance'
 import { reject, type Ctx } from './context'
 import type { CallOutcome } from './events'
+import { guardItemRemoval, onActAdvanced, onAdventureEnded } from './objectives'
 import { checkAdvanceAct } from './pacing'
 import { PLAYER_ID, type Act, type Character, type EndingOutcome, type Item } from './state'
 import { currentRoom, currentSpriteTarget, firstFreeSlot, hotbarIndexOf, itemIconRequest, variantEditsLeft } from './world'
@@ -111,6 +112,8 @@ export function removeFromHotbar(
 ): Item {
   const item = ctx.adv.player.hotbar[slot]
   if (!item) reject('not_found', `hotbar slot ${slot} is empty`)
+  // M11: what an open quest step needs stays with the player (handing it to the right person is fine).
+  guardItemRemoval(ctx, item, cause === 'taken' ? toCharacterId : null)
   ctx.adv.player.hotbar[slot] = null
   const verb = { taken: 'loses', dropped: 'drops', consumed: 'uses up', broken: 'breaks', crafted: 'combines' }[cause]
   ctx.emit({
@@ -344,16 +347,23 @@ export function checkCombatOver(ctx: Ctx): void {
 
 // ---------------------------------------------------------------- death
 
-export function playerDies(ctx: Ctx, cause: string): void {
+/**
+ * The player is down: a life is spent, the checkpoint restored, or on the last life the story
+ * ends in defeat. `kind` 'objective_lost' (M11) is the primary objective's fail condition: the
+ * same flow, only the words differ.
+ */
+export function playerDies(ctx: Ctx, cause: string, kind: 'died' | 'objective_lost' = 'died'): void {
   const p = ctx.adv.player
   p.deaths += 1
   const livesLeft = Math.max(0, MAX_DEATHS - p.deaths)
+  const lives = livesLeft ? ` ${livesLeft} ${livesLeft === 1 ? 'life' : 'lives'} left.` : ''
   ctx.emit({
     type: 'player_died',
-    summary: `${p.name} falls (${cause}).${livesLeft ? ` ${livesLeft} ${livesLeft === 1 ? 'life' : 'lives'} left.` : ''}`,
+    summary: kind === 'objective_lost' ? `The quest is lost (${cause}).${lives}` : `${p.name} falls (${cause}).${lives}`,
     deaths: p.deaths,
     livesLeft,
     cause,
+    kind,
   })
   const combat = ctx.adv.combat
   if (combat) {
@@ -366,7 +376,7 @@ export function playerDies(ctx: Ctx, cause: string): void {
     ctx.emit({ type: 'combat_ended', summary: 'The fight is lost.', outcome: 'player_defeated', enemyIds: combat.enemyIds })
   }
   if (livesLeft === 0) {
-    endAdventure(ctx, 'defeat', `${p.name} has fallen for the last time.`)
+    endAdventure(ctx, 'defeat', kind === 'objective_lost' ? `The quest was lost for good: ${cause}.` : `${p.name} has fallen for the last time.`)
     return
   }
   const cp = ctx.adv.checkpoint ?? { roomId: ctx.adv.currentRoomId, previousRoomId: ctx.adv.previousRoomId, turn: ctx.adv.turn, playerHp: p.stats.maxHp }
@@ -422,6 +432,7 @@ export function advanceAct(ctx: Ctx, reason: string, forced: boolean): void {
     reason,
     maxHpGain: ACT_ADVANCE_MAX_HP_GAIN,
   })
+  onActAdvanced(ctx, from, forced)
   const before = ctx.adv.tension
   ctx.adv.tension = PACING.acts[to].startTension
   if (before !== ctx.adv.tension) {
@@ -433,6 +444,7 @@ export function endAdventure(ctx: Ctx, outcome: EndingOutcome, summary: string):
   ctx.adv.status = 'ended'
   ctx.adv.combat = null
   ctx.adv.ending = { outcome, summary, turn: ctx.adv.turn }
+  onAdventureEnded(ctx)
   ctx.emit({ type: 'adventure_ended', summary: `The adventure ends (${outcome}): ${summary}`, outcome, epilogue: summary, turn: ctx.adv.turn })
   ctx.halt('adventure_over', 'the adventure has ended')
 }

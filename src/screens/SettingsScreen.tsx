@@ -113,7 +113,6 @@ export function SettingsScreen({ from }: { from: string | null }) {
             testId="set-panel-opacity"
           />
           <Switch label="Show dice rolls" hint="The roll and bonuses after a risky action." checked={s.display.showDice} onChange={(v) => save({ display: { showDice: v } })} testId="set-dice" />
-          <Switch label="Show tension" hint="The bars that show how close the story is to its climax." checked={s.display.showTension} onChange={(v) => save({ display: { showTension: v } })} testId="set-tension" />
           <Segmented
             label="Things to examine in the picture"
             value={s.display.hotspots}

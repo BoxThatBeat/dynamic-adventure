@@ -378,6 +378,90 @@ export const CheckpointSchema = z.object({
 })
 export type Checkpoint = z.infer<typeof CheckpointSchema>
 
+// ---------------------------------------------------------------- objectives (M11)
+
+/**
+ * Objectives the player works toward (M11). The storyteller only *proposes* them; the rules
+ * engine checks every step ("gate") against the world after each call and is the only thing
+ * that ever ticks, completes, fails or expires one (shared/src/game/objectives.ts).
+ */
+
+/** Conditions the engine can verify from the world state alone. */
+export const GATE_TYPES = ['has_item', 'reach_room', 'meet_character', 'defeat_character', 'trust_at_least', 'deliver_item'] as const
+export const GateTypeSchema = z.enum(GATE_TYPES)
+export type GateType = z.infer<typeof GateTypeSchema>
+
+/** trust_at_least levels: names of trust tiers (TRUST.tiers), never numbers. */
+export const TRUST_LEVELS = ['friendly', 'devoted'] as const
+export const TrustLevelSchema = z.enum(TRUST_LEVELS)
+export type TrustLevel = z.infer<typeof TrustLevelSchema>
+
+export const REF_KINDS = ['item', 'room', 'character'] as const
+/**
+ * A thing an objective needs. `id` is null while it is not in the story yet (an outstanding
+ * "debt"); the engine binds it by name as soon as a matching item, room or character appears.
+ */
+export const ObjectiveRefSchema = z.object({
+  kind: z.enum(REF_KINDS),
+  name: z.string().min(1).max(60),
+  id: z.string().max(80).nullable(),
+})
+export type ObjectiveRef = z.infer<typeof ObjectiveRefSchema>
+
+export const GateSchema = z.object({
+  id: z.string().min(1).max(20),
+  type: GateTypeSchema,
+  /** Player-facing, in-fiction, no numbers ("Find the vault key"). */
+  label: z.string().min(1).max(100),
+  item: ObjectiveRefSchema.nullable(),
+  room: ObjectiveRefSchema.nullable(),
+  character: ObjectiveRefSchema.nullable(),
+  level: TrustLevelSchema.nullable(),
+  /** done: the condition was met (latched); waived: the story moved on without it (never a failure). */
+  state: z.enum(['open', 'done', 'waived']),
+  doneTurn: z.int().min(0).nullable(),
+})
+export type Gate = z.infer<typeof GateSchema>
+
+/** One group of gates. The primary has one per act (`act` 1-3); a secondary has one. */
+export const MilestoneSchema = z.object({
+  act: ActSchema,
+  gates: z.array(GateSchema).max(4),
+  completedTurn: z.int().min(0).nullable(),
+})
+export type Milestone = z.infer<typeof MilestoneSchema>
+
+/** Shown to the player from the start ("Keep Brother Aldo alive"); no hidden fail states. */
+export const FailConditionSchema = z.object({
+  type: z.literal('character_dies'),
+  character: ObjectiveRefSchema,
+  label: z.string().min(1).max(120),
+})
+export type FailCondition = z.infer<typeof FailConditionSchema>
+
+export const ObjectiveSchema = z.object({
+  id: z.string().min(1).max(40),
+  kind: z.enum(['primary', 'secondary']),
+  title: z.string().min(1).max(100),
+  /** In-fiction, no numbers. */
+  description: z.string().max(400),
+  status: z.enum(['active', 'completed', 'failed', 'expired']),
+  /** Act it was created in (secondaries expire when it ends). */
+  act: ActSchema,
+  /** Primary: one milestone per act; secondary: exactly one. */
+  steps: z.array(MilestoneSchema).min(1).max(3),
+  /** Secondaries only; already clamped to the act budget when the objective was accepted. */
+  reward: z.object({ gold: z.int().min(0), item: ItemSchema.nullable(), label: z.string().max(120) }).nullable(),
+  giverCharacterId: z.string().max(80).nullable(),
+  failConditions: z.array(FailConditionSchema).max(2),
+  /** Why it failed / expired (player-facing, in-fiction). */
+  closedReason: z.string().max(200).nullable(),
+  createdTurn: z.int().min(0),
+  lastProgressTurn: z.int().min(0),
+  closedTurn: z.int().min(0).nullable(),
+})
+export type Objective = z.infer<typeof ObjectiveSchema>
+
 export const ENDING_OUTCOMES = ['victory', 'bittersweet', 'tragedy', 'defeat'] as const
 export const EndingOutcomeSchema = z.enum(ENDING_OUTCOMES)
 export type EndingOutcome = z.infer<typeof EndingOutcomeSchema>
@@ -419,6 +503,12 @@ export const AdventureSchema = z.object({
    * Server bookkeeping for MAX_THEMES_PER_ADVENTURE; the engine never changes it.
    */
   themesRequested: z.int().min(0).default(0),
+  /**
+   * The primary objective (created with the adventure) and the side objectives the storyteller
+   * proposed (M11). Saves from before M11 have none: no objectives and no gating of act changes
+   * or victory.
+   */
+  objectives: z.array(ObjectiveSchema).max(24).default([]),
   /** Counter for engine-generated ids. */
   seq: z.int().min(0),
   createdAtMs: z.number(),

@@ -74,6 +74,10 @@ export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, o
   const ref = useRef<HTMLDivElement>(null)
   useFocusTrap(ref, !confirm)
   const summary = adventure.ending?.summary ?? ''
+  // M11: a defeat by losing the main quest says so; completed quests are listed (titles only).
+  const objectives = adventure.objectives ?? []
+  const questLost = outcome === 'defeat' && objectives.some((o) => o.kind === 'primary' && o.status === 'failed')
+  const completed = objectives.filter((o) => o.status === 'completed')
   const story = epilogue || summary
 
   useEffect(() => {
@@ -129,7 +133,7 @@ export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, o
           </div>
 
           <div className="flex flex-col gap-4 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3">
-            <p className="text-sm text-slate-400">{tone.line}</p>
+            <p className="text-sm text-slate-400">{questLost ? 'Your quest was lost for good.' : tone.line}</p>
             {story && (
               <div className="font-serif text-[1.05rem] leading-relaxed text-slate-100" data-testid="epilogue">
                 {story.split(/\n+/).map((para, i) => (
@@ -138,6 +142,24 @@ export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, o
                   </p>
                 ))}
               </div>
+            )}
+
+            {completed.length > 0 && (
+              <section aria-labelledby="ending-quests" data-testid="end-quests">
+                <h3 id="ending-quests" className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Quests completed
+                </h3>
+                <ul className="mt-1 flex flex-wrap gap-1.5">
+                  {completed.map((o) => (
+                    <li key={o.id} className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-sm ring-1 ${o.kind === 'primary' ? 'bg-amber-400/10 text-amber-100 ring-amber-400/40' : 'bg-slate-900 text-slate-200 ring-white/10'}`}>
+                      <span aria-hidden="true" className="text-emerald-300">
+                        ✓
+                      </span>
+                      {o.title}
+                    </li>
+                  ))}
+                </ul>
+              </section>
             )}
 
             <dl className="grid grid-cols-3 gap-2 sm:grid-cols-6" data-testid="end-stats" aria-busy={recap.status === 'loading'}>

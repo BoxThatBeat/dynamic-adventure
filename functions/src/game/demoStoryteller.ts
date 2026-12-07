@@ -33,6 +33,12 @@ import { PRESET_STYLES } from './prompts'
  * "too late" / "tragedy" (tragedy) end the story once end_adventure is allowed (before that they act like
  * "onward"). The final turn's narration is a deterministic epilogue. Defeat comes from dying three times
  * ("challenge" brings a foe strong enough).
+ * Objectives (M11): the setup proposes a main quest (find the Old Map and reach the Mossy Passage; the
+ * Silver Key and the Collapsed Hall; keep the map and reach the Watchtower; the Weary Traveller must
+ * live). "onward" / "finish" first work on the main quest's open steps when the act may not move on yet
+ * (a new item, a new room, a character, trust, a fight), and "finish" wins only once the main quest is
+ * complete. "any work" / "a job" / "an errand" gets a side quest from a friendly character (bring them the
+ * Lost Satchel); "search" finds items the quests still need; "give <item> to <someone>" hands it over.
  */
 export function demoTextHandler(req: TextRequest): MockTextReply {
   if (req.tag === TAGS.setup) {
@@ -138,16 +144,40 @@ export function demoSetup(preset: Preset, orientation: Orientation = 'landscape'
       { name: d.light, description: 'A small light.', class: 'tool', tags: ['light_source'], spritePrompt: d.light },
       { name: 'Bitter Tonic', description: 'Tastes awful, works well.', class: 'consumable', tags: ['drinkable', 'healing'], spritePrompt: 'a small tonic bottle', heal: 5, uses: 2 },
     ],
+    objective: {
+      title: d.acts[2],
+      description: `${d.acts[0]}, then ${d.acts[1].toLowerCase()}, and at last ${d.acts[2].toLowerCase()}.`,
+      milestones: DEMO_MILESTONES.map((steps) => ({ steps: steps.map((st) => ({ ...st })) })),
+      keepAlive: [TRAVELLER],
+    },
     opening: `You stand at ${d.room[0]}. ${d.room[1]} Something here needs doing: ${d.acts[0].toLowerCase()}.`,
   }
 }
+
+const TRAVELLER = 'Weary Traveller'
+
+/** The demo main quest's steps, one milestone per act (the rooms are the demo's own ROOM_NAMES). */
+const DEMO_MILESTONES = [
+  [
+    { type: 'has_item' as const, item: 'Old Map', label: 'Find the old map' },
+    { type: 'reach_room' as const, room: 'Mossy Passage', label: 'Reach the mossy passage' },
+  ],
+  [
+    { type: 'has_item' as const, item: 'Silver Key', label: 'Find the silver key' },
+    { type: 'reach_room' as const, room: 'Collapsed Hall', label: 'Reach the collapsed hall' },
+  ],
+  [
+    { type: 'has_item' as const, item: 'Old Map', label: 'Keep the old map safe' },
+    { type: 'reach_room' as const, room: 'Watchtower', label: 'Climb to the watchtower' },
+  ],
+]
 
 // ---------------------------------------------------------------- orchestrate
 
 interface Parsed {
   input: string
   orientation: Orientation
-  exits: { id: string; explored: boolean }[]
+  exits: { id: string; explored: boolean; target: string | null; locked: boolean }[]
   characters: { id: string; name: string; hostile: boolean; role: string; remembers: string | null; carries: string[] }[]
   hotspots: { id: string; label: string; kind: string; target: string | null }[]
   /** Where the input came from (reply / examine / hotspot), from the "## Player input" section. */
@@ -165,6 +195,51 @@ interface Parsed {
   canEnd: boolean
   /** Current act goal ("Act goal: …" in the Story section). */
   goal: string | null
+  /** M11: steps of the objectives (context.ts gateLine) and the rest of the "## Objectives" section. */
+  gates: DemoGate[]
+  debts: { kind: string; name: string }[]
+  hasPrimary: boolean
+  mainComplete: boolean
+  canPropose: boolean
+  /** Titles of open side quests. */
+  sideQuests: string[]
+}
+
+interface DemoRef {
+  name: string
+  id: string | null
+}
+
+interface DemoGate {
+  /** Main quest step of the current act (false: a side quest's). */
+  main: boolean
+  open: boolean
+  id: string
+  type: string
+  item: DemoRef | null
+  room: DemoRef | null
+  character: DemoRef | null
+}
+
+function parseObjectives(text: string) {
+  const sec = section(text, 'Objectives')
+  const gates: DemoGate[] = []
+  for (const m of sec.matchAll(/^( *)- \[([ x-])\] (g\d+) (\w+) (.*?) — /gm)) {
+    const refs = m[5]!
+    const ref = (kind: string): DemoRef | null => {
+      const r = new RegExp(`${kind}:"([^"]+)"(?:\\(=([^)]+)\\))?`).exec(refs)
+      return r ? { name: r[1]!, id: r[2] ?? null } : null
+    }
+    gates.push({ main: m[1] === '', open: m[2] === ' ', id: m[3]!, type: m[4]!, item: ref('item'), room: ref('room'), character: ref('character') })
+  }
+  return {
+    gates,
+    debts: [...sec.matchAll(/^- DEBT (item|room|character) "([^"]+)"/gm)].map((m) => ({ kind: m[1]!, name: m[2]! })),
+    hasPrimary: /^Main quest obj-/m.test(sec),
+    mainComplete: sec.includes('MAIN QUEST COMPLETE'),
+    canPropose: sec.includes('propose_objective: allowed'),
+    sideQuests: [...sec.matchAll(/^- obj-\d+ "([^"]+)"/gm)].map((m) => m[1]!),
+  }
 }
 
 function firstUserText(messages: readonly Message[]): string {
@@ -183,7 +258,12 @@ function section(text: string, heading: string): string {
 export function parseContext(text: string): Parsed {
   const input = /<player_input>\n([\s\S]*?)\n<\/player_input>/.exec(text)?.[1]?.trim() ?? ''
   const room = section(text, 'Current room')
-  const exits = [...room.matchAll(/^- exit "([^"]+)": .* → (\S+)/gm)].map((m) => ({ id: m[1]!, explored: m[2] !== 'unexplored' }))
+  const exits = [...room.matchAll(/^- exit "([^"]+)": .* → (\S+)(.*)$/gm)].map((m) => ({
+    id: m[1]!,
+    explored: m[2] !== 'unexplored',
+    target: m[2] !== 'unexplored' ? m[2]! : null,
+    locked: m[3]!.includes('(locked'),
+  }))
   const groundBlock = room.split('On the ground:')[1]?.split(/\n(?!- )/)[0] ?? ''
   const ground = [...groundBlock.matchAll(/^- (item-\S+) "([^"]+)"/gm)].map((m) => ({ id: m[1]!, name: m[2]! }))
   const characters = section(text, 'Characters here')
@@ -234,6 +314,7 @@ export function parseContext(text: string): Parsed {
     canAdvance: text.includes('advance_act: allowed'),
     canEnd: text.includes('end_adventure: allowed'),
     goal: /^Act goal: (.+)$/m.exec(text)?.[1]?.trim() ?? null,
+    ...parseObjectives(text),
   }
 }
 
@@ -368,9 +449,16 @@ function firstRound(ctx: Parsed) {
   // Endings (M7): "finish" (victory), "sacrifice" (bittersweet), "too late" / "tragedy" (tragedy). Before the
   // ending is allowed these push the story on like "onward": advance the act when allowed, else raise tension.
   const ending = endingFor(input)
-  if (ending && ctx.canEnd) return [call('end_adventure', { outcome: ending, summary: demoEpilogue(ending, ctx.goal) })]
+  // M11: a victory needs the main quest done (the engine refuses it otherwise).
+  const mayWin = ending !== 'victory' || !ctx.hasPrimary || ctx.mainComplete
+  if (ending && ctx.canEnd && mayWin) return [call('end_adventure', { outcome: ending, summary: demoEpilogue(ending, ctx.goal) })]
   if (has(input, 'onward') || ending) {
     if (ctx.canAdvance) return [call('advance_act', { reason: 'the player pushes the story onward' })]
+    // The act cannot move on yet: work on the main quest's open steps first.
+    for (const g of ctx.gates.filter((x) => x.main && x.open)) {
+      const calls = fulfil(ctx, g)
+      if (calls) return calls
+    }
     return [call('adjust_tension', { delta: 10, reason: 'the pressure builds' })]
   }
 
@@ -434,6 +522,34 @@ function firstRound(ctx: Parsed) {
   }
 
   const friendly = ctx.characters.filter((c) => !c.hostile)
+  // M11: hand an item to someone ("give the satchel to the traveller").
+  if (/\bgive\b.*\bto\b/.test(input)) {
+    const item = ctx.hotbar.find((h) => words.some((w) => w.length > 2 && h.name.toLowerCase().includes(w)))
+    const to = friendly.find((c) => words.some((w) => w.length > 2 && c.name.toLowerCase().includes(w))) ?? friendly[0]
+    if (item && to) {
+      return [
+        call('take_item', { itemId: item.id, toCharacterId: to.id, reason: `handed to ${to.name}` }),
+        call('speak', { characterId: to.id, line: `My ${item.name.toLowerCase()}! You have my thanks.`, emotion: 'warm' }),
+      ]
+    }
+  }
+  // M11: a side quest from a friendly character.
+  if (friendly.length && (has(input, 'job', 'errand', 'favour', 'favor') || input.includes('any work'))) {
+    const giver = friendly[0]!
+    if (ctx.sideQuests.includes(SIDE_QUEST_TITLE) || !ctx.canPropose) {
+      return [call('speak', { characterId: giver.id, line: 'Not now. Finish what you have started first.' })]
+    }
+    return [
+      call('propose_objective', {
+        title: SIDE_QUEST_TITLE,
+        description: `${giver.name} dropped a satchel somewhere nearby and would be grateful to have it back.`,
+        steps: [{ type: 'deliver_item', item: SATCHEL, character: giver.id, label: `Bring the lost satchel to ${giver.name}` }],
+        giverCharacterId: giver.id,
+        rewardGold: 5,
+      }),
+      call('speak', { characterId: giver.id, line: 'I lost my satchel on the road. Find it for me, and I will make it worth your while.' }),
+    ]
+  }
   if (has(input, 'combine', 'craft')) {
     const [a, b] = ctx.hotbar.filter((h) => words.some((w) => w.length > 2 && h.name.toLowerCase().includes(w)))
     if (a && b) {
@@ -571,7 +687,92 @@ const SEARCH_INTENT = 'search the area carefully'
 /** The first find the player has not got yet (and is not lying here). */
 function searchFind(ctx: Parsed) {
   const held = new Set([...ctx.hotbar.map((h) => h.name), ...ctx.ground.map((g) => g.name)])
+  // M11: things a quest still needs turn up first.
+  const owed = ctx.debts.find((d) => d.kind === 'item' && !held.has(d.name))
+  if (owed) return questItem(owed.name)
   return FINDS.find((f) => !held.has(f.name))
+}
+
+// ---------------------------------------------------------------- objectives (M11)
+
+const SIDE_QUEST_TITLE = 'The Lost Satchel'
+const SATCHEL = 'Lost Satchel'
+
+function questItem(name: string) {
+  return { name, description: `The ${name.toLowerCase()} you were looking for.`, class: 'misc', tags: [], spritePrompt: name.toLowerCase(), value: 2 }
+}
+
+/** Calls that make one open step true, or null if the demo cannot do it from here. */
+function fulfil(ctx: Parsed, g: DemoGate): ReturnType<typeof call>[] | null {
+  const here = (ref: DemoRef | null) => (ref?.id ? ctx.characters.find((c) => c.id === ref.id) : undefined)
+  const giveItem = (ref: DemoRef) => {
+    if (!ref.id) return [call('give_item', { newItem: questItem(ref.name) })]
+    if (ctx.ground.some((i) => i.id === ref.id)) return [call('give_item', { itemId: ref.id })]
+    const holder = ctx.characters.find((c) => c.carries.includes(ref.id!))
+    return holder ? [call('give_item', { itemId: ref.id, fromCharacterId: holder.id })] : null
+  }
+  const spawn = (name: string, hostile: boolean) => [
+    call('spawn_character', {
+      name,
+      description: hostile ? `${name}, spoiling for a fight.` : `${name}, who has been waiting for someone like you.`,
+      spritePrompt: `${name.toLowerCase()}, full figure`,
+      role: hostile ? 'enemy' : 'npc',
+      hostile,
+      species: 'human',
+      personality: hostile ? 'menacing' : 'watchful',
+      goal: hostile ? 'stand in your way' : 'see the task done',
+      stats: { maxHp: 6, might: 0, agility: 0, wits: 0, armor: 0, damage: { count: 1, sides: 4 } },
+    }),
+  ]
+  switch (g.type) {
+    case 'has_item':
+      return g.item ? giveItem(g.item) : null
+    case 'reach_room': {
+      if (!g.room) return null
+      if (g.room.id) {
+        const exit = ctx.exits.find((e) => e.target === g.room!.id)
+        return exit ? [call('move', { exitId: exit.id })] : null
+      }
+      const exit = ctx.exits.find((e) => !e.explored && !e.locked)
+      if (!exit) return null
+      const name = g.room.name
+      return [
+        call('create_room', {
+          fromExitId: exit.id,
+          name,
+          description: `${name}, just as the stories said.`,
+          backgroundPrompt: `${name.toLowerCase()}, atmospheric, empty of people`,
+          exits: [
+            { id: 'onward', label: 'A way onward' },
+            { id: 'side-door', label: 'A side door' },
+          ],
+          hotspots: demoHotspots(ctx.orientation, ['loose stone', 'faded mural']),
+        }),
+      ]
+    }
+    case 'meet_character':
+      return g.character && !g.character.id ? spawn(g.character.name, false) : null
+    case 'defeat_character': {
+      if (!g.character) return null
+      if (!g.character.id) return spawn(g.character.name, true)
+      const foe = here(g.character)
+      return foe ? [call('attack', { attackerId: 'player', targetId: foe.id, ...weaponArg(ctx) })] : null
+    }
+    case 'trust_at_least': {
+      const who = here(g.character)
+      if (!who) return g.character && !g.character.id ? spawn(g.character.name, false) : null
+      return [call('adjust_trust', { characterId: who.id, delta: 30, reason: 'the player keeps their word' }), call('speak', { characterId: who.id, line: 'You have earned my trust.', emotion: 'warm' })]
+    }
+    case 'deliver_item': {
+      if (!g.item || !g.character) return null
+      const held = g.item.id ? ctx.hotbar.find((h) => h.id === g.item!.id) : undefined
+      if (!held) return giveItem(g.item)
+      const to = here(g.character)
+      if (!to) return g.character.id ? null : spawn(g.character.name, false)
+      return [call('take_item', { itemId: held.id, toCharacterId: to.id, reason: `handed to ${to.name}` })]
+    }
+  }
+  return null
 }
 
 const FINDS = [

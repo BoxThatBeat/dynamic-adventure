@@ -1,19 +1,30 @@
 import {
   AUTO_TENSION_REASON,
+  MAX_ACTIVE_SECONDARIES,
   MAX_DEATHS,
   PACING,
   PLAYER_ID,
+  STALL,
+  activeSecondaries,
   attitudeOf,
   budgetFor,
   charactersInRoom,
+  currentMilestone,
   currentRoom,
+  debtLabel,
   getPacing,
+  objectiveDebts,
+  primaryOf,
+  stallTurns,
   scarEditsLeft,
   trustEffects,
   truncate,
   variantEditsLeft,
   type Character,
+  type Gate,
   type Hotspot,
+  type Objective,
+  type ObjectiveRef,
   type Item,
   type Orientation,
   type ResolvedEvent,
@@ -208,6 +219,92 @@ function finalActPlan(world: World, canEnd: boolean): string[] {
   return out
 }
 
+// ---------------------------------------------------------------- objectives (M11)
+
+function refText(ref: ObjectiveRef | null): string | null {
+  if (!ref) return null
+  return `${ref.kind === 'character' ? 'character' : ref.kind}:"${ref.name}"${ref.id ? `(=${ref.id})` : '(not in the story yet)'}`
+}
+
+/** "- [ ] g2 reach_room room:"Mossy Passage"(=room-3-mossy-passage) — Reach the Mossy Passage" (the demo storyteller parses these). */
+export function gateLine(g: Gate, indent = ''): string {
+  const box = g.state === 'done' ? '[x]' : g.state === 'waived' ? '[-]' : '[ ]'
+  const refs = [refText(g.item), refText(g.room), refText(g.character)].filter(Boolean).join(' ')
+  return `${indent}- ${box} ${g.id} ${g.type} ${refs}${g.level ? ` level:${g.level}` : ''} — ${g.label}`
+}
+
+function sideQuestLines(o: Objective, world: World): string[] {
+  const giver = o.giverCharacterId ? world.characters[o.giverCharacterId] : undefined
+  const out = [
+    `- ${o.id} "${o.title}"${giver ? ` from ${giver.id} "${giver.name}"` : ''}: ${truncate(o.description, 200)}${o.reward ? ` Reward when done (paid by the engine): ${o.reward.label}.` : ''}`,
+  ]
+  for (const g of o.steps[0]?.gates ?? []) out.push(gateLine(g, '  '))
+  for (const f of o.failConditions) out.push(`  - keep alive: ${refText(f.character)}`)
+  return out
+}
+
+/**
+ * The "## Objectives" section: the main quest and its milestone for this act, open side quests,
+ * debts (things a step needs that are not in the story yet), and the stall and rush steers.
+ * Empty for old saves without objectives.
+ */
+export function objectiveLines(world: World): string[] {
+  const adv = world.adventure
+  const primary = primaryOf(adv)
+  const sides = activeSecondaries(adv)
+  if (!primary && !sides.length) return []
+  const out = ['## Objectives (tracked by the engine; only it completes or fails them)']
+  if (primary) {
+    out.push(`Main quest ${primary.id} "${primary.title}" (${primary.status}): ${truncate(primary.description, 300)}`)
+    if (primary.status === 'completed') out.push('MAIN QUEST COMPLETE: end_adventure may be a victory once the climax is told.')
+    else if (primary.status === 'active') {
+      const m = currentMilestone(primary, adv.act)
+      if (m && m.gates.length) {
+        out.push(`Act ${adv.act} milestone${m.completedTurn !== null ? ' (done)' : ' (needed before advance_act)'}:`)
+        for (const g of m.gates) out.push(gateLine(g))
+      } else out.push(`Act ${adv.act} milestone: none (nothing blocks this act).`)
+      for (const f of primary.failConditions) out.push(`Keep alive: ${refText(f.character)} (if they fall, the quest is lost: never let the story kill them).`)
+      const pacing = getPacing(adv)
+      if (m && m.completedTurn !== null && m.gates.length && !pacing.canAdvanceAct && adv.act < 3) {
+        out.push(
+          "RUSHING: the player finished this act's part of the main quest early. Before the act may move on, add a complication or a cost on the way (an obstacle, a rival, a price), not a new required step.",
+        )
+      }
+      const stalled = stallTurns(adv)
+      if (stalled >= STALL.easeAfter) {
+        out.push(
+          `STUCK for ${stalled} turns: make the next step obvious in the world this turn (a character points the way, the thing is in plain sight). Skill checks are one step easier until the player makes progress.`,
+        )
+      } else if (stalled >= STALL.hintAfter) {
+        out.push(`Stuck for ${stalled} turns: offer a clear hint toward an open step (a clue, a rumour, someone who knows).`)
+      }
+    }
+  }
+  const debts = objectiveDebts(adv)
+  if (debts.length) {
+    out.push('Debts (things an open step needs that are not in the story yet; introduce them under exactly these names):')
+    for (const d of debts) {
+      const when =
+        adv.turn >= d.dueTurn
+          ? `OVERDUE: introduce it now, or the engine places it itself at the start of turn ${d.placeTurn}`
+          : `due by turn ${d.dueTurn} (in ${d.dueTurn - adv.turn} turns)`
+      out.push(`- DEBT ${debtLabel(d.ref)} for ${d.objective.id}${d.foe ? ' (to be defeated: spawn it hostile)' : ''}: ${when}`)
+    }
+  }
+  if (sides.length) {
+    out.push(`Side quests (${sides.length} of ${MAX_ACTIVE_SECONDARIES} open):`)
+    for (const o of sides) out.push(...sideQuestLines(o, world))
+  }
+  out.push(
+    adv.act === 3
+      ? 'propose_objective: not in the final act.'
+      : sides.length >= MAX_ACTIVE_SECONDARIES
+        ? 'propose_objective: not now (too many side quests open).'
+        : 'propose_objective: allowed when a character has a fitting request (side quests end with their act).',
+  )
+  return out
+}
+
 export interface TurnContextInput {
   world: World
   /** Oldest first. */
@@ -242,6 +339,8 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
   if (nextAct) out.push(`Next act (do not rush): ${nextAct.title} — ${nextAct.goal}`)
 
   out.push('', ...pacingLines(world, startEvents))
+  const objectives = objectiveLines(world)
+  if (objectives.length) out.push('', ...objectives)
 
   out.push('', `## Act ${adv.act} limits (the engine clamps above these)`)
   out.push(
@@ -334,6 +433,9 @@ export function narratableEvents(events: readonly ResolvedEvent[]): ResolvedEven
       e.type !== 'checkpoint_taken' &&
       e.type !== 'character_spoke' &&
       e.type !== 'memory_updated' &&
+      // M11: objective changes are shown in the journal and toasts, not told as story; only the
+      // things the engine itself put into the world are (so the prose mentions them).
+      !(e.type === 'objective_updated' && e.change !== 'placed') &&
       // The automatic per-turn rise is bookkeeping: shown to the real narrator it came back as
       // "nothing changes, save for the slow passage of time" at the end of every turn.
       !(e.type === 'tension_changed' && e.reason === AUTO_TENSION_REASON),

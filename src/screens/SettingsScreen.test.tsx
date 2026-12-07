@@ -59,7 +59,7 @@ describe('SettingsScreen (M9)', () => {
     expect(sw(/Mute all sound/)).toHaveAttribute('aria-checked', 'false')
     expect(sw(/Pause sound in the background/)).toHaveAttribute('aria-checked', 'true')
     expect(sw(/Reduce motion/)).toHaveAttribute('aria-checked', 'false')
-    for (const name of [/Show dice rolls/, /Show tension/, /Ask before dropping/, /Scroll to new story text/, /Wounded looks/, /Room changes/, /Character changes/]) {
+    for (const name of [/Show dice rolls/, /Ask before dropping/, /Scroll to new story text/, /Wounded looks/, /Room changes/, /Character changes/]) {
       expect(sw(name)).toHaveAttribute('aria-checked', 'true')
     }
     expect(screen.getByRole('radio', { name: 'Medium' })).toHaveAttribute('aria-checked', 'true')
@@ -78,7 +78,6 @@ describe('SettingsScreen (M9)', () => {
       [/Pause sound in the background/, { audio: { pauseInBackground: false } }],
       [/Reduce motion/, { display: { motion: 'reduce' } }],
       [/Show dice rolls/, { display: { showDice: false } }],
-      [/Show tension/, { display: { showTension: false } }],
       [/Ask before dropping/, { play: { confirmDrop: false } }],
       [/Scroll to new story text/, { play: { autoScroll: false } }],
       [/Wounded looks/, { generation: { woundedSprites: false } }],

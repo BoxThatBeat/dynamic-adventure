@@ -2,7 +2,9 @@ import { z } from 'zod'
 import {
   BASE_VARIANT_KEY,
   BOSS_MIN_ACT,
+  DEBT,
   HOTBAR_SIZE,
+  MAX_EXITS_PER_ROOM,
   MAX_CHARACTER_INVENTORY,
   MAX_ENEMIES_IN_COMBAT,
   MAX_GROUND_ITEMS,
@@ -52,6 +54,20 @@ import {
   spendUse,
 } from './effects'
 import type { CallOutcome, RejectionCode, ResolvedEvent } from './events'
+import {
+  acceptProposal,
+  bindRefs,
+  easedDifficulty,
+  emitObjective,
+  isItemProtected,
+  liveObjective,
+  neededCharacters,
+  objectiveDebts,
+  updateObjectives,
+  victoryBlock,
+  waiveDebt,
+  type Debt,
+} from './objectives'
 import { checkEnd, turnsInAct } from './pacing'
 import { pickVoice } from './voices'
 import { PLAYER_ID, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
@@ -64,6 +80,7 @@ import {
   currentRoom,
   firstFreeSlot,
   initBackgroundVariant,
+  itemIconRequest,
   oppositeExitId,
   scarEditsLeft,
   scarRequest,
@@ -172,6 +189,10 @@ interface CheckInput {
 }
 
 function skillCheck(ctx: Ctx, input: CheckInput): { success: boolean; margin: number } {
+  // M11 stall counter: stuck on the main quest for a while, checks get one step easier.
+  const difficulty = easedDifficulty(ctx.adv, input.difficulty)
+  if (difficulty !== input.difficulty) ctx.clamp('difficulty', input.difficulty, difficulty, 'eased: the player has been stuck on the main quest')
+  input = { ...input, difficulty }
   const dc = SKILL_DCS[input.difficulty]
   const statValue = ctx.adv.player.stats[input.stat]
   const modifiers: { source: string; value: number }[] = [{ source: input.stat, value: statValue }]
@@ -340,6 +361,8 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
 
   dismiss_character(ctx, { characterId, reason }) {
     const c = requirePresent(ctx, characterId)
+    const needed = neededCharacters(ctx.adv).get(c.id)
+    if (needed) reject('not_allowed', `${c.name} is needed for the quest "${needed}" and cannot leave the story yet`)
     departCharacter(ctx, c, text(ctx, reason, TEXT_LIMITS.reason, 'reason'))
   },
 
@@ -458,10 +481,12 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
         failureDamage(ctx, args.failureDamage, `a failed attempt to ${args.intent}`)
         if (ctx.halted) return
       }
+      // An item a quest step needs (M11) neither breaks nor is used up here.
+      const kept = isItemProtected(ctx.adv, item.id)
       if (!success && item.tags.includes('fragile') && margin <= -SKILL.fragileBreakMargin) {
         const idx = ctx.adv.player.hotbar.findIndex((it) => it?.id === item.id)
-        if (idx >= 0) removeFromHotbar(ctx, idx, 'broken')
-      } else if (item.class === 'consumable') {
+        if (idx >= 0 && !kept) removeFromHotbar(ctx, idx, 'broken')
+      } else if (item.class === 'consumable' && !kept) {
         const idx = ctx.adv.player.hotbar.findIndex((it) => it?.id === item.id)
         if (idx >= 0) spendUse(ctx, idx)
       }
@@ -522,8 +547,20 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     const applied = clampInt(amount, 1, max)
     if (applied !== amount) ctx.clamp('amount', amount, applied, `act ${ctx.adv.act} max ${max}`)
     const why = text(ctx, cause, 200, 'cause')
-    if (targetId === PLAYER_ID) damagePlayer(ctx, applied, why, null)
-    else damageCharacter(ctx, requirePresent(ctx, targetId), applied, why, null)
+    if (targetId === PLAYER_ID) {
+      damagePlayer(ctx, applied, why, null)
+      return
+    }
+    const c = requirePresent(ctx, targetId)
+    // M11: the story cannot kill someone a quest needs (only the player's own fight can).
+    const needed = neededCharacters(ctx.adv).get(c.id)
+    let dealt = applied
+    if (needed && dealt >= c.stats.hp) {
+      if (c.stats.hp <= 1) reject('not_allowed', `${c.name} is needed for the quest "${needed}"; the story cannot kill them`)
+      dealt = c.stats.hp - 1
+      ctx.clamp('amount', applied, dealt, `${c.name} is needed for a quest and survives`)
+    }
+    damageCharacter(ctx, c, dealt, why, null)
   },
 
   heal(ctx, { targetId, amount, source }) {
@@ -617,10 +654,17 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     advanceAct(ctx, text(ctx, reason, TEXT_LIMITS.reason, 'reason'), false)
   },
 
+  propose_objective(ctx, args) {
+    acceptProposal(ctx, args)
+  },
+
   end_adventure(ctx, { outcome, summary }) {
     if (ctx.adv.combat) reject('in_combat', 'finish the fight before ending the story')
     const check = checkEnd(ctx.adv)
     if (!check.ok) reject('too_early', check.reason)
+    // M11: a victory needs the main quest complete.
+    const block = outcome === 'victory' ? victoryBlock(ctx.adv) : null
+    if (block) reject('not_allowed', block)
     endAdventure(ctx, outcome, text(ctx, summary, TEXT_LIMITS.summary, 'summary'))
   },
 }
@@ -729,6 +773,8 @@ function runOne(ctx: Ctx, index: number, name: string, body: () => void, preClam
   ctx.clamps = [...preClamps]
   try {
     body()
+    // M11: objectives are checked against the world after every call (the only place they progress).
+    updateObjectives(ctx)
     ctx.flushTension()
     return outcome(ctx.clamps.length ? 'clamped' : 'accepted', null, null, snap.events)
   } catch (err) {
@@ -842,8 +888,95 @@ export function startTurn(world: World, opts: EngineOptions): Resolution {
     if (ctx.adv.act < 3 && turnsInAct(ctx.adv) >= PACING.acts[ctx.adv.act].forceAfterTurns) {
       advanceAct(ctx, 'the act ran out of time', true)
     }
+    placeOverdueDebts(ctx)
   })
   return finish(world, ctx, [outcome])
+}
+
+// ================================================================ debts (M11)
+
+/**
+ * Overdue debts are placed by the engine at the start of a turn (not during a fight): an item on
+ * the ground here, a person in a free slot here (a foe if a step says to defeat them), a place
+ * behind a free (or newly found) way out of this room. If even that is impossible for
+ * DEBT.graceTurns more turns, the steps that need it are waived: a debt never strands the player.
+ */
+function placeOverdueDebts(ctx: Ctx): void {
+  if (ctx.adv.combat || ctx.adv.status !== 'active') return
+  const clamps = ctx.clamps.length
+  for (const debt of objectiveDebts(ctx.adv)) {
+    if (ctx.adv.turn < debt.placeTurn) continue
+    const snap = ctx.snapshot()
+    let placed: string | null = null
+    try {
+      placed = placeDebt(ctx, debt)
+    } catch (err) {
+      if (!(err instanceof RuleRejection)) throw err
+      ctx.restore(snap)
+    }
+    const o = liveObjective(ctx, debt.objective.id)
+    if (placed && o) {
+      bindRefs(ctx.world)
+      emitObjective(ctx, o, 'placed', null, placed)
+    } else if (ctx.adv.turn >= debt.placeTurn + DEBT.graceTurns) waiveDebt(ctx, debt)
+  }
+  // Placement is bookkeeping, not the storyteller's call: its clamps are not reported.
+  ctx.clamps.length = clamps
+}
+
+function placeDebt(ctx: Ctx, debt: Debt): string | null {
+  const { name } = debt.ref
+  const act = ctx.adv.act
+  const here = currentRoom(ctx.world)
+  switch (debt.ref.kind) {
+    case 'item': {
+      if (here.groundItems.length >= MAX_GROUND_ITEMS) return null
+      const item = clampItem(
+        { name, description: 'Just what you were looking for.', class: 'misc', tags: [], spritePrompt: name },
+        { id: ctx.nextId('item', name), act, turn: ctx.adv.turn, origin: 'world', keyId: null, prefix: 'placed.' },
+        ctx.clamp.bind(ctx),
+      )
+      here.groundItems.push(item)
+      ctx.emit({ type: 'image_requested', summary: `Draw icon for ${item.name}.`, request: itemIconRequest(item, ctx.adv.artStyle) })
+      return `${item.name} lies here in plain sight.`
+    }
+    case 'character': {
+      if (!here.slots.some((s) => !s.characterId)) return null
+      const b = budgetFor(act).character
+      HANDLERS.spawn_character(ctx, {
+        name,
+        description: debt.foe ? `${name}, ready for a fight.` : `${name}, who seems to have been expecting you.`,
+        spritePrompt: `${name}, full figure`,
+        role: debt.foe ? 'enemy' : 'npc',
+        hostile: debt.foe,
+        species: '',
+        personality: debt.foe ? 'menacing' : 'reserved',
+        goal: debt.foe ? 'stand in the way' : 'wait for the right person',
+        stats: { maxHp: Math.max(4, Math.round(b.maxHp * 0.6)), might: 1, agility: 0, wits: 0, armor: 0, damage: { count: 1, sides: act === 1 ? 4 : 6 } },
+        trust: 0,
+      })
+      return `${name} is here.`
+    }
+    case 'room': {
+      if (Object.keys(ctx.world.rooms).length >= MAX_ROOMS) return null
+      let exit = here.exits.find((e) => !e.targetRoomId && !e.locked)
+      if (!exit) {
+        if (here.exits.length >= MAX_EXITS_PER_ROOM) return null
+        let id = slugify(name, 40) || 'way'
+        while (here.exits.some((e) => e.id === id)) id = `${id}-2`.slice(0, 40)
+        exit = { id, label: `A way to ${name}`.slice(0, 80), targetRoomId: null, locked: false, keyId: null }
+        here.exits.push(exit)
+      }
+      HANDLERS.create_room(ctx, {
+        fromExitId: exit.id,
+        name,
+        description: `${name}. You have heard of this place.`,
+        backgroundPrompt: `${name}, a place that fits the story so far, with no people in it`,
+        exits: [],
+      })
+      return `A way to ${name} opens from here.`
+    }
+  }
 }
 
 /**
@@ -909,6 +1042,7 @@ function newIdsOf(outcome: CallOutcome, events: readonly ResolvedEvent[]): Recor
     if (e?.type === 'character_spawned') out.characterId = e.characterId
     if (e?.type === 'item_received') out.itemId = e.item.id
     if (e?.type === 'item_crafted') out.itemId = e.item.id
+    if (e?.type === 'objective_updated' && e.change === 'added') out.objectiveId = e.objectiveId
   }
   return out
 }

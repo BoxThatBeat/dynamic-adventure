@@ -132,6 +132,8 @@ export interface DeathNotice {
   cause: string
   /** Room and HP the player woke with (null on the final death). */
   restored: { roomId: string; hp: number } | null
+  /** M11: 'objective_lost' when the main quest's condition broke (same flow, other words). */
+  kind: 'died' | 'objective_lost'
 }
 
 /** The player's death in the newest entry, if any (drives the "You fell" screen). */
@@ -140,7 +142,7 @@ export function deathNotice(entry: TurnRecord | null): DeathNotice | null {
   const died = entry.events.find((e): e is EventOf<'player_died'> => e.type === 'player_died')
   if (!died) return null
   const restored = entry.events.find((e): e is EventOf<'checkpoint_restored'> => e.type === 'checkpoint_restored')
-  return { n: entry.n, livesLeft: died.livesLeft, cause: died.cause, restored: restored ? { roomId: restored.roomId, hp: restored.hp } : null }
+  return { n: entry.n, livesLeft: died.livesLeft, cause: died.cause, restored: restored ? { roomId: restored.roomId, hp: restored.hp } : null, kind: died.kind }
 }
 
 /** How the newest fight ended, for the victory / loot card ("victory", "fled", "truce"). */

@@ -1,10 +1,11 @@
 import { DEFAULT_SLOTS, type Character, type ResolvedEvent, type Room } from '@adventure/shared'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { assetDoc } from '../test/assetFixtures'
 import { attackEvent, combatState, dagger, enemy, potion, sword } from '../test/combatFixtures'
-import { adventureDoc, turnRecord } from '../test/fixtures'
+import { adventureDoc, objective, turnRecord } from '../test/fixtures'
+import { rememberNewAdventure } from '../lib/newGame'
 import { firestoreMock } from '../test/firestoreMock'
 import { REVEAL_TIMEOUT_MS } from '../lib/sceneGate'
 import { resetAssetCache } from '../hooks/useAsset'
@@ -232,6 +233,8 @@ describe('GameScreen combat (M6)', () => {
     await open()
     expect(screen.getByTestId('combat-badge')).toHaveTextContent('Fight · R2')
     expect(screen.getByTestId('player-hp')).toHaveTextContent('14/20')
+    // M11: one player health bar, the header's, in combat too.
+    expect(screen.getAllByLabelText(/^Your health|^Health/)).toEqual([screen.getByTestId('player-hp')])
     expect(screen.getByTestId('combat-controls')).toBeInTheDocument()
     expect(screen.queryByText('10 gold')).toBeNull()
     // Enemy HP plates over the scene; the name plates then leave HP out.
@@ -288,7 +291,7 @@ describe('GameScreen combat (M6)', () => {
     live.turns = [
       turnRecord(5, {
         events: [
-          { type: 'player_died', summary: '', deaths: 1, livesLeft: 2, cause: 'Struck down by the Ghoul' },
+          { type: 'player_died', summary: '', deaths: 1, livesLeft: 2, cause: 'Struck down by the Ghoul', kind: 'died' },
           { type: 'checkpoint_restored', summary: '', roomId: 'room-1-square', hp: 20 },
         ],
       }),
@@ -481,5 +484,58 @@ describe('GameScreen scene gate and used hotspots (M10)', () => {
     await act(async () => {})
     expect(screen.queryByRole('button', { name: 'I examine the rusty lever' })).toBeNull()
     expect(screen.queryByRole('button', { name: /Look for things/ })).toBeNull()
+  })
+})
+
+describe('GameScreen objectives (M11)', () => {
+  const original = { ...live }
+  afterEach(() => Object.assign(live, original))
+
+  it('a journal button opens the journal (and focus comes back); old saves have none', async () => {
+    Object.assign(live, { adventure: adventureDoc({ objectives: [objective()] }) })
+    await open()
+    const button = screen.getByRole('button', { name: 'Journal: your quests' })
+    await userEvent.click(button)
+    const dialog = screen.getByRole('dialog', { name: 'Journal' })
+    expect(dialog).toHaveTextContent('Ring the sunken bell')
+    expect(dialog).toHaveTextContent('Keep Mira alive')
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Journal' })).toBeNull()
+    expect(button).toHaveFocus()
+    // No quest intro: this is not a new adventure.
+    expect(screen.queryByTestId('quest-intro')).toBeNull()
+  })
+
+  it('old saves without objectives: no journal button', async () => {
+    Object.assign(live, { adventure: adventureDoc({ objectives: [] }) })
+    await open()
+    expect(screen.queryByTestId('journal-button')).toBeNull()
+  })
+
+  it('a new adventure shows its main quest once, after the scene is revealed', async () => {
+    rememberNewAdventure('adv-new')
+    Object.assign(live, { adventure: adventureDoc({ turn: 0, objectives: [objective()] }) })
+    const view = render(<GameScreen adventureId="adv-new" />)
+    expect(screen.queryByTestId('quest-intro')).toBeNull() // behind the loading screen
+    await emitPictures()
+    const intro = await screen.findByTestId('quest-intro')
+    expect(intro).toHaveTextContent('Ring the sunken bell')
+    await userEvent.click(within(intro).getByRole('button', { name: 'Got it' }))
+    expect(screen.queryByTestId('quest-intro')).toBeNull()
+    view.unmount()
+    render(<GameScreen adventureId="adv-new" />)
+    await emitPictures()
+    expect(screen.queryByTestId('quest-intro')).toBeNull() // once per adventure on this device
+  })
+
+  it('a quest change in a new entry raises a toast; entries already there when the game opened do not', async () => {
+    const progress: ResolvedEvent = { type: 'objective_updated', summary: '', objectiveId: 'obj-1', objectiveKind: 'primary', change: 'progress', title: 'Ring the sunken bell', gateId: 'g1', detail: 'Find the bell rope' }
+    Object.assign(live, { adventure: adventureDoc({ objectives: [objective()] }), turns: [turnRecord(3, { events: [progress] })] })
+    const view = await open()
+    expect(screen.queryAllByTestId('objective-toast')).toHaveLength(0)
+    Object.assign(live, { turns: [turnRecord(3, { events: [progress] }), turnRecord(4, { events: [{ ...progress, detail: 'Reach the bell tower' }] })] })
+    view.rerender(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    expect(screen.getAllByTestId('objective-toast').map((t) => t.textContent)).toEqual(['✓Reach the bell tower'])
   })
 })

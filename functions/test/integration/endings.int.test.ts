@@ -55,7 +55,13 @@ const turn = async (uid: string, id: string, text: string) => takeTurn.run(req({
 
 /** Test-only fast path: jump the pacing fields to late in act 3 (the guards still decide). */
 async function lateInActThree(id: string, turnNo = 30): Promise<void> {
-  await db().doc(`adventures/${id}`).update({ act: 3, turn: turnNo, actStartedTurn: turnNo - 6, tension: 70 })
+  // M11: the main quest is done by now too (a victory needs it; the full-length run plays it out).
+  const objectives = (await adventure(id)).objectives.map((o) =>
+    o.kind === 'primary'
+      ? { ...o, status: 'completed' as const, closedTurn: turnNo - 1, steps: o.steps.map((m) => ({ ...m, completedTurn: turnNo - 1, gates: m.gates.map((g) => ({ ...g, state: 'done' as const, doneTurn: turnNo - 1 })) })) }
+      : o,
+  )
+  await db().doc(`adventures/${id}`).update({ act: 3, turn: turnNo, actStartedTurn: turnNo - 6, tension: 70, objectives })
 }
 
 beforeAll(async () => {
@@ -91,7 +97,15 @@ describe('endings (M7)', () => {
     const scenes = selectKeyScenes({ adventure: adv, turns: records, rooms, characters })
     expect(scenes.map((s) => s.kind)).toEqual(['opening', 'act', 'act', 'ending'])
     expect(scenes.every((s) => !s.approximate)).toBe(true)
-    expect(adventureStats(adv, records, rooms, characters)).toMatchObject({ turns: PACING.minTotalTurnsToEnd, rooms: 1, fights: 0, deaths: 0 })
+    // M11: "finish" worked through the main quest on the way: one new place per act.
+    expect(adventureStats(adv, records, rooms, characters)).toMatchObject({ turns: PACING.minTotalTurnsToEnd, rooms: 4, fights: 0, deaths: 0 })
+    const primary = adv.objectives.find((o) => o.kind === 'primary')!
+    expect(primary.status).toBe('completed')
+    expect(primary.steps.map((m) => m.completedTurn !== null)).toEqual([true, true, true])
+    expect(primary.steps.flatMap((m) => m.gates.map((g) => g.state))).toEqual(['done', 'done', 'done', 'done', 'done', 'done'])
+    const changes = records.flatMap((r) => r.events.flatMap((e) => (e.type === 'objective_updated' ? [e.change] : [])))
+    expect(changes.filter((c) => c === 'milestone')).toHaveLength(2)
+    expect(changes.at(-1)).toBe('completed')
   })
 
   it('each storyteller outcome: victory, bittersweet and tragedy', async () => {

@@ -69,7 +69,7 @@ test.describe('settings', () => {
     // Defaults.
     await expect(page.getByRole('radio', { name: 'Medium' })).toHaveAttribute('aria-checked', 'true')
     await expect(page.getByTestId('set-panel-opacity')).toHaveValue('0.85')
-    for (const name of ['Show dice rolls', 'Show tension', 'Ask before dropping items', 'Scroll to new story text', 'Wounded looks', 'Room changes', 'Character changes']) {
+    for (const name of ['Show dice rolls', 'Ask before dropping items', 'Scroll to new story text', 'Wounded looks', 'Room changes', 'Character changes']) {
       await expect(sw(page, name)).toHaveAttribute('aria-checked', 'true')
     }
     await expect(sw(page, 'Reduce motion')).toHaveAttribute('aria-checked', 'false')
@@ -79,7 +79,6 @@ test.describe('settings', () => {
     await game.tap(page.getByRole('radio', { name: 'Extra large' }))
     await setSwitch(game, 'Reduce motion', true)
     await setSwitch(game, 'Show dice rolls', false)
-    await setSwitch(game, 'Show tension', false)
     await game.tap(page.getByRole('radio', { name: 'Always outlined' }))
     await setSwitch(game, 'Ask before dropping items', false)
     await setSwitch(game, 'Scroll to new story text', false)
@@ -97,7 +96,7 @@ test.describe('settings', () => {
     await expect(page.getByRole('radio', { name: 'Noir' })).toHaveAttribute('aria-checked', 'true')
     await expect(page.getByTestId('set-panel-opacity')).toHaveValue('0.6')
     await expect(sw(page, 'Reduce motion')).toHaveAttribute('aria-checked', 'true')
-    for (const name of ['Show dice rolls', 'Show tension', 'Ask before dropping items', 'Scroll to new story text', 'Wounded looks', 'Room changes', 'Character changes']) {
+    for (const name of ['Show dice rolls', 'Ask before dropping items', 'Scroll to new story text', 'Wounded looks', 'Room changes', 'Character changes']) {
       await expect(sw(page, name)).toHaveAttribute('aria-checked', 'false')
     }
     // Text size and motion apply everywhere, this screen included.
@@ -109,7 +108,8 @@ test.describe('settings', () => {
     await expect(game.input).toBeVisible({ timeout: 30_000 })
     await expect(page.locator('html')).toHaveCSS('font-size', '20px')
     await expect(page.locator('section[aria-label=Story]')).toHaveCSS('--sheet-alpha', '60%')
-    await expect(page.getByTestId('progress-cue').locator('[data-tension]')).toHaveCount(0)
+    await expect(page.getByTestId('progress-cue').locator('[data-tension]')).toHaveCount(0) // M11: never shown
+    await expect(sw(page, 'Show tension')).toHaveCount(0)
     // Hotspots always outlined: no Look button, every hotspot shown.
     await expect(page.getByRole('button', { name: 'Look for things to examine' })).toHaveCount(0)
     await expect(page.getByTestId('hotspot')).toHaveCount(3)

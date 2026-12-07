@@ -99,4 +99,18 @@ describe('prompts', () => {
     for (const d of ['establish', 'develop', 'escalate', 'climax', 'resolve', 'resolve_now']) expect(pacingGuidance(d).length).toBeGreaterThan(10)
     expect(pacingGuidance('bogus')).toBe(pacingGuidance('develop'))
   })
+
+  it('M11: setup asks for the main quest; the orchestrator learns objectives, debts and that it cannot complete them', () => {
+    const setup = setupSystemPrompt('fantasy')
+    expect(setup).toMatch(/objective: the main quest/)
+    expect(setup).toMatch(/milestones: exactly three, one per act/)
+    expect(setup).toMatch(/has_item .*reach_room .*meet_character .*defeat_character .*trust_at_least/s)
+    expect(setup).toMatch(/keepAlive/)
+    const orch = orchestratorSystemPrompt('fantasy')
+    expect(orch).toMatch(/only the engine completes or fails objectives \(you\s+cannot/)
+    expect(orch).toMatch(/DEBT/)
+    expect(orch).toMatch(/propose_objective offers a side quest/)
+    expect(orch).toMatch(/stuck/)
+    expect(orch).toMatch(/rushing/)
+  })
 })

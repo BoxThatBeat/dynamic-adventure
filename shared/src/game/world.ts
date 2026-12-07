@@ -35,7 +35,8 @@ import {
   type RoomScar,
   type World,
 } from './state'
-import { ItemProposalSchema, TOOL_SCHEMAS, type ToolArgs } from './tools'
+import { buildPrimary } from './objectives'
+import { ItemProposalSchema, PrimaryProposalSchema, TOOL_SCHEMAS, type ToolArgs } from './tools'
 import { clamp, cloneJson, slugify } from './util'
 
 // ---------------------------------------------------------------- lookups
@@ -513,6 +514,8 @@ export const AdventureSetupSchema = z.object({
   playerName: z.string().max(80).optional(),
   firstRoom: FirstRoomSchema,
   startingItems: z.array(ItemProposalSchema).max(3).optional(),
+  /** M11: the main quest with one milestone per act. Optional here (older callers and tests); the setup call requires it. */
+  objective: PrimaryProposalSchema.optional(),
 })
 export type AdventureSetup = z.infer<typeof AdventureSetupSchema>
 
@@ -580,11 +583,15 @@ export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOpti
     rng: seedRng(opts.seed),
     checkSucceededTurn: null,
     themesRequested: 0,
+    objectives: [],
     seq,
     createdAtMs: opts.nowMs,
     updatedAtMs: opts.nowMs,
   }
   const world: World = { adventure, rooms: { [roomId]: room }, characters: {} }
+  // M11: the main quest, visible from turn one (refs to things already here bind at once).
+  const primary = setup.objective ? buildPrimary(world, setup.objective) : null
+  if (primary) adventure.objectives.push(primary)
   const events: CreatedAdventure['events'] = [
     { type: 'room_created', summary: `The adventure begins in ${room.name}.`, roomId, name: room.name, fromRoomId: null, exitId: null },
     { type: 'checkpoint_taken', summary: `Checkpoint: ${room.name}.`, roomId, hp: PLAYER_START_STATS.hp },
@@ -607,6 +614,20 @@ export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOpti
       },
       { type: 'image_requested' as const, summary: `Draw icon for ${it.name}.`, request: itemIconRequest(it, adventure.artStyle) },
     ]),
+    ...(primary
+      ? [
+          {
+            type: 'objective_updated' as const,
+            summary: `The main quest: ${primary.title}.`,
+            objectiveId: primary.id,
+            objectiveKind: 'primary' as const,
+            change: 'added' as const,
+            title: primary.title,
+            gateId: null,
+            detail: primary.description || primary.title,
+          },
+        ]
+      : []),
   ]
   return { world, events }
 }

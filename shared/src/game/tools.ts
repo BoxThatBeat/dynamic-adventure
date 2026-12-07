@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ENDING_OUTCOMES, ITEM_CLASSES, ITEM_TAGS, ItemTagSchema, StatNameSchema, CharacterRoleSchema } from './state'
+import { ENDING_OUTCOMES, GATE_TYPES, ITEM_CLASSES, ITEM_TAGS, ItemTagSchema, StatNameSchema, CharacterRoleSchema, TRUST_LEVELS } from './state'
 import { SKILL_DCS } from './balance'
 
 /**
@@ -49,6 +49,44 @@ export const StatsProposalSchema = z.object({
   damage: DiceArgSchema,
 })
 export type StatsProposal = z.infer<typeof StatsProposalSchema>
+
+/**
+ * One step of a proposed objective (M11). Deliberately flat (a type enum plus optional refs, no
+ * union) so it works as a Gemini function-call parameter; the engine checks that the fields the
+ * type needs are there. A ref is an id from the state, or the exact name of something that is
+ * not in the story yet (the engine then tracks it as a debt and binds it when it appears).
+ */
+export const StepProposalSchema = z.object({
+  type: z
+    .enum(GATE_TYPES)
+    .describe(
+      'has_item: the player holds item. reach_room: the player stands in room. meet_character: the player is in the same room as character. defeat_character: character is defeated. trust_at_least: character trusts the player at least level. deliver_item: item is in character\'s possession (handed over).',
+    ),
+  item: z.string().max(80).optional().describe('Item id, or the exact name of an item not in the story yet (has_item, deliver_item)'),
+  room: z.string().max(80).optional().describe('Room id, or the exact name of a place not in the story yet (reach_room)'),
+  character: z.string().max(80).optional().describe('Character id, or the exact name of someone not in the story yet (meet_character, defeat_character, trust_at_least, deliver_item)'),
+  level: z.enum(TRUST_LEVELS).optional().describe('trust_at_least only'),
+  label: z.string().max(200).optional().describe('What the player reads, in fiction and without numbers, e.g. "Find the vault key"'),
+})
+export type StepProposal = z.infer<typeof StepProposalSchema>
+
+/** The adventure's main objective, proposed once by the setup call (M11). */
+export const PrimaryProposalSchema = z
+  .object({
+    title: z.string().max(200).describe('Short name of the main quest, in fiction'),
+    description: z.string().max(800).describe('One or two sentences the player reads: what they must do and why. No numbers.'),
+    milestones: z
+      .array(z.object({ steps: z.array(StepProposalSchema).min(1).max(6) }))
+      .length(3)
+      .describe('One milestone per act, in act order; each act needs its milestone before the story may move on'),
+    keepAlive: z
+      .array(z.string().max(80))
+      .max(4)
+      .optional()
+      .describe('Names of characters who must survive the whole story (if one dies by the player\'s hand, the quest is lost). Usually none or one.'),
+  })
+  .describe('The main quest')
+export type PrimaryProposal = z.infer<typeof PrimaryProposalSchema>
 
 const DifficultySchema = z
   .enum(Object.keys(SKILL_DCS) as [keyof typeof SKILL_DCS, ...(keyof typeof SKILL_DCS)[]])
@@ -201,6 +239,15 @@ export const TOOL_SCHEMAS = {
   advance_act: z.object({
     reason: text(300, 'Which act goal or beat was reached'),
   }),
+  propose_objective: z.object({
+    title: text(80, 'Short name of the side quest, in fiction, e.g. "The miller\'s lost ring"'),
+    description: text(300, 'One or two sentences the player reads: what to do and why. No numbers.'),
+    steps: z.array(StepProposalSchema).max(4).describe('One or two steps the engine can check'),
+    giverCharacterId: z.string().max(80).optional().describe('Present character who asks the player for this'),
+    keepAliveCharacter: z.string().max(80).optional().describe('Character id or name who must not die, or the side quest fails'),
+    rewardGold: num('Gold paid on success (clamped to the act budget)').optional(),
+    rewardItem: ItemProposalSchema.optional().describe('Item given on success (clamped to the act budget)'),
+  }),
   end_adventure: z.object({
     outcome: z.enum(ENDING_OUTCOMES.filter((o) => o !== 'defeat') as ['victory', 'bittersweet', 'tragedy']),
     summary: text(1000, 'The epilogue: how the final moment resolved and what became of the people and places met (2-4 past-tense sentences)'),
@@ -246,7 +293,9 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   adjust_trust:
     'Change a character\'s trust in the player by at most 20 per call when the player\'s words or deeds would really change how they feel (small talk ±0-5, help or insults ±5-15, life-changing ±15-20).',
   adjust_tension: 'Nudge story tension up or down by at most 10 for dramatic beats.',
-  advance_act: 'Move the story to the next act when the current act\'s goal is reached. Rejected if too early.',
+  advance_act: 'Move the story to the next act when the current act\'s goal is reached. Rejected if too early or while the main quest\'s milestone for this act is not complete.',
+  propose_objective:
+    'Offer the player a side quest (usually asked by a present character). The engine checks every step itself and is the only one that ever completes or fails it; you cannot. One or two steps of the listed types; things not yet in the story become debts you must introduce soon, using exactly the names you gave. Rejected if the steps cannot be checked, contradict each other, are already done, or too many side quests are open. Side quests end with their act.',
   end_adventure:
     'End the story in act 3 in the turn its goal is settled: victory (achieved, little lost), bittersweet (in part or at a real cost) or tragedy (lost). Rejected if too early.',
 }

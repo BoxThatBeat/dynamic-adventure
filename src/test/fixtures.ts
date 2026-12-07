@@ -1,4 +1,4 @@
-import { HOTBAR_SIZE, type AdventureDoc, type TurnRecord } from '@adventure/shared'
+import { HOTBAR_SIZE, type AdventureDoc, type Gate, type Objective, type TurnRecord } from '@adventure/shared'
 
 /** A minimal valid AdventureDoc for component tests (no engine needed). */
 export function adventureDoc(overrides: Partial<AdventureDoc> = {}): AdventureDoc {
@@ -37,6 +37,7 @@ export function adventureDoc(overrides: Partial<AdventureDoc> = {}): AdventureDo
     lock: null,
     lastError: null,
     thumbnailAssetId: null,
+    objectives: [],
     ...overrides,
   }
 }
@@ -54,6 +55,36 @@ export function turnRecord(n: number, overrides: Partial<TurnRecord> = {}): Turn
     act: 1,
     tension: 10,
     createdAtMs: n,
+    ...overrides,
+  }
+}
+
+/** One objective step (M11). */
+export function gate(id: string, label: string, overrides: Partial<Gate> = {}): Gate {
+  return { id, type: 'reach_room', label, item: null, room: { kind: 'room', name: label, id: null }, character: null, level: null, state: 'open', doneTurn: null, ...overrides }
+}
+
+/** A main quest (M11) with two steps in act 1; override anything. */
+export function objective(overrides: Partial<Objective> = {}): Objective {
+  return {
+    id: 'obj-1',
+    kind: 'primary',
+    title: 'Ring the sunken bell',
+    description: 'The bell must ring before the tide turns.',
+    status: 'active',
+    act: 1,
+    steps: [
+      { act: 1, gates: [gate('g1', 'Find the bell rope', { state: 'done', doneTurn: 2 }), gate('g2', 'Reach the bell tower')], completedTurn: null },
+      { act: 2, gates: [gate('g3', 'Win the keeper over')], completedTurn: null },
+      { act: 3, gates: [], completedTurn: null },
+    ],
+    reward: null,
+    giverCharacterId: null,
+    failConditions: [{ type: 'character_dies', character: { kind: 'character', name: 'Mira', id: 'char-1-mira' }, label: 'Keep Mira alive: if they fall, the quest is lost.' }],
+    closedReason: null,
+    createdTurn: 0,
+    lastProgressTurn: 2,
+    closedTurn: null,
     ...overrides,
   }
 }

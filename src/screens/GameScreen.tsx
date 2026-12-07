@@ -22,6 +22,7 @@ import type { EndView } from '../components/ending/EndingFlow'
 import { SoundMenu } from '../components/SoundMenu'
 import { CombatOverlay, HP_PLATE_LIFT } from '../components/combat/CombatOverlay'
 import { HpBar } from '../components/combat/HpBar'
+import { JournalButton, JournalSheet, ObjectiveToasts, QuestIntro } from '../components/game/Journal'
 import { PlayerPanel } from '../components/game/PlayerPanel'
 import { ProgressCue } from '../components/game/ProgressCue'
 import { SavedIndicator } from '../components/game/SavedIndicator'
@@ -38,6 +39,7 @@ import { useObscuredInsets } from '../components/scene/useObscuredInsets'
 import { btn } from '../components/ui'
 import { useAdventureLive } from '../hooks/useAdventureLive'
 import { useFreshEntry } from '../hooks/useFreshEntry'
+import { useObjectiveToasts } from '../hooks/useObjectiveToasts'
 import { useSceneGate } from '../hooks/useSceneGate'
 import { useThemeMusic } from '../hooks/useThemeMusic'
 import { useVoiceReader } from '../hooks/useVoiceReader'
@@ -45,6 +47,7 @@ import { activeEnemies, attackWeapon, combatEnding, deathNotice, healingItems, h
 import { currentSpeech } from '../lib/dialogue'
 import { toCallError, type CallError } from '../lib/errors'
 import { IDLE, pruneSelection, usingItem, type HotbarSelection } from '../lib/hotbarSelection'
+import { hasObjectives, journalView, neededItems } from '../lib/objectives'
 import { useOrientation } from '../lib/orientation'
 import { hrefFor } from '../lib/route'
 import { useNow } from '../lib/time'
@@ -165,6 +168,20 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   // M9 character themes: who is here, whose theme is ready, fights, the end of the story.
   const fighting = useMemo(() => (combat ? new Set(enemies.map((e) => e.id)) : null), [combat, enemies])
   const theme = useThemeMusic({ characters, turns, fighting, ended: adventure?.status === 'ended' })
+
+  // M11 objectives: the journal, quest toasts for entries that arrive while playing, the main
+  // quest shown once on a new adventure's first scene, and the hotbar items a quest needs.
+  const [journalOpen, setJournalOpen] = useState(false)
+  const closeJournal = useCallback(() => setJournalOpen(false), [])
+  const toasts = useObjectiveToasts(turns, live.status === 'ready' && gate.revealed)
+  const needed = useMemo(() => neededItems(adventure), [adventure])
+  const [introSeen, setIntroSeen] = useState(() => readFlag(introKey(adventureId)))
+  const showIntro =
+    !introSeen && (createdHere || readOpening) && !!adventure && adventure.status === 'active' && adventure.turn === 0 && adventure.objectives.some((o) => o.kind === 'primary') && gate.revealed
+  // Once per adventure on this device: remembered as soon as it is shown.
+  useEffect(() => {
+    if (showIntro) writeFlag(introKey(adventureId))
+  }, [showIntro, adventureId])
 
   useEffect(() => localStorage.setItem(LOG_PREF_KEY, String(logOpen)), [logOpen])
   // A weapon picked for a fight is not meant for the next typed line: entering or leaving a fight
@@ -334,6 +351,8 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
     setDismissedEntry(newest.n)
     writeDismissed(adventureId, newest.n)
   }
+  const journal = hasObjectives(adventure) ? journalView(adventure, charNames) : null
+  const journalButton = journal ? <JournalButton onOpen={() => setJournalOpen(true)} compact={!!combat} /> : null
   const tapCharacter = (c: Character) => {
     if (combat && enemyIds.has(c.id)) {
       setTargetId(c.id)
@@ -475,6 +494,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
           )}
         </Scene>
         {gate.waiting && <SceneVeil visible={gate.veil} />}
+        <ObjectiveToasts toasts={toasts} />
       </div>
 
       <section
@@ -570,7 +590,6 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
                 {combat ? (
                   <CombatControls
                     combat={combat}
-                    player={player}
                     enemies={enemies}
                     order={turnOrder(combat, characters, 'You')}
                     target={target}
@@ -579,6 +598,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
                     healing={healing}
                     selectedHealing={selectedHealing}
                     onClearWeapon={() => setSelection(IDLE)}
+                    journal={journalButton}
                     busy={busy}
                     onAction={(a) => {
                       // A healing item is used up by Use item: drop the selection so Attack falls back to the best weapon.
@@ -598,7 +618,17 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
                         onClose={dismissEntry}
                       />
                     )}
-                    <PlayerPanel adventure={adventure} room={room} disabled={busy} onSuggest={setText} />
+                    {showIntro && journal?.main && (
+                      <QuestIntro
+                        quest={journal.main}
+                        onOpen={() => {
+                          setIntroSeen(true)
+                          setJournalOpen(true)
+                        }}
+                        onClose={() => setIntroSeen(true)}
+                      />
+                    )}
+                    <PlayerPanel adventure={adventure} room={room} disabled={busy} onSuggest={setText} journal={journalButton} />
                     <GroundItems
                       items={(room?.groundItems ?? []).filter((it) => !lootIds.has(it.id))}
                       hotbarFull={hotbar.every((it) => it !== null)}
@@ -625,6 +655,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
                     onCombine={(a, b) => void submitCraft(a, b)}
                     inCombat={!!adventure.combat}
                     disabled={busy}
+                    needed={needed}
                   />
                 )}
               </div>
@@ -648,6 +679,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
       </section>
 
       {showDeath && death && <DeathScreen notice={death} roomName={room?.name ?? null} onContinue={dismissEntry} />}
+      {journalOpen && journal && !ended && <JournalSheet view={journal} onClose={closeJournal} />}
       {ended && (
         <Suspense fallback={null}>
           <EndingFlow adventureId={adventureId} adventure={adventure} turns={turns} view={endView} onView={setEndView} />
@@ -677,6 +709,23 @@ function SceneVeil({ visible }: { visible: boolean }) {
 }
 
 const dismissedKey = (adventureId: string) => `fyoa.dismissed.${adventureId}`
+const introKey = (adventureId: string) => `fyoa.questIntro.${adventureId}`
+
+function readFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeFlag(key: string): void {
+  try {
+    localStorage.setItem(key, '1')
+  } catch {
+    // storage unavailable (private mode): the main quest may be shown again after a reload
+  }
+}
 
 function readDismissed(adventureId: string): number | null {
   try {

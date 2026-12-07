@@ -1,4 +1,5 @@
 import { PACING } from './balance'
+import { milestoneBlock } from './objectives'
 import type { Adventure } from './state'
 
 export type PacingDirective = 'establish' | 'develop' | 'escalate' | 'climax' | 'resolve' | 'resolve_now'
@@ -53,6 +54,9 @@ export function turnsInAct(adv: Pick<Adventure, 'turn' | 'actStartedTurn'>): num
 
 export function checkAdvanceAct(adv: Adventure): { ok: true } | { ok: false; reason: string } {
   if (adv.act === 3) return { ok: false, reason: 'already in the final act; use end_adventure' }
+  // M11: the main quest's milestone for this act comes first (saves without objectives: no gate).
+  const quest = milestoneBlock(adv)
+  if (quest) return { ok: false, reason: quest }
   const p = PACING.acts[adv.act]
   const inAct = turnsInAct(adv)
   if (inAct < p.minTurns) {

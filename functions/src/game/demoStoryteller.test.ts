@@ -23,8 +23,20 @@ describe('demo storyteller (emulator play)', () => {
     const parsed = parseContext(buildTurnContext({ world, recent: [], input: 'go north', orientation: 'portrait' }))
     expect(parsed.input).toBe('go north')
     expect(parsed.exits).toEqual([
-      { id: 'north', explored: false },
-      { id: 'east', explored: false },
+      { id: 'north', explored: false, target: null, locked: false },
+      { id: 'east', explored: false, target: null, locked: true },
+    ])
+    // M11: the main quest's steps and debts.
+    expect(parsed.hasPrimary).toBe(true)
+    expect(parsed.mainComplete).toBe(false)
+    expect(parsed.canPropose).toBe(true)
+    expect(parsed.gates).toEqual([
+      { main: true, open: true, id: 'g1', type: 'has_item', item: { name: 'Old Map', id: null }, room: null, character: null },
+      { main: true, open: true, id: 'g2', type: 'reach_room', item: null, room: { name: 'Mossy Passage', id: null }, character: null },
+    ])
+    expect(parsed.debts).toEqual([
+      { kind: 'item', name: 'Old Map' },
+      { kind: 'room', name: 'Mossy Passage' },
     ])
     expect(parsed.hotbar.map((h) => h.cls)).toEqual(['weapon', 'tool', 'consumable'])
     expect(parsed.ground.map((g) => g.name)).toEqual(['Coil of Rope'])
@@ -106,5 +118,56 @@ describe('demo storyteller (emulator play)', () => {
 
     const look = await play(`I take a closer look at ${traveller!.name}`, { kind: 'examine', characterId: traveller!.id })
     expect(look.resolution.outcomes.map((o) => o.name)).toEqual(['start_turn', 'skill_check', 'speak'])
+  })
+
+  it('M11: works on the main quest, gives a side quest, finds what it needs and hands it over', async () => {
+    const mock = new MockGemini().setTextHandler(demoTextHandler)
+    let world: World = demoWorld()
+    const play = async (input: string) => {
+      const r = await runStoryTurn(mock, { world, input, recent: [], orientation: 'portrait' })
+      world = r.resolution.world
+      return r
+    }
+    const changes = (r: Awaited<ReturnType<typeof play>>) => r.resolution.events.flatMap((e) => (e.type === 'objective_updated' ? [`${e.objectiveId} ${e.change}`] : []))
+    const primary = () => world.adventure.objectives.find((o) => o.kind === 'primary')!
+
+    // "onward" while the act may not move on works on the open steps: the map, then the passage.
+    const map = await play('onward')
+    expect(map.resolution.outcomes.map((o) => o.name)).toEqual(['start_turn', 'give_item'])
+    expect(changes(map)).toEqual(['obj-1 progress'])
+    const passage = await play('onward')
+    expect(passage.resolution.outcomes.map((o) => o.name)).toEqual(['start_turn', 'create_room', 'move'])
+    expect(changes(passage)).toEqual(['obj-1 progress', 'obj-1 milestone'])
+    expect(primary().steps[0]!.completedTurn).toBe(2)
+    // Nothing open: the pressure builds instead (the act still needs its turns).
+    expect((await play('onward')).resolution.outcomes.map((o) => o.name)).toEqual(['start_turn', 'adjust_tension'])
+    // Narration never reads out the objective bookkeeping.
+    expect(map.narration).not.toMatch(/Quest step/)
+
+    // A side quest from the traveller.
+    await play('hello')
+    const job = await play('do you have any work for me?')
+    expect(job.resolution.outcomes.map((o) => [o.name, o.status])).toEqual([
+      ['start_turn', 'accepted'],
+      ['propose_objective', 'accepted'],
+      ['speak', 'accepted'],
+    ])
+    const side = world.adventure.objectives.find((o) => o.kind === 'secondary')!
+    expect(side).toMatchObject({ title: 'The Lost Satchel', status: 'active', reward: { gold: 5 } })
+    // Asking again does not stack a second one.
+    expect((await play('any job going?')).resolution.outcomes.map((o) => o.name)).toEqual(['start_turn', 'speak'])
+
+    // Searching finds what the quest needs; handing it over completes it and pays the reward.
+    let found = false
+    for (let i = 0; i < 6 && !found; i++) {
+      await play('search the area')
+      found = world.adventure.player.hotbar.some((it) => it?.name === 'Lost Satchel')
+    }
+    expect(found).toBe(true)
+    const gold = world.adventure.player.gold
+    const give = await play('give the satchel to the traveller')
+    expect(changes(give)).toEqual([`${side.id} progress`, `${side.id} completed`])
+    expect(world.adventure.player.gold).toBe(gold + 5)
+    expect(world.adventure.objectives.find((o) => o.id === side.id)!.status).toBe('completed')
   })
 })

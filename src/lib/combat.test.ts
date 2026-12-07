@@ -89,9 +89,11 @@ describe('log-driven feedback', () => {
   })
 
   it('death notice with the restored checkpoint (null on the final death)', () => {
-    const died: ResolvedEvent = { type: 'player_died', summary: '', deaths: 1, livesLeft: 2, cause: 'Ghoul' }
+    const died = { type: 'player_died', summary: '', deaths: 1, livesLeft: 2, cause: 'Ghoul', kind: 'died' } as const satisfies ResolvedEvent
     const restored: ResolvedEvent = { type: 'checkpoint_restored', summary: '', roomId: 'room-1-square', hp: 20 }
-    expect(deathNotice(turnRecord(7, { events: [died, restored] }))).toEqual({ n: 7, livesLeft: 2, cause: 'Ghoul', restored: { roomId: 'room-1-square', hp: 20 } })
+    expect(deathNotice(turnRecord(7, { events: [died, restored] }))).toEqual({ n: 7, livesLeft: 2, cause: 'Ghoul', restored: { roomId: 'room-1-square', hp: 20 }, kind: 'died' })
+    // M11: losing the main quest runs the same flow; the notice carries the kind for the words.
+    expect(deathNotice(turnRecord(10, { events: [{ ...died, kind: 'objective_lost' }, restored] }))?.kind).toBe('objective_lost')
     expect(deathNotice(turnRecord(8, { events: [{ ...died, livesLeft: 0 }] }))?.restored).toBeNull()
     expect(deathNotice(turnRecord(9))).toBeNull()
   })

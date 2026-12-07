@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { RecapState } from '../../hooks/useRecap'
 import type { AssetSource } from '../../lib/postcard/build'
 import { parseRoute, hrefFor } from '../../lib/route'
-import { adventureDoc } from '../../test/fixtures'
+import { adventureDoc, objective } from '../../test/fixtures'
 import { firestoreMock } from '../../test/firestoreMock'
 import { ProgressCue } from '../game/ProgressCue'
 import { SaveList } from '../SaveList'
@@ -77,24 +77,36 @@ describe('EndingScreen (M7)', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('offline'))
     expect(p.onDelete).toHaveBeenCalledWith(false)
   })
+
+  it('M11: completed quests are listed; a defeat by a lost quest says so', () => {
+    const done = { ...ended('victory'), objectives: [objective({ status: 'completed' }), objective({ id: 'obj-2', kind: 'secondary', title: 'The lost satchel', status: 'completed' }), objective({ id: 'obj-3', kind: 'secondary', title: 'Old debts', status: 'expired' })] }
+    const { unmount } = render(<EndingScreen adventure={done} epilogue="" recap={ready} savesUsed={1} onClose={() => {}} onPostcard={() => {}} onNewAdventure={() => {}} onDelete={async () => {}} />)
+    const quests = screen.getByTestId('end-quests')
+    expect(quests).toHaveTextContent('Quests completed')
+    expect([...quests.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['✓Ring the sunken bell', '✓The lost satchel'])
+    unmount()
+    renderEnding('defeat', { adventure: { ...ended('defeat'), objectives: [objective({ status: 'failed', closedReason: 'Mira has fallen' })] } })
+    expect(screen.getByText('Your quest was lost for good.')).toBeInTheDocument()
+    expect(screen.queryByTestId('end-quests')).toBeNull()
+  })
 })
 
 describe('ProgressCue (M7)', () => {
-  it('shows the current act and its title, never later ones, and tension in words', () => {
+  it('shows the current act and its title, never later ones, and no tension (M11)', () => {
     const adv = adventureDoc({ act: 2, turn: 12, actStartedTurn: 8, tension: 62, outline: { acts: [1, 2, 3].map((i) => ({ title: `Title ${i}`, summary: '', goal: `Goal ${i}`, beats: [] })) } })
     render(<ProgressCue adventure={adv} />)
     const cue = screen.getByTestId('progress-cue')
-    expect(cue).toHaveAccessibleName('Act II of III: Title 2. Tension: tense.')
+    expect(cue).toHaveAccessibleName('Act II of III: Title 2.')
     expect(cue).toHaveTextContent('Act II · Title 2')
     expect(cue).not.toHaveTextContent('Title 3')
-    expect(cue.querySelector('[data-tension]')).toHaveAttribute('data-tension', 'tense')
+    expect(cue.querySelector('[data-tension]')).toBeNull()
     expect(cue.querySelectorAll('[data-act-pip]')).toHaveLength(3)
   })
 
   it('marks the finale once the ending is allowed or the wrap-up starts', () => {
     render(<ProgressCue adventure={adventureDoc({ act: 3, turn: PACING.softTurnLimit, actStartedTurn: 30, tension: 90 })} />)
     expect(screen.getByTestId('progress-cue')).toHaveTextContent('Finale')
-    expect(screen.getByTestId('progress-cue')).toHaveAccessibleName(/dire/)
+    expect(screen.getByTestId('progress-cue')).toHaveAccessibleName(/the finale/)
   })
 })
 

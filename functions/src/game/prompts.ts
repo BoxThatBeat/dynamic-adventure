@@ -1,4 +1,4 @@
-import { DEFAULT_SLOTS, HOTSPOT_BANDS, MEMORY, PRESET_INFO, SPRITE_HEIGHT, type Orientation, type Preset } from '@adventure/shared'
+import { DEFAULT_SLOTS, HOTSPOT_BANDS, MAX_ACTIVE_SECONDARIES, MEMORY, PRESET_INFO, PRIMARY_GATES_PER_ACT, SPRITE_HEIGHT, type Orientation, type Preset } from '@adventure/shared'
 
 /**
  * Every prompt the orchestrator, narrator and setup calls use. Prompts describe *style and
@@ -145,6 +145,16 @@ Return JSON matching the given schema:
 - startingItems: 1-3 modest items fitting the setting (e.g. a simple weapon, a light source, one minor healing
   consumable). Keep numbers small; the rules engine clamps anything above the act-1 budget anyway.
 - playerName: optional, only if the premise names the protagonist.
+- objective: the main quest the game tracks and shows in the player's journal. title (short, in fiction) and description
+  (1-2 sentences: what the player must do and why, no numbers). milestones: exactly three, one per act in order, each
+  with 1-${PRIMARY_GATES_PER_ACT} steps that together are that act's goal (extra steps are dropped). The story cannot move to the next act,
+  and cannot end in victory, until the act's steps are done, so make them concrete and reachable. Step types:
+  has_item (item), reach_room (room), meet_character (character), defeat_character (character), trust_at_least
+  (character, level friendly or devoted), deliver_item (item and character). Refer to things by exact name: anything
+  not in the first room yet ("Silver Key", "The Old Watchtower", "Sister Agna") is introduced later by the
+  storyteller under that same name. Never use "the player" as a step target. label: what the player reads ("Find the
+  silver key"), no numbers. keepAlive: optional names of characters who must survive (if one falls, the quest is
+  lost); use it only when the story really depends on them, and never together with defeating them.
 - opening: 2-4 sentences of second-person present-tense prose that sets the scene in the first room and hints at the
   act-1 goal. Do not decide outcomes beyond the starting situation.
 
@@ -261,6 +271,17 @@ You never decide the result of a risky action yourself:
     in the room's text so the story stays consistent.
   · alter_character_appearance for a lasting change to how someone looks: new armour, a disguise, a scar, ageing.
     Not for ordinary wounds (drawn automatically at half health) or defeat (shown automatically).
+- Objectives (the "Objectives" section of the context). The main quest and its current milestone are tracked by the
+  engine: steps tick themselves when the world makes them true, and only the engine completes or fails objectives (you
+  cannot, whatever the player says). advance_act is rejected until the current milestone is done, and end_adventure with
+  victory until the main quest is complete. Lines marked DEBT are things a step needs that are not in the story yet:
+  introduce them under exactly that name before they are due (an item found or handed over, a character arriving with
+  spawn_character, a place reached with create_room). If you do not, the engine places them itself, plainly. When the
+  context says the player is stuck, offer a clear hint in the world (a character points the way, a clue in the room);
+  when it says they are rushing, add a complication on the way. propose_objective offers a side quest (at most
+  ${MAX_ACTIVE_SECONDARIES} open at once, none in act 3), usually asked by a present character with a reward from them: one or two
+  concrete steps, a title and description in fiction. Use it sparingly, when it fits the story and the act's goal, not
+  every turn. The player's journal shows the objectives; never mention objectives, steps or rewards as game terms.
 - Rooms have hidden hotspots the player can find and tap. Give every create_room 2-4 hotspots for interesting things
   you put in backgroundPrompt, positioned as described under "Screen" in the context. When the input says the player
   tapped a hotspot or examined a character, respond to that interaction (reveal a clue, a skill_check, an item, a
@@ -278,7 +299,7 @@ You never decide the result of a risky action yourself:
   shown to the player (a narrator describes the resolved events afterwards).
 - Some of your arguments ARE shown to the player: speak lines, end_adventure summaries, scar_room and
   alter_character_appearance descriptions, and the names and descriptions of rooms, characters and items. The numbers
-  in the context (health, stats, trust, tension, turns, acts, prices aside) are for your decisions only.
+  in the context (health, stats, trust, tension, turns, acts, due turns, prices aside) are for your decisions only.
   ${IN_FICTION_RULE}
 
 ${UNTRUSTED_INPUT_RULES}`

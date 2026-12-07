@@ -49,6 +49,8 @@ test.describe('the ending', () => {
     await expect(stats).not.toContainText('…')
     await expect(stats).toContainText(/turns\s*\d+/)
     await expect(stats).toContainText(/met\s*1/) // the Weary Traveller
+    // M11: "finish" worked through the main quest on the way; the end screen lists it.
+    await expect(end.getByTestId('end-quests')).toContainText('Relight the great lantern')
 
     // Postcard in both shapes, each downloaded as a PNG of the right size.
     await game.tap(end.getByRole('button', { name: 'Postcard' }))

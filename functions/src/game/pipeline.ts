@@ -3,6 +3,7 @@ import {
   ItemProposalSchema,
   MEMORY,
   PLAYER_ID,
+  PrimaryProposalSchema,
   applyCombatPass,
   applyToolCalls,
   attitudeOf,
@@ -452,8 +453,13 @@ export function actionNarration(resolution: Pick<Resolution, 'events' | 'outcome
 
 // ---------------------------------------------------------------- setup
 
-/** What the setup call returns: the engine's setup plus an opening paragraph. */
+/**
+ * What the setup call returns: the engine's setup plus an opening paragraph. M11: the main quest
+ * is required here (the engine's AdventureSetupSchema keeps it optional for older callers); the
+ * engine builds it leniently (steps it cannot check are dropped).
+ */
 export const SetupReplySchema = AdventureSetupSchema.extend({
+  objective: PrimaryProposalSchema,
   opening: z.string().max(2000).describe('2-4 sentences of second-person opening narration'),
 })
 export type SetupReply = z.infer<typeof SetupReplySchema>

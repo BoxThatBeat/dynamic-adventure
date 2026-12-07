@@ -25,7 +25,6 @@ function controls({ hotbar = [sword, dagger, potion], selection = IDLE as Hotbar
   render(
     <CombatControls
       combat={combat}
-      player={adv.player}
       enemies={[ghoul, rat]}
       order={turnOrder(combat, [ghoul, rat], 'You')}
       target={target}
@@ -41,12 +40,12 @@ function controls({ hotbar = [sword, dagger, potion], selection = IDLE as Hotbar
 }
 
 describe('CombatControls', () => {
-  it('shows round, turn, player HP, turn order and a card per enemy with HP', () => {
+  it('shows round, turn (no second player HP bar, M11), turn order and a card per enemy with HP', () => {
     controls()
     const panel = screen.getByTestId('combat-controls')
     expect(panel).toHaveTextContent('Round 3')
     expect(screen.getByRole('status')).toHaveTextContent('Your turn')
-    expect(screen.getByLabelText('Your health 14 of 20')).toBeInTheDocument()
+    expect(screen.queryByLabelText(/Your health/)).toBeNull()
     expect(within(screen.getByRole('list', { name: 'Turn order' })).getAllByRole('listitem').map((li) => li.textContent?.replace('›', ''))).toEqual(['You', 'Ghoul', 'Rat'])
     const cards = screen.getAllByTestId('target-card')
     expect(cards.map((c) => c.textContent)).toEqual(['Ghoul5/8', 'Rat3/4'])
@@ -189,7 +188,7 @@ describe('fight outcomes', () => {
 
   it('death screen: checkpoint room, HP and lives left', async () => {
     const onContinue = vi.fn<() => void>()
-    render(<DeathScreen notice={{ n: 7, livesLeft: 2, cause: 'Struck down by the Ghoul', restored: { roomId: 'room-1-square', hp: 20 } }} roomName="Square" onContinue={onContinue} />)
+    render(<DeathScreen notice={{ n: 7, livesLeft: 2, cause: 'Struck down by the Ghoul', restored: { roomId: 'room-1-square', hp: 20 }, kind: 'died' }} roomName="Square" onContinue={onContinue} />)
     expect(screen.getByRole('dialog', { name: 'You fell' })).toBeInTheDocument()
     expect(screen.getByTestId('death-restore')).toHaveTextContent('You wake in Square with 20 HP.')
     expect(screen.getByTestId('lives-left')).toHaveTextContent('2 of 3 lives left')

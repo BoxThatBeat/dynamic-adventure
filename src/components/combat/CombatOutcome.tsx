@@ -80,24 +80,30 @@ function Modal({ label, children, onClose, tone }: { label: string; children: Re
  * start of the fight's story turn). One tap to carry on.
  */
 export function DeathScreen({ notice, roomName, onContinue }: { notice: DeathNotice; roomName: string | null; onContinue: () => void }) {
+  // M11: the main quest's condition broke. The very same flow as a death (a life, the checkpoint);
+  // only the words differ.
+  const lost = notice.kind === 'objective_lost'
+  const title = lost ? 'The quest is lost' : 'You fell'
   return (
-    <Modal label="You fell" onClose={onContinue} tone="border-red-500/50 bg-slate-950">
+    <Modal label={title} onClose={onContinue} tone="border-red-500/50 bg-slate-950">
       {/* A broken heart (drawn, so it looks the same everywhere; no emoji). */}
       <svg aria-hidden="true" viewBox="0 0 24 24" className="h-10 w-10 text-red-500" fill="currentColor">
         <path d="M11 6.2C9.4 4.9 8.2 4.5 6.6 4.5 3 4.5.9 8.2 2.4 11.7 4.5 16.4 11 20.6 11 20.6l1.2-5.1-2.4-3.3 2.6-2.7z" />
         <path d="M13 20.6s6.5-4.2 8.6-8.9c1.5-3.5-.6-7.2-4.2-7.2-1.6 0-2.8.4-4.4 1.7l1.4 3.3-2.6 2.8 2.3 3.2z" />
       </svg>
-      <h2 className="text-xl font-bold text-red-200">You fell</h2>
-      <p className="text-sm text-slate-300">{notice.cause}</p>
+      <h2 className="text-xl font-bold text-red-200">{title}</h2>
+      <p className="text-sm text-slate-300">{lost ? `${notice.cause}, and with them the quest.` : notice.cause}</p>
       <p className="text-sm text-slate-200" data-testid="death-restore">
-        You wake {roomName ? `in ${roomName}` : 'at your last checkpoint'}
-        {notice.restored ? ` with ${notice.restored.hp} HP` : ''}.
+        {lost ? 'Time turns back. You find yourself ' : 'You wake '}
+        {roomName ? `in ${roomName}` : 'at your last checkpoint'}
+        {notice.restored ? ` with ${notice.restored.hp} HP` : ''}
+        {lost ? ', and all is as it was.' : '.'}
       </p>
       <p className="text-sm font-semibold text-amber-200" data-testid="lives-left">
         {notice.livesLeft} of {MAX_DEATHS} lives left
       </p>
       <button type="button" className={btn.primary} data-autofocus onClick={onContinue}>
-        Get up
+        {lost ? 'Try again' : 'Get up'}
       </button>
     </Modal>
   )

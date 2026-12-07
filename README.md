@@ -2,7 +2,8 @@
 
 A text adventure that draws itself. You pick a setting (fantasy, sci-fi, noir, horror) and a premise; a Gemini storyteller
 runs a three-act story while a deterministic rules engine keeps score: rooms, characters, trust, items, crafting, dice
-checks, combat, deaths and the ending. Every room, character and item gets a generated picture, characters talk in speech
+checks, combat, deaths, quests and the ending. A main quest with one chapter per act (and side quests characters ask
+for) is kept in a journal; the storyteller proposes quests, but only the rules engine ticks, completes or fails them. Every room, character and item gets a generated picture, characters talk in speech
 bubbles (and, by default, out loud), named characters get their own short theme tune, the world keeps scars of what you
 did, and a finished story becomes a postcard you can share.
 
@@ -108,8 +109,10 @@ The demo storyteller recognises keywords so every feature can be reached without
 | in a fight: `defend`, `flee`, `talk him down` | combat actions, a check, peace |
 | `armour` / `disguise` / `unmask` near a friendly character | appearance change |
 | `burn` / `smash` / `flood` | room scar |
-| `finish the quest` every turn | victory at turn 25 (acts advance, ending allowed) |
-| `I sacrifice ...` / `we are too late` / `onward` | bittersweet / tragedy / move on |
+| `finish the quest` every turn | works through the main quest (the Old Map, the Mossy Passage, the Silver Key, the Collapsed Hall, the Watchtower), then victory at turn 25 |
+| `I sacrifice ...` / `we are too late` / `onward` | bittersweet / tragedy / move on (`onward` also works on the main quest's open steps first) |
+| `any work for me?` / `a job` near a friendly character | a side quest: bring them the Lost Satchel (`search` finds it, `give the satchel to ...` hands it over) |
+| `attack the traveller` | the Weary Traveller must live: if they fall, the quest is lost (a life, back to the checkpoint) |
 
 Spoken lines play as short beeps (one per word, pitch from the voice name) once you have tapped anything on the page.
 `trade` brings Pedlar Quill (a merchant, so he always gets a theme): his tune starts a second or two later, plays twice and
@@ -241,9 +244,10 @@ re-run against long-running emulators. Specs in `e2e/` (shared helpers in `e2e/f
 | `scene.spec.ts` | background and sprite pictures from Storage; the phone rotated to landscape asks for and shows the landscape picture; speech bubbles from two speakers, Reply (addressee chip, "To …" in the log), dismiss, character card Examine; hidden hotspots via Look, hover (desktop) and tap-twice (phone) |
 | `items.spec.ts` | pick up, inspect (item panel), use on the hidden lever with a dice card, combine two items, drop with Keep/Drop confirmation, state after reload |
 | `combat.spec.ts` | a fight: Defend, drink the tonic, Attack until victory, take the loot; dying to the Pit Champion, "You fell", Get up, not shown again after reload; a burnt room and an armoured character still look that way after leaving, returning and reloading |
-| `ending.spec.ts` | play to the victory ending, end screen with stats, postcard downloaded in both shapes (PNG checked: 1080×1920 and 1920×1080), read-only finished story, Finished badge, View ending, postcard from the saves screen |
+| `objectives.spec.ts` | the main quest shown once after the loading screen, the journal (open/close, ticks, warning, focus back), a quest toast, a quest item without Drop/Combine, one player health bar in and out of a fight, no tension display; losing the main quest: "The quest is lost", a life spent, then the defeat ending "Your quest was lost for good." (`E2E_SHOTS_DIR=<dir>` keeps screenshots of the journal and the HUD) |
+| `ending.spec.ts` | play to the victory ending, end screen with stats and the completed quests, postcard downloaded in both shapes (PNG checked: 1080×1920 and 1920×1080), read-only finished story, Finished badge, View ending, postcard from the saves screen |
 | `audio.spec.ts` | voices: clip made (`speakLine`) and played after the first gesture, bubble play/stop, the off switch stops requests; themes: start on meeting Pedlar Quill, duck under a voice, play twice and stop, replay on the next meeting, off switch, nothing before the first tap after a reload, pause in the background |
-| `settings.spec.ts` | every setting saved to the account (checked after a reload with local storage cleared) and its effect in the game: text size, reduced motion, panel opacity, dice, tension, outlined hotspots, drop without asking, default world, no redraw with room/character changes off, volumes, mute, narration, background pause; Reset to defaults |
+| `settings.spec.ts` | every setting saved to the account (checked after a reload with local storage cleared) and its effect in the game: text size, reduced motion, panel opacity, dice, no tension switch (M11), outlined hotspots, drop without asking, default world, no redraw with room/character changes off, volumes, mute, narration, background pause; Reset to defaults |
 
 A test also fails on any uncaught page error or unexpected console error.
 
@@ -294,6 +298,7 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Turn lock timeout, function timeouts | `limits.ts` `TURN_LOCK_TTL_MS`, `LLM_CALLABLE_TIMEOUT_SECONDS` | 150 s, 120 s |
 | Asset retries | `limits.ts` `MAX_ASSET_ATTEMPTS`, `ASSET_RETRY_COOLDOWN_MS`, `ASSET_CLAIM_TTL_MS` | 3 attempts, 6 h cooldown, 6 min stuck claim |
 | Game balance (HP, pacing, deaths, caps on scars/variants) | `shared/src/game/balance.ts` | see `.planning/NOTES-FOR-USER.md` |
+| Quests (steps per chapter, side-quest cap, debt deadlines, stall and rush) | `balance.ts` `PRIMARY_GATES_PER_ACT`, `SECONDARY_GATES`, `MAX_ACTIVE_SECONDARIES`, `DEBT`, `STALL`, `RUSH` | 2 steps per act, 1–2 per side quest, 3 open side quests; see `.planning/NOTES-FOR-USER.md` (M11) |
 | Saves per player | `shared/src/config.ts` `MAX_SAVES` | 5 |
 | Guest list cache (how long a removed player may still call functions) | `functions/src/access/allowlist.ts` `ALLOWLIST_CACHE_TTL_MS` | 60 s per warm instance; refusals never cached |
 | Functions region, max instances | `shared/src/config.ts` `FUNCTIONS_REGION`, `functions/src/globalOptions.ts` | `northamerica-northeast1` (must match the Firestore database region), 10 |

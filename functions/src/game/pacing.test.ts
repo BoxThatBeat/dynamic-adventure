@@ -38,8 +38,10 @@ interface Played {
   forced: boolean
 }
 
-async function play(mock: MockGemini, maxTurns = 70): Promise<Played> {
+async function play(mock: MockGemini, maxTurns = 70, { objectives = true } = {}): Promise<Played> {
   let world = demoWorld('fantasy', 'pacing-sim')
+  // Without objectives (an M10 save): only the pacing guards decide (M11 adds the quest gates).
+  if (!objectives) world.adventure.objectives = []
   const out: Played = { world, contexts: [], events: [], narrations: [], narratorRequests: [], forced: false }
   for (let i = 0; i < maxTurns && world.adventure.status === 'active'; i++) {
     const before = mock.calls.text.length
@@ -71,6 +73,10 @@ describe('pacing through the turn pipeline (M7)', () => {
         if (/Guidance: Act 2, escalation/.test(ctx)) return call('adjust_tension', { delta: 5, reason: 'the stakes rise' })
         return MockGemini.textReply('')
       }),
+      70,
+      // This storyteller ignores the quest: with the main quest's gates it could never win (see
+      // 'a storyteller that ignores the main quest' below).
+      { objectives: false },
     )
     const adv = played.world.adventure
     expect(adv).toMatchObject({ status: 'ended', act: 3, ending: { outcome: 'victory' } })
@@ -146,5 +152,24 @@ describe('pacing through the turn pipeline (M7)', () => {
     }
     expect(world.adventure).toMatchObject({ status: 'ended', ending: { outcome: 'victory' } })
     expect(world.adventure.turn).toBe(PACING.minTotalTurnsToEnd)
+  })
+
+  it('M11: a storyteller that ignores the main quest is never stranded: debts are placed, victory is refused, the story still ends', async () => {
+    const mock = storyteller((ctx) => {
+      if (allowed(ctx, 'end_adventure')) return call('end_adventure', { outcome: 'victory', summary: 'The lantern burns again.' })
+      if (allowed(ctx, 'advance_act')) return call('advance_act', { reason: 'goal reached' })
+      return MockGemini.textReply('')
+    })
+    const played = await play(mock)
+    const adv = played.world.adventure
+    expect(adv.status).toBe('ended')
+    expect(adv.turn).toBeLessThanOrEqual(PACING.forceEndTurn)
+    // The quest's gates held the acts until they were forced; the engine put the missing things in.
+    const placed = played.events.flat().filter((e) => e.type === 'objective_updated' && e.change === 'placed')
+    expect(placed.length).toBeGreaterThan(0)
+    expect(played.contexts.some((c) => c.includes('- DEBT item "Old Map"'))).toBe(true)
+    expect(played.contexts.some((c) => /OVERDUE: introduce it now/.test(c))).toBe(true)
+    // No victory without the main quest.
+    expect(adv.ending?.outcome).not.toBe('victory')
   })
 })

@@ -1,7 +1,7 @@
 import { applyToolCalls, startTurn, type TurnRecord } from '@adventure/shared'
 import { describe, expect, it } from 'vitest'
 import { demoWorld } from '../../test/fixtures'
-import { HAPPENED_HEADER, buildNarratorContext, buildTurnContext, fallbackNarration, narratableEvents } from './context'
+import { HAPPENED_HEADER, buildNarratorContext, buildTurnContext, fallbackNarration, narratableEvents, objectiveLines } from './context'
 
 const recent: TurnRecord[] = [
   {
@@ -28,7 +28,7 @@ describe('turn context builder', () => {
     expect(ctx).toContain('Act 1 of 3')
     expect(ctx).toContain(`Act goal: ${world.adventure.outline.acts[0]!.goal}`)
     expect(ctx).toMatch(/Guidance: Act 1, set-up/)
-    expect(ctx).toMatch(/advance_act: not yet \(act 1 needs at least 7 turns/)
+    expect(ctx).toMatch(/advance_act: not yet \(the main quest's milestone for act 1 is not complete yet \(still open: Find the old map; Reach the mossy passage\)/)
     expect(ctx).toMatch(/Characters: max HP 12/)
     expect(ctx).toContain(`${room.id} "${room.name}"`)
     expect(ctx).toContain('- exit "north": A path leading north → unexplored')
@@ -94,5 +94,43 @@ describe('turn context builder', () => {
     const ctx = buildNarratorContext({ world: started.world, input: 'wait', events: started.events, refusals: [] })
     expect(ctx).not.toMatch(/time passes|Tension/)
     expect(ctx).toContain('- Nothing changed.')
+  })
+
+  it('M11: the Objectives section lists the milestone, debts, stall and rush steers; old saves get none', () => {
+    const world = demoWorld()
+    const lines = objectiveLines(world).join('\n')
+    expect(lines).toContain('Main quest obj-1 "Relight the great lantern" (active)')
+    expect(lines).toContain('Act 1 milestone (needed before advance_act):')
+    expect(lines).toContain('- [ ] g1 has_item item:"Old Map"(not in the story yet) — Find the old map')
+    expect(lines).toContain('Keep alive: character:"Weary Traveller"(not in the story yet)')
+    expect(lines).toMatch(/- DEBT item "Old Map" for obj-1: due by turn 5 \(in 5 turns\)/)
+    expect(lines).toContain('propose_objective: allowed')
+    // Overdue and stuck.
+    world.adventure.turn = 7
+    const late = objectiveLines(world).join('\n')
+    expect(late).toMatch(/OVERDUE: introduce it now, or the engine places it itself at the start of turn 7/)
+    expect(late).toMatch(/STUCK for 7 turns/)
+    world.adventure.turn = 4
+    expect(objectiveLines(world).join('\n')).toMatch(/^Stuck for 4 turns: offer a clear hint/m)
+    // Done early: a complication, not a new step.
+    world.adventure.turn = 2
+    for (const g of world.adventure.objectives[0]!.steps[0]!.gates) g.state = 'done'
+    world.adventure.objectives[0]!.steps[0]!.completedTurn = 2
+    expect(objectiveLines(world).join('\n')).toContain('RUSHING:')
+    expect(objectiveLines(world).join('\n')).not.toContain('DEBT')
+    // An old save: no section at all, and the context still builds.
+    world.adventure.objectives = []
+    expect(objectiveLines(world)).toEqual([])
+    expect(buildTurnContext({ world, recent: [], input: 'look' })).not.toContain('## Objectives')
+  })
+
+  it('M11: objective bookkeeping is not narrated, but things the engine placed are', () => {
+    const base = { objectiveId: 'obj-1', objectiveKind: 'primary' as const, title: 'Q', gateId: null }
+    const events = [
+      { type: 'objective_updated' as const, summary: 'Quest step done: Find the old map.', change: 'progress' as const, detail: 'Find the old map', ...base },
+      { type: 'objective_updated' as const, summary: 'Old Map lies here in plain sight.', change: 'placed' as const, detail: 'Old Map lies here in plain sight.', ...base },
+    ]
+    expect(narratableEvents(events).map((e) => e.summary)).toEqual(['Old Map lies here in plain sight.'])
+    expect(fallbackNarration(events)).toBe('Old Map lies here in plain sight.')
   })
 })

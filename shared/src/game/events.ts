@@ -175,7 +175,27 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
   ev('combat_passed', {}),
   /** A hostile character stood down after a successful check (make_peace, M6). */
   ev('peace_made', { characterId: z.string(), name: z.string(), reason: z.string() }),
-  ev('player_died', { deaths: z.int(), livesLeft: z.int(), cause: z.string() }),
+  /**
+   * kind 'objective_lost' (M11): the primary objective's fail condition triggered. It runs the
+   * very same flow as dying (a life, the checkpoint, defeat on the last one); only the words differ.
+   */
+  ev('player_died', { deaths: z.int(), livesLeft: z.int(), cause: z.string(), kind: z.enum(['died', 'objective_lost']).default('died') }),
+  /**
+   * An objective changed (M11). Only the engine emits these: added (accepted proposal), progress
+   * (a gate ticked), waived (a gate dropped because the story moved on), milestone (an act's
+   * milestone of the primary done), completed, failed, expired, placed (the engine put an
+   * overdue thing into the story itself), setback (the primary's keep-alive condition broke but
+   * lives were left: time turned back like after a death).
+   */
+  ev('objective_updated', {
+    objectiveId: z.string(),
+    objectiveKind: z.enum(['primary', 'secondary']),
+    change: z.enum(['added', 'progress', 'waived', 'milestone', 'completed', 'failed', 'expired', 'placed', 'setback']),
+    title: z.string(),
+    gateId: z.string().nullable(),
+    /** Player-facing words (gate label, reason, reward). */
+    detail: z.string(),
+  }),
   ev('checkpoint_restored', { roomId: z.string(), hp: z.int() }),
   /** drawn: false when the paid-edit caps were used up (text only, no picture edit). */
   ev('room_scarred', { roomId: z.string(), scarId: z.string(), description: z.string(), drawn: z.boolean().default(true) }),

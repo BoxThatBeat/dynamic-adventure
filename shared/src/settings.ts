@@ -60,8 +60,8 @@ export const DisplaySettingsSchema = z.object({
   panelOpacity: z.number().min(0.6).max(1),
   /** Dice cards (rolls, modifiers, hits) in the story log. */
   showDice: z.boolean(),
-  /** The tension meter next to the act in the header. */
-  showTension: z.boolean(),
+  // (M11: `showTension` is gone with the tension meter; tension is internal to the engine. Stored
+  // docs that still hold it parse fine: normaliseSettings ignores unknown fields.)
   /** Hotspots: hidden until found (hover / tap twice / Look), or always outlined. */
   hotspots: z.enum(HOTSPOT_STYLES),
 })
@@ -104,7 +104,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   audio: { muted: false, masterVolume: 1, pauseInBackground: true },
   voice: { characters: true, narration: false, volume: 1 },
   music: { themes: true, volume: 0.5 },
-  display: { textSize: 'medium', motion: 'system', panelOpacity: 0.85, showDice: true, showTension: true, hotspots: 'tap' },
+  display: { textSize: 'medium', motion: 'system', panelOpacity: 0.85, showDice: true, hotspots: 'tap' },
   play: { confirmDrop: true, autoScroll: true, defaultPreset: 'fantasy' },
   generation: { woundedSprites: true, sceneEdits: true, appearanceEdits: true },
 }
@@ -143,7 +143,8 @@ export const SettingsPatchSchema = z
     audio: AudioSettingsSchema.partial().strict().optional(),
     voice: VoiceSettingsSchema.partial().strict().optional(),
     music: MusicSettingsSchema.partial().strict().optional(),
-    display: DisplaySettingsSchema.partial().strict().optional(),
+    // `showTension` (removed in M11) is still accepted from older clients and ignored.
+    display: DisplaySettingsSchema.partial().extend({ showTension: z.boolean().optional() }).strict().optional(),
     play: PlaySettingsSchema.partial().strict().optional(),
     generation: GenerationSettingsSchema.partial().strict().optional(),
   })

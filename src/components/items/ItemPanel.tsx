@@ -13,6 +13,23 @@ interface Props {
   inCombat: boolean
   /** A turn or action is in flight: actions are unavailable (selection still works). */
   disabled: boolean
+  /** Items a quest needs (M11): item id → quest title. No Drop, Combine or Drink for them. */
+  needed?: ReadonlyMap<string, string>
+}
+
+const NONE: ReadonlyMap<string, string> = new Map()
+
+function NeededNote({ name, quest }: { name: string; quest: string }) {
+  return (
+    <p className="mt-1.5 flex items-start gap-1.5 text-xs text-amber-100" data-testid="item-needed">
+      <svg aria-hidden="true" viewBox="0 0 24 24" className="mt-px h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2">
+        <path d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5z" />
+      </svg>
+      <span>
+        Needed for the quest “{quest}”. You keep the {name.toLowerCase()} safe: it cannot be dropped, used up or combined.
+      </span>
+    </p>
+  )
 }
 
 const small =
@@ -38,7 +55,7 @@ function CloseButton({ onClick, label = 'Close' }: { onClick: () => void; label?
  * hotbar: name, class, numbers, tags and description, with Drink/Eat/Use (healing consumables),
  * Combine, Move and Drop (asks first). In combine and move modes it explains the next tap.
  */
-export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCombine, inCombat, disabled }: Props) {
+export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCombine, inCombat, disabled, needed = NONE }: Props) {
   const [confirmDrop, setConfirmDrop] = useState<string | null>(null)
   // Player setting (M9): ask "Drop it here?" first (default) or drop at once.
   const confirmDrops = useSettings().settings.play.confirmDrop
@@ -66,6 +83,7 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
 
   if (selection.mode === 'combine') {
     const second = selection.secondId ? hotbar[slotOf(hotbar, selection.secondId)] : null
+    const neededSecond = second ? needed.get(second.id) : undefined
     return (
       <section className={shell} aria-label="Combine items" data-testid="item-panel">
         <div className="flex items-center gap-2">
@@ -94,17 +112,19 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
           <button type="button" className={small} onClick={() => onSelectionChange({ mode: 'use', itemId: item.id })}>
             Cancel
           </button>
-          <button type="button" className={primary} disabled={!second || disabled || inCombat} onClick={() => second && onCombine(item, second)}>
+          <button type="button" className={primary} disabled={!second || disabled || inCombat || !!neededSecond} onClick={() => second && onCombine(item, second)}>
             Combine
           </button>
         </div>
+        {second && neededSecond && <NeededNote name={second.name} quest={neededSecond} />}
         {inCombat && <p className="mt-1 text-xs text-amber-200">No time to tinker in the middle of a fight.</p>}
       </section>
     )
   }
 
   const stats = itemStats(item)
-  const heals = item.attributes.heal > 0
+  const quest = needed.get(item.id)
+  const heals = item.attributes.heal > 0 && !quest
   const dropping = confirmDrop === item.id
   return (
     <section className={shell} aria-label={item.name} data-testid="item-panel">
@@ -131,6 +151,7 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
         </ul>
       )}
       {item.description && <p className="mt-1.5 line-clamp-2 text-[13px] wide:line-clamp-3 leading-snug text-slate-300">{item.description}</p>}
+      {quest ? <NeededNote name={item.name} quest={quest} /> : null}
       <p className="mt-1.5 text-xs text-amber-100/80">Tap something in the scene, or type what you do with it.</p>
       {dropping ? (
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Confirm drop">
@@ -159,13 +180,15 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
               {consumeVerb(item)}
             </button>
           )}
-          <button type="button" className={small} disabled={inCombat} onClick={() => onSelectionChange(startCombine(selection))}>
-            Combine…
-          </button>
+          {!quest && (
+            <button type="button" className={small} disabled={inCombat} onClick={() => onSelectionChange(startCombine(selection))}>
+              Combine…
+            </button>
+          )}
           <button type="button" className={small} onClick={() => onSelectionChange(startMove(selection))}>
             Move
           </button>
-          {!inCombat && (
+          {!inCombat && !quest && (
             <button
               type="button"
               className={`${small} ml-auto`}

@@ -1,12 +1,11 @@
-import type { Character, ClientPlayerAction, CombatState, Item, Player } from '@adventure/shared'
-import { useState } from 'react'
+import type { Character, ClientPlayerAction, CombatState, Item } from '@adventure/shared'
+import { useState, type ReactNode } from 'react'
 import type { AttackWeapon, OrderEntry } from '../../lib/combat'
 import { consumeVerb } from '../../lib/hotbarSelection'
 import { HpBar } from './HpBar'
 
 interface Props {
   combat: CombatState
-  player: Player
   enemies: Character[]
   order: OrderEntry[]
   target: Character | null
@@ -20,19 +19,21 @@ interface Props {
   onAction: (action: ClientPlayerAction) => void
   /** Drop the hotbar selection (Attack goes back to the best weapon). */
   onClearWeapon?: () => void
+  /** The journal button (M11), at the end of the header. */
+  journal?: ReactNode
 }
 
 const big =
   'inline-flex min-h-12 flex-col items-center justify-center rounded-xl px-2 text-sm font-semibold leading-tight shadow focus:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50'
 
 /**
- * Combat controls in the story sheet (M6), mobile first: round and turn order, the player's HP,
- * enemy target cards (tap one, or tap the enemy in the scene), what Attack will swing (the
+ * Combat controls in the story sheet (M6), mobile first: round and turn order (the player's HP is
+ * in the header only, M11), enemy target cards (tap one, or tap the enemy in the scene), what Attack will swing (the
  * selected hotbar item, else the best weapon) and four big buttons: Attack, Defend, Use item
  * (healing), Flee. Every button is a direct `playerAction` (no storyteller call); typed text
  * still works as a creative combat action.
  */
-export function CombatControls({ combat, player, enemies, order, target, onTarget, weapon, healing, selectedHealing, busy, onAction, onClearWeapon }: Props) {
+export function CombatControls({ combat, enemies, order, target, onTarget, weapon, healing, selectedHealing, busy, onAction, onClearWeapon, journal }: Props) {
   const [picking, setPicking] = useState(false)
   const useTarget = selectedHealing ?? (healing.length === 1 ? healing[0]! : null)
   const useLabel = useTarget ? `${consumeVerb(useTarget)} ${useTarget.name}` : 'Use item'
@@ -52,13 +53,7 @@ export function CombatControls({ combat, player, enemies, order, target, onTarge
         <span className={`font-semibold ${busy ? 'text-slate-300' : 'text-amber-200'}`} role="status">
           {busy ? 'Enemies act…' : 'Your turn'}
         </span>
-        <span className="ml-auto flex min-w-0 items-center gap-1.5" aria-label={`Your health ${player.stats.hp} of ${player.stats.maxHp}`}>
-          <span className="text-slate-300">You</span>
-          <HpBar hp={player.stats.hp} maxHp={player.stats.maxHp} className="w-16 sm:w-24" />
-          <span className="tabular-nums text-slate-100">
-            {player.stats.hp}/{player.stats.maxHp}
-          </span>
-        </span>
+        {journal && <span className="ml-auto">{journal}</span>}
       </header>
 
       <ol className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px] text-slate-400" aria-label="Turn order">

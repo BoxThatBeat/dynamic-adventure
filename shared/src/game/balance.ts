@@ -231,6 +231,47 @@ export const COMBAT = {
   maxEnemyTurnsPerCall: 12,
 } as const
 
+// ---------------------------------------------------------------- objectives (M11)
+
+/** Gates in each act's milestone of the primary objective (extra proposed gates are dropped). */
+export const PRIMARY_GATES_PER_ACT = 2
+/** Gates a side objective must have. */
+export const SECONDARY_GATES = { min: 1, max: 2 } as const
+/** Side objectives active at once; propose_objective is refused above this. */
+export const MAX_ACTIVE_SECONDARIES = 3
+/** All objectives an adventure keeps (primary + every side objective ever accepted). */
+export const MAX_OBJECTIVES = 16
+/** "Keep X alive" conditions on one objective. */
+export const MAX_FAIL_CONDITIONS = 2
+
+/**
+ * Debts: things an active objective needs that the storyteller has not put in the story yet.
+ * Each has a due turn (shown to the storyteller); from the due turn the context says "overdue",
+ * and `graceTurns` later the engine places it itself at the start of a turn (current room, or a
+ * neighbour). A debt never fails the player: if even the engine cannot place it, the step is waived.
+ */
+export const DEBT = {
+  /** Turns into the act by which the primary's current-milestone things must exist. */
+  primaryDueTurns: { 1: 5, 2: 6, 3: 3 } as Record<Act, number>,
+  /** Turns after a side objective was accepted. */
+  secondaryDueTurns: 4,
+  /** Turns past the due turn before the engine places the thing itself. */
+  graceTurns: 2,
+} as const
+
+/**
+ * Stall counter: story turns without progress on the primary's current milestone. From `hintAfter`
+ * the storyteller is told to give a clear hint; from `easeAfter` to lower a barrier, and skill
+ * checks are one difficulty step easier until progress is made.
+ */
+export const STALL = { hintAfter: 4, easeAfter: 7 } as const
+
+/**
+ * Rush counter: a milestone finished in fewer than `fraction` × the act's minimum turns raises
+ * tension by `tension` (the context then asks for a complication before the act may move on).
+ */
+export const RUSH = { fraction: 0.5, tension: 10 } as const
+
 export interface ActPacing {
   /** Turns spent in the act before advance_act is accepted. */
   minTurns: number

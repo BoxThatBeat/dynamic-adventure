@@ -101,7 +101,8 @@ describe('PlayerPanel', () => {
     }
     const onSuggest = vi.fn<(t: string) => void>()
     render(<PlayerPanel adventure={adv} room={room} disabled={false} onSuggest={onSuggest} />)
-    expect(screen.getByLabelText('Health 14 of 20')).toBeInTheDocument()
+    // M11: health is shown once, in the header, not here.
+    expect(screen.queryByLabelText(/health/i)).toBeNull()
     expect(screen.getByText('10 gold')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'North' }))
     expect(onSuggest).toHaveBeenCalledWith('go north')
@@ -147,7 +148,7 @@ describe('DiceResults (M6 fight log)', () => {
       { type: 'defended', summary: '', bonus: 2 } as never,
       { type: 'character_defeated', summary: '', characterId: 'char-5-ghoul', name: 'Ghoul', droppedItemIds: ['item-9-fang'] },
       { type: 'combat_ended', summary: '', outcome: 'victory', enemyIds: ['char-5-ghoul'] },
-      { type: 'player_died', summary: '', deaths: 1, livesLeft: 2, cause: 'Ghoul' },
+      { type: 'player_died', summary: '', deaths: 1, livesLeft: 2, cause: 'Ghoul', kind: 'died' },
       { type: 'checkpoint_restored', summary: '', roomId: 'room-1-square', hp: 20 },
     ]
     render(<DiceResults events={events} nameOf={nameOf} />)

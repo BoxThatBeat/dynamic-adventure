@@ -5,6 +5,7 @@ import {
   combineText,
   imageRequestsOf,
   newRecipe,
+  protectedItems,
   recipePairKey,
   usableRecipe,
   type AdventureDoc,
@@ -65,6 +66,10 @@ export const craftItems = playerCallable<CraftItemsResponse>(
       const b = hotbarItem(world, input.itemIdB)
       if (!a || !b) return { done: rejected('Both items must be in your hotbar.') }
       if (world.adventure.combat) return { done: rejected('There is no time to tinker in the middle of a fight.') }
+      // M11: a quest item is never a crafting input (the engine refuses it too; this saves the model call).
+      const guards = protectedItems(world.adventure)
+      const needed = [a, b].find((it) => guards.has(it.id))
+      if (needed) return { done: rejected(`${needed.name} is needed for the quest "${guards.get(needed.id)!.title}"; it cannot be given up, used up or lost`) }
       const key = recipePairKey(a.name, b.name)
       const recipe = usableRecipe((await tx.get(refs.recipe(key))).data())
       if (recipe) return { done: await applyRecipe(tx, { ...base, doc, world, recipe, cached: true, store: false, nowMs: startedAtMs }) }

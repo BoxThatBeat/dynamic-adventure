@@ -81,11 +81,9 @@ describe('display and play settings take effect (M9)', () => {
     }
   })
 
-  it('show tension: the bars and the spoken tension word are hidden when off', () => {
+  it('no tension display (M11): no bars and no tension words, whatever the stored settings say', () => {
     const adv = adventureDoc({ act: 2, turn: 12, actStartedTurn: 8, tension: 62 })
-    const { rerender } = render(withSettings(<ProgressCue adventure={adv} />, DEFAULT_SETTINGS))
-    expect(screen.getByTestId('progress-cue').querySelector('[data-tension]')).not.toBeNull()
-    rerender(withSettings(<ProgressCue adventure={adv} />, settingsWith({ display: { showTension: false } })))
+    render(withSettings(<ProgressCue adventure={adv} />, DEFAULT_SETTINGS))
     expect(screen.getByTestId('progress-cue').querySelector('[data-tension]')).toBeNull()
     expect(screen.getByTestId('progress-cue').getAttribute('aria-label')).not.toMatch(/Tension/)
   })
