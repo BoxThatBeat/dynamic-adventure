@@ -345,7 +345,7 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
   speak(ctx, { characterId, line, emotion, toCharacterId }) {
     const c = requirePresent(ctx, characterId)
     const fx = trustEffects(c.trust, c.hostile)
-    const said = text(ctx, line, TEXT_LIMITS.line, 'line').trim()
+    const said = spokenWords(text(ctx, line, TEXT_LIMITS.line, 'line'))
     if (!said) reject('invalid_args', 'the line is empty')
     let to: Character | null = null
     if (toCharacterId && toCharacterId !== PLAYER_ID) {
@@ -808,6 +808,25 @@ export function applyPlayerAction(world: World, action: PlayerAction, opts: Engi
 }
 
 /**
+ * A speech-bubble line without stage directions. The real model wrote lines like
+ * "*Muttering in his sleep* ...the tide is turning... zzz..." (2026-12-06): the bubble showed the
+ * asterisks and the voice would read the direction aloud. Falls back to the raw line if nothing
+ * else is left.
+ */
+export function spokenWords(line: string): string {
+  const raw = line.trim()
+  const cleaned = raw
+    .replace(/\*[^*\n]{1,120}\*/g, ' ')
+    .replace(/\s+([,.!?…])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : raw
+}
+
+/** Reason on the tension_changed event of the automatic per-turn rise (the narrator skips it). */
+export const AUTO_TENSION_REASON = 'time passes'
+
+/**
  * Begin a story turn: increments the turn counter, adds per-turn tension and forces the next
  * act if the current one has run too long. Call before `applyToolCalls` for each player
  * input (or use `runTurn`).
@@ -817,7 +836,7 @@ export function startTurn(world: World, opts: EngineOptions): Resolution {
   const outcome = runOne(ctx, 0, 'start_turn', () => {
     ctx.adv.turn += 1
     ctx.emit({ type: 'turn_started', summary: `Turn ${ctx.adv.turn} (act ${ctx.adv.act}).`, turn: ctx.adv.turn, act: ctx.adv.act })
-    ctx.addTension(PACING.tensionPerTurn, 'time passes')
+    ctx.addTension(PACING.tensionPerTurn, AUTO_TENSION_REASON)
     ctx.flushTension()
     if (ctx.adv.act < 3 && turnsInAct(ctx.adv) >= PACING.acts[ctx.adv.act].forceAfterTurns) {
       advanceAct(ctx, 'the act ran out of time', true)

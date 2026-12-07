@@ -1,4 +1,5 @@
 import {
+  AUTO_TENSION_REASON,
   MAX_DEATHS,
   PACING,
   PLAYER_ID,
@@ -322,7 +323,15 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
  */
 export function narratableEvents(events: readonly ResolvedEvent[]): ResolvedEvent[] {
   return events.filter(
-    (e) => e.type !== 'image_requested' && e.type !== 'turn_started' && e.type !== 'checkpoint_taken' && e.type !== 'character_spoke' && e.type !== 'memory_updated',
+    (e) =>
+      e.type !== 'image_requested' &&
+      e.type !== 'turn_started' &&
+      e.type !== 'checkpoint_taken' &&
+      e.type !== 'character_spoke' &&
+      e.type !== 'memory_updated' &&
+      // The automatic per-turn rise is bookkeeping: shown to the real narrator it came back as
+      // "nothing changes, save for the slow passage of time" at the end of every turn.
+      !(e.type === 'tension_changed' && e.reason === AUTO_TENSION_REASON),
   )
 }
 

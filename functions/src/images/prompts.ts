@@ -35,10 +35,24 @@ export function backgroundPrompt(doc: Pick<AssetDoc, 'prompt' | 'artStyle' | 'or
   )
 }
 
+/**
+ * Model-written subject text sometimes names its own backdrop ("isolated on white", seen from the
+ * real crafting call), which would fight the flat key colour. Drop such phrases.
+ */
+export function withoutBackdrop(text: string): string {
+  const adj = '(?:plain|solid|pure|simple|clean|blank|neutral|flat)\\s+'
+  const colour = '(?:white|black|grey|gray|transparent|neutral|plain|dark|light|clear)'
+  return text
+    .replace(new RegExp(`[,;]?\\s*isolated\\s+(?:on|against)\\s+(?:an?\\s+)?(?:${adj})?${colour}(?:\\s+(?:background|backdrop))?\\b`, 'gi'), '')
+    .replace(new RegExp(`[,;]?\\s*(?:on|against|with)\\s+(?:an?\\s+)?(?:${adj})?${colour}\\s+(?:background|backdrop)\\b`, 'gi'), '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 export function spritePrompt(doc: Pick<AssetDoc, 'prompt' | 'artStyle'>, key: KeyColor): string {
   return (
     sentence(doc.artStyle) +
-    `A single full-body game character: ${sentence(doc.prompt)}` +
+    `A single full-body game character: ${sentence(withoutBackdrop(doc.prompt))}` +
     'Standing pose, facing the viewer in a slight three-quarter view, the whole figure visible from the top of the head to the feet, ' +
     'centred, with a small empty margin on every side. ' +
     keyBackground(key, 'character')
@@ -48,7 +62,7 @@ export function spritePrompt(doc: Pick<AssetDoc, 'prompt' | 'artStyle'>, key: Ke
 export function iconPrompt(doc: Pick<AssetDoc, 'prompt' | 'artStyle'>, key: KeyColor): string {
   return (
     sentence(doc.artStyle) +
-    `A single inventory item icon for a game: ${sentence(doc.prompt)}` +
+    `A single inventory item icon for a game: ${sentence(withoutBackdrop(doc.prompt))}` +
     'One object only, shown whole at a slight angle, centred and filling about 80% of the square, no hands, no people. ' +
     keyBackground(key, 'object')
   )

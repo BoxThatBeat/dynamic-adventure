@@ -10,6 +10,7 @@ import {
   memoryDue,
   naiveMemorySummary,
   noteEncounters,
+  spokenWords,
   remapRect,
   trustChangeSummary,
   type ResolvedEvent,
@@ -24,6 +25,15 @@ function twoCharacters(): { world: World; a: string; b: string } {
 }
 
 describe('speech (M4)', () => {
+  it('strips stage directions from spoken lines (seen from the real model)', () => {
+    expect(spokenWords('*Muttering in his sleep* ...the tide is turning... zzz...')).toBe('...the tide is turning... zzz...')
+    expect(spokenWords('Fine. *sighs* Take it.')).toBe('Fine. Take it.')
+    expect(spokenWords('*nods*')).toBe('*nods*') // nothing else left: keep the raw line
+    const { world, a } = twoCharacters()
+    const r = ok(world, [{ name: 'speak', args: { characterId: a, line: '*yawns* Who goes there?' } }])
+    expect(r.events.find((e) => e.type === 'character_spoke')).toMatchObject({ line: 'Who goes there?' })
+  })
+
   it('records who is addressed; a missing addressee falls back to the player', () => {
     const { world, a, b } = twoCharacters()
     const r = ok(world, [

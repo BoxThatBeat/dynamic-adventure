@@ -10,6 +10,7 @@ import {
 } from '@adventure/shared'
 import { z } from 'zod'
 import type { GeminiProvider, Message } from '../gemini'
+import { STORY_MODEL_BUDGET_MS } from '../config/limits'
 import { MODELS } from '../config/models'
 import { StorytellerError, TAGS, callModel } from './pipeline'
 import { PRESET_STYLES, sanitizeUntrusted } from './prompts'
@@ -44,7 +45,7 @@ game. Reply with JSON matching the schema.
 - If they cannot sensibly be combined (a song and a sword, two coins), set combinable false, leave result out, and give a
   short in-world reason (e.g. "The coin has nothing to hold on to.").
 - result.name: at most 4 words. description: 1-2 sentences. spritePrompt: what the object looks like on its own (shape,
-  material, colour), no background, no people, no text.
+  material, colour), no people, no text, and no background or backdrop colour (the game adds its own).
 - result.class: weapon (fights), tool (does a job, may give armour), consumable (used up; heal and uses), key (opens
   something), misc. tags: the physical properties of the new object, from this closed list only: ${ITEM_TAGS.join(', ')}.
   Tags matter: later skill checks reward items whose tags fit the task, so carry over the inputs' relevant tags.
@@ -109,7 +110,7 @@ export async function proposeRecipe(
   const messages: Message[] = [{ role: 'user', parts: [{ text: craftUserPrompt(a, b) }] }]
   let lastError = 'no reply'
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await callModel(gemini, { model: MODELS.textLite, system, messages, responseJsonSchema: RECIPE_JSON_SCHEMA, temperature: 0.7, maxOutputTokens: 800, tag: TAGS.craft })
+    const res = await callModel(gemini, { model: MODELS.textLite, system, messages, responseJsonSchema: RECIPE_JSON_SCHEMA, temperature: 0.7, maxOutputTokens: 800, timeoutMs: STORY_MODEL_BUDGET_MS / 2, tag: TAGS.craft })
     const parsed = parseRecipeReply(res.text)
     if (parsed.ok) return parsed.value
     lastError = parsed.error

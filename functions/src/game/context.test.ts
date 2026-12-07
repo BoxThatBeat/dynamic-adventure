@@ -86,4 +86,12 @@ describe('turn context builder', () => {
     expect(fallbackNarration([], [])).toBe('Nothing much happens.')
     expect(fallbackNarration([], ['locked'])).toContain("That didn't work: locked.")
   })
+
+  it('narrator context leaves out the automatic per-turn tension rise', () => {
+    const started = startTurn(demoWorld(), { orientation: 'portrait' })
+    expect(started.events.some((e) => e.type === 'tension_changed')).toBe(true)
+    const ctx = buildNarratorContext({ world: started.world, input: 'wait', events: started.events, refusals: [] })
+    expect(ctx).not.toMatch(/time passes|Tension/)
+    expect(ctx).toContain('- Nothing changed.')
+  })
 })

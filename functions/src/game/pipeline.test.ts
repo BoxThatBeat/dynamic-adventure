@@ -104,9 +104,35 @@ describe('runStoryTurn', () => {
     expect((mock.calls.text[2]!.messages[0]!.parts[0] as { text: string }).text).toContain(refusals[0]!)
   })
 
+  it('does not tell the narrator about a refusal the storyteller then fixed (move → create_room → move)', () => {
+    const o = (index: number, name: string, status: 'accepted' | 'rejected', reason?: string) => ({ index, name, status, code: status === 'rejected' ? ('illegal_move' as const) : null, reason: reason ?? null, clamps: [], eventIndices: [] })
+    expect(storyRefusals([o(1, 'move', 'rejected', 'exit "up" is unexplored'), o(2, 'create_room', 'accepted'), o(3, 'move', 'accepted')] as never)).toEqual([])
+    expect(storyRefusals([o(1, 'move', 'rejected', 'the gate is locked'), o(2, 'speak', 'accepted')] as never)).toEqual(['the gate is locked'])
+  })
+
   it('throws StorytellerError when the orchestrator call fails (caller persists nothing)', async () => {
     mock.queueText(new Error('503 overloaded'))
     await expect(turn(demoWorld(), 'look')).rejects.toBeInstanceOf(StorytellerError)
+  })
+
+  it('keeps earlier rounds when a later orchestrator round fails (slow model), and narrates them', async () => {
+    mock.queueText(MockGemini.toolCalls([{ name: 'heal', args: { targetId: 'player', amount: 2, source: 'rest' } }]), new Error('Gemini call timed out'), MockGemini.textReply('You rest.'))
+    const r = await turn(demoWorld(), 'rest')
+    expect(r.resolution.outcomes.map((o) => o.name)).toContain('heal')
+    expect(r.narration).toBe('You rest.')
+    expect(r.rounds).toBe(1)
+  })
+
+  it('gives every model call a timeout inside the budget and skips later rounds when time is short', async () => {
+    mock.queueText(MockGemini.toolCalls([{ name: 'heal', args: { targetId: 'player', amount: 2, source: 'rest' } }]), MockGemini.textReply('You rest.'))
+    // Only 25 s left: round 1 runs (it must), round 2 would eat the narrator's reserve.
+    const r = await runStoryTurn(mock, { world: demoWorld(), input: 'rest', recent: [], orientation: 'portrait', deadlineMs: Date.now() + 25_000 })
+    expect(r.rounds).toBe(1)
+    const [orch, narr] = mock.calls.text as [TextRequest, TextRequest]
+    expect(orch.tag).toBe(TAGS.orchestrate)
+    expect(orch.timeoutMs).toBeGreaterThanOrEqual(5_000)
+    expect(narr.tag).toBe(TAGS.narrate)
+    expect(narr.timeoutMs).toBeLessThanOrEqual(25_000)
   })
 
   it('falls back to event summaries when the narrator fails, keeping the resolved results', async () => {

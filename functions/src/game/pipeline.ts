@@ -33,7 +33,7 @@ import {
   type World,
 } from '@adventure/shared'
 import { z } from 'zod'
-import { MAX_NARRATION_CHARS, MAX_TOOL_CALLS_PER_TURN, MAX_TOOL_ROUNDS } from '../config/limits'
+import { MAX_NARRATION_CHARS, MAX_TOOL_CALLS_PER_TURN, MAX_TOOL_ROUNDS, NARRATOR_RESERVE_MS, STORY_MODEL_BUDGET_MS } from '../config/limits'
 import { MODELS } from '../config/models'
 import type { GeminiProvider, Message, Part, TextRequest, TextResponse } from '../gemini'
 import { buildNarratorContext, buildTurnContext, fallbackNarration, resolveVia, type ResolvedVia } from './context'
@@ -84,7 +84,14 @@ export interface StoryTurnInput {
   nowMs?: number
   /** Paid picture edits the player's settings allow (M9 "Optional generation"); default all. */
   draw?: DrawOptions
+  /** Wall-clock ms by which every model call must be done; default now + STORY_MODEL_BUDGET_MS. */
+  deadlineMs?: number
 }
+
+/** Shortest time worth giving a model call; below it a later orchestrator round is skipped. */
+const MIN_CALL_MS = 10_000
+
+const timeLeft = (deadlineMs: number, reserveMs = 0) => Math.max(MIN_CALL_MS, deadlineMs - Date.now() - reserveMs)
 
 export type RecipeLookup = (pairKey: string) => Promise<Recipe | null>
 
@@ -121,7 +128,11 @@ const STORY_REFUSALS = new Set<CallOutcome['code']>([
 ])
 
 export function storyRefusals(outcomes: readonly CallOutcome[]): string[] {
-  return outcomes.filter((o) => o.status === 'rejected' && STORY_REFUSALS.has(o.code) && o.reason).map((o) => o.reason!)
+  // A refusal the storyteller then fixed itself (move into an unexplored exit → create_room →
+  // move again) is not a failure in the story; the real narrator told such a turn as "your boot
+  // slips ... nothing changes" although the player did arrive.
+  const fixed = (o: CallOutcome, i: number) => outcomes.slice(i + 1).some((later) => later.name === o.name && later.status !== 'rejected')
+  return outcomes.filter((o, i) => o.status === 'rejected' && STORY_REFUSALS.has(o.code) && o.reason && !fixed(o, i)).map((o) => o.reason!)
 }
 
 export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput): Promise<StoryTurnResult> {
@@ -140,10 +151,25 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
   let rounds = 0
   let droppedCalls = 0
   const crafting = new CraftResolver(turn.recipes ?? null, turn.nowMs ?? Date.now())
+  const deadline = turn.deadlineMs ?? Date.now() + STORY_MODEL_BUDGET_MS
+  // Later rounds stay on the model that answered round 1 (it may be the fallback).
+  let model: string | undefined
 
   for (let round = 0; round < MAX_TOOL_ROUNDS && current.adventure.status === 'active'; round++) {
-    const res = await callModel(gemini, { system, messages, tools, toolMode: 'auto', temperature: 0.8, tag: TAGS.orchestrate })
+    // Later rounds only while the narrator's share of the budget stays free.
+    if (round > 0 && deadline - Date.now() - NARRATOR_RESERVE_MS < MIN_CALL_MS) break
+    let res: TextResponse
+    try {
+      res = await callModel(gemini, { ...(model && { model }), system, messages, tools, toolMode: 'auto', temperature: 0.8, timeoutMs: timeLeft(deadline, NARRATOR_RESERVE_MS), tag: TAGS.orchestrate })
+    } catch (err) {
+      // Round 1 failing means nothing happened: the caller saves nothing and refunds the turn.
+      // A later round failing (slow model, timeout) keeps what earlier rounds already resolved.
+      if (round === 0) throw err
+      console.warn('orchestrator round failed; narrating what was already resolved', err)
+      break
+    }
     rounds++
+    model ??= res.model
     if (!res.functionCalls.length) break
     const applied = res.functionCalls.slice(0, budget)
     const dropped = res.functionCalls.slice(applied.length)
@@ -211,7 +237,10 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     current = noted.world
   }
   const due = memoryDue(current)
-  const [told, summaries] = await Promise.all([narrate(gemini, current, turn.input, acc, via, crafting.refusals, forcedEnding), summariseMemories(gemini, due)])
+  const [told, summaries] = await Promise.all([
+    narrate(gemini, current, turn.input, acc, via, crafting.refusals, forcedEnding, timeLeft(deadline)),
+    summariseMemories(gemini, due, timeLeft(deadline)),
+  ])
   if (summaries.length) {
     const r = applyToolCalls(
       current,
@@ -341,7 +370,7 @@ export function boundMemory(text: string): string {
  * One cheap text call per character: previous memory + encounter notes → new bounded memory.
  * Never throws; characters whose call failed keep their notes and are retried on a later turn.
  */
-export async function summariseMemories(gemini: GeminiProvider, characters: readonly Character[]): Promise<{ characterId: string; summary: string }[]> {
+export async function summariseMemories(gemini: GeminiProvider, characters: readonly Character[], timeoutMs?: number): Promise<{ characterId: string; summary: string }[]> {
   const results = await Promise.all(
     characters.map(async (c) => {
       try {
@@ -368,6 +397,7 @@ export async function summariseMemories(gemini: GeminiProvider, characters: read
           toolMode: 'none',
           temperature: 0.3,
           maxOutputTokens: 400,
+          ...(timeoutMs !== undefined && { timeoutMs }),
           tag: TAGS.memory,
         })
         const summary = boundMemory(res.text)
@@ -390,6 +420,7 @@ export async function narrate(
   via: ResolvedVia | null = null,
   extraRefusals: readonly string[] = [],
   forcedEnding = false,
+  timeoutMs?: number,
 ): Promise<{ narration: string; failed: boolean }> {
   const refusals = [...storyRefusals(resolution.outcomes), ...extraRefusals]
   try {
@@ -400,6 +431,7 @@ export async function narrate(
       temperature: 0.9,
       // The final turn's epilogue is longer than a normal turn (see epilogueBrief).
       maxOutputTokens: world.adventure.status === 'ended' ? 900 : 600,
+      ...(timeoutMs !== undefined && { timeoutMs }),
       tag: TAGS.narrate,
     })
     const text = res.text.trim()
@@ -456,8 +488,12 @@ export async function generateSetup(
   const system = setupSystemPrompt(preset, orientation)
   const messages: Message[] = [{ role: 'user', parts: [{ text: setupUserPrompt(premise) }] }]
   let lastError = 'no reply'
+  const deadline = Date.now() + STORY_MODEL_BUDGET_MS
+  let model: string | undefined
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await callModel(gemini, { system, messages, responseJsonSchema: SETUP_JSON_SCHEMA, temperature: 1, tag: TAGS.setup })
+    if (attempt > 0 && deadline - Date.now() < MIN_CALL_MS) break
+    const res = await callModel(gemini, { ...(model && { model }), system, messages, responseJsonSchema: SETUP_JSON_SCHEMA, temperature: 1, timeoutMs: timeLeft(deadline), tag: TAGS.setup })
+    model ??= res.model
     const parsed = parseSetupJson(res.text)
     if (parsed.ok) {
       const { opening, ...setup } = parsed.value

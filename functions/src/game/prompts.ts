@@ -96,6 +96,14 @@ export function hotspotGuidance(orientation: Orientation): string {
 
 // ---------------------------------------------------------------- setup (createAdventure)
 
+/**
+ * The art style and framing are added by code (fixed per preset, and per orientation: the same
+ * backgroundPrompt is drawn as 9:16 and 16:9). The first real-model run wrote "digital painting,
+ * dramatic atmospheric lighting, portrait orientation" into it, which fights both.
+ */
+export const BACKGROUND_PROMPT_RULE =
+  'Do not name an art style, medium, camera, aspect ratio or orientation (the game adds its own).'
+
 export function setupSystemPrompt(preset: Preset, orientation: Orientation = 'landscape'): string {
   const style = PRESET_STYLES[preset]
   return `You design the opening of a short interactive text-and-picture adventure (about 25-40 player turns) in the
@@ -107,7 +115,7 @@ Return JSON matching the given schema:
   climax and resolution. Each act has a title, a 1-3 sentence summary, a concrete goal the player can achieve, and 2-4
   beats (short possible story moments, not a fixed script).
 - firstRoom: where the story starts. A vivid but short description (2-4 sentences). backgroundPrompt describes the
-  scene visually with no people or creatures in it. Give 2-3 exits with short slug ids (e.g. "north", "cellar-door")
+  scene visually with no people or creatures in it: only what is there and where. ${BACKGROUND_PROMPT_RULE} Give 2-3 exits with short slug ids (e.g. "north", "cellar-door")
   and labels; at most one may be locked. 2-3 hotspots: interactable things painted into the background (a lever, a
   notice board, a loose stone; ids are slugs, labels short nouns like "rusty lever"), mentioned in backgroundPrompt so
   they are actually drawn. Up to 2 groundItems.
@@ -175,6 +183,8 @@ You never decide the result of a risky action yourself:
   attack.
 - Use the exact ids from the state (exits, characters, items). New things get ids from the function responses.
 - To go somewhere new: create_room behind an unexplored exit, then move through that exit. To revisit, just move.
+  Only when the player asks to go there: looking, searching and talking happen where the player already is.
+  Only characters listed as present here can speak or be spoken to.
 - Characters only speak through speak: one short line (1-2 sentences) per character per turn, in their own voice,
   shown to the player as a speech bubble over that character. When several characters react, each may speak once.
   When the input says the player is addressing a character directly, that character should answer (unless they
@@ -295,9 +305,11 @@ export interface MemoryPromptInput {
   notes: readonly string[]
 }
 
+const stripEnd = (t: string) => t.trim().replace(/[.!\s]+$/u, '')
+
 export function memoryUserPrompt(c: MemoryPromptInput): string {
   return [
-    `Character: ${c.name}. Personality: ${c.personality || 'unknown'}. Goal: ${c.goal || 'unknown'}. Feels ${c.attitude.toLowerCase()} toward the player.`,
+    `Character: ${c.name}. Personality: ${stripEnd(c.personality) || 'unknown'}. Goal: ${stripEnd(c.goal) || 'unknown'}. Feels ${c.attitude.toLowerCase()} toward the player.`,
     '',
     `Previous memory: ${c.memory.trim() || '(none: this was their first meeting)'}`,
     '',

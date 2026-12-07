@@ -24,6 +24,17 @@ export const TURN_LOCK_TTL_MS = 150_000
 /** Function timeout for LLM callables; must stay below TURN_LOCK_TTL_MS. */
 export const LLM_CALLABLE_TIMEOUT_SECONDS = 120
 
+/**
+ * Model time one story turn or new adventure may use, so the callable always answers (with a
+ * clean error and a refund, or with what was already resolved) before LLM_CALLABLE_TIMEOUT_SECONDS
+ * kills it mid-call. The first real-model run (2026-12-06, an unbilled key) saw gemini-3.8-flash
+ * take 197 s for the setup and 246 s for one orchestrator round.
+ */
+export const STORY_MODEL_BUDGET_MS = 100_000
+
+/** Of that budget, kept for the narrator: later orchestrator rounds are skipped to leave it. */
+export const NARRATOR_RESERVE_MS = 20_000
+
 /** Hard cap on narration stored per turn. */
 export const MAX_NARRATION_CHARS = 4000
 
