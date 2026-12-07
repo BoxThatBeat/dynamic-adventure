@@ -17,12 +17,13 @@ did, and a finished story becomes a postcard you can share.
 1. [Architecture](#architecture)
 2. [Local setup](#local-setup)
 3. [Playing on the emulators (demo storyteller)](#playing-on-the-emulators-demo-storyteller)
-4. [Tests](#tests)
-5. [Configuration](#configuration)
-6. [Costs](#costs)
-7. [First deploy checklist](#first-deploy-checklist)
-8. [Live smoke test](#live-smoke-test)
-9. [Never verified against the real API](#never-verified-against-the-real-api)
+4. [Access control (guest list)](#access-control-guest-list)
+5. [Tests](#tests)
+6. [Configuration](#configuration)
+7. [Costs](#costs)
+8. [First deploy checklist](#first-deploy-checklist)
+9. [Live smoke test](#live-smoke-test)
+10. [Never verified against the real API](#never-verified-against-the-real-api)
 
 ## Architecture
 
@@ -35,9 +36,11 @@ tests/rules/    Firestore and Storage security rules tests (emulator)
 ```
 
 **Clients never write to Firestore or Storage.** Every change goes through a callable function; the security rules only
-allow reads of your own adventures, shared assets/recipes and your own settings doc. A turn works like this:
+allow reads of your own adventures, shared assets/recipes and your own settings doc, and only for players on the
+[guest list](#access-control-guest-list). A turn works like this:
 
-1. The client calls `takeTurn({ adventureId, expectedTurn, input })`. The server checks the per-player rate limit, then
+1. The client calls `takeTurn({ adventureId, expectedTurn, input })`. The server checks the guest list, then the
+   per-player rate limit, then
    takes a lock on the adventure (one turn at a time; a lock older than 150 s is treated as abandoned) and counts the
    turn against the daily quota.
 2. The orchestrator (`functions/src/game/pipeline.ts`) asks the text model for tool calls (move, spawn, speak, attack,
@@ -112,6 +115,84 @@ Spoken lines play as short beeps (one per word, pitch from the voice name) once 
 `trade` brings Pedlar Quill (a merchant, so he always gets a theme): his tune starts a second or two later, plays twice and
 fades; walk away and back to hear it again.
 
+## Access control (guest list)
+
+The game is **invite-only**. Only Google accounts whose email address is on the guest list (the allowlist) can play; anyone
+else who signs in sees a "You're not on the guest list" screen showing the account they used, with **Check again**,
+**Sign in with a different account** and **Sign out**, and nothing else (no game screens, no Firestore listeners, no other
+calls).
+
+**This is the only protection against strangers.** There is no global budget and no invite code. The per-player daily
+caps (turns, pictures, voice, themes; see [Costs](#costs)) still apply to every invited player, so the worst case is
+"number of invited players × the per-player daily worst case". Keep the list to people you trust with that.
+
+### How it works
+
+- The list is the Firestore collection **`allowlist`**: one document per address, with the **lower-cased email address as
+  the document id**. The document may be empty; the optional fields `note` (string, e.g. who they are) and `addedAtMs`
+  (number) are only for you.
+- The match is exact apart from letter case: `Player@Example.com` signs in fine with an entry `player@example.com`. Gmail
+  dots and `+tags` are **not** normalised, so `first.last@gmail.com` and `firstlast@gmail.com` are different entries; add
+  the address exactly as the person's Google account shows it (lower-cased).
+- **Server**: every callable except `ping` (a health check that does no work) is declared with `playerCallable`
+  (`functions/src/callables/player.ts`), which runs the one guard, `requirePlayer` (`functions/src/access/allowlist.ts`),
+  before anything else: before input parsing, rate-limit buckets or quota counters. The guard takes the email from the
+  verified ID token and requires `email_verified === true` and a Google sign-in (`firebase.sign_in_provider ==
+  'google.com'`); then `allowlist/{lower-cased email}` must exist. Otherwise the call fails with `permission-denied` and
+  `details.reason = 'not_invited'` (plus `details.denial`: `not_invited`, `email_unverified`, `wrong_provider` or
+  `no_email`). A stranger therefore costs one Firestore read per call and never gets a `users/{uid}` document.
+  `functions/src/callables/guard.test.ts` calls every exported callable as a stranger and fails if one gets through, so a
+  new callable cannot forget the check.
+- The client asks the `getAccess` callable once after sign-in (and on "Check again"); it answers `{ allowed, email,
+  reason }` without throwing. If any callable later answers `not_invited` (you removed someone while they were playing),
+  the client switches to the same screen.
+- **Firestore rules**: every client read (own adventures and their subcollections, own settings, `assets`, `recipes`,
+  `themes`) also requires a guest-list entry (`player()` in `firestore.rules`: verified Google sign-in plus `exists()` of
+  the entry). That costs one extra document read per request (per query or listener start, not per document returned).
+  A signed-in user may `get` only their own entry; nobody can list the collection or write it from a client. Storage
+  files under `assets/` stay public-read (unguessable hashed names, immutable, as before).
+- Background triggers (`generateAsset` on `assets/{hash}`, `generateTheme` on `themes/{hash}`) need no check: those
+  documents are only ever created by the guarded callables through the Admin SDK; the rules deny every client write.
+
+### Adding and removing people
+
+In the **Firebase console**: Firestore Database > Data > Start collection (first time) `allowlist` > Document ID = the
+address in lower case, e.g. `player@example.com` > Save (no fields needed; add a string field `note` if you like). To
+remove someone, delete their document.
+
+From the **terminal** (`scripts/allowlist.mjs`, Admin SDK with application-default credentials; run `gcloud auth
+application-default login` once, as an account with access to the project):
+
+```sh
+npm run allowlist -- add player@example.com friend@example.com --note "book club" --project dynamic-adventure
+npm run allowlist -- remove player@example.com --project dynamic-adventure
+npm run allowlist -- list --project dynamic-adventure
+```
+
+`--project` is required; the script never guesses (it does not read `.firebaserc` or gcloud's default project). Addresses
+are trimmed and lower-cased. With `FIRESTORE_EMULATOR_HOST` set it talks to the emulator instead, e.g.
+`FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm run allowlist -- list --project demo-dynamic-adventure`.
+
+**When changes take effect.** Adding someone works at once (refusals are never cached): they press "Check again". A
+removal blocks client reads at once (the rules read the list on every request) and callables within about **one minute**:
+each warm Functions instance caches a "yes" for 60 s (`ALLOWLIST_CACHE_TTL_MS` in `functions/src/access/allowlist.ts`).
+Listeners a removed player already has open may keep delivering updates until they reconnect; their next callable
+switches them to the guest-list screen, which closes everything.
+
+### On the emulators
+
+Zero setup by default: inside the Functions emulator (`FUNCTIONS_EMULATOR=true`) the guard is **bypassed**, and
+`getAccess` adds each player who signs in to the emulator's `allowlist` (note "Added automatically by the Functions
+emulator") so the Firestore rules, which cannot know they run in an emulator, let them read their games. Deployed
+functions always enforce; the switch below is read only inside the emulator.
+
+To test enforcement locally, start the emulators with `EMULATOR_ENFORCE_ALLOWLIST=true npm run emulators`, then add
+yourself with the script above (`--project demo-dynamic-adventure` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080`) or in the
+Emulator UI (http://localhost:4000/firestore). In enforce mode the emulator reads the list on every call (no cache), so
+removals show at once. Entries auto-added during an earlier bypass session still count: delete them, or restart the
+emulators (data is not persisted). `npm run test:e2e` always runs with enforcement on, and the integration and rules
+tests test it directly.
+
 ## Tests
 
 | Command | What it runs | Needs |
@@ -120,11 +201,14 @@ fades; walk away and back to hear it again.
 | `npm run lint` | oxlint, warnings fail | nothing |
 | `npm run build` | typecheck everything, Vite build, functions bundle | nothing |
 | `npm run test:rules` | Firestore and Storage security rules against the emulators | Java |
-| `npm run test:integration` | callables, triggers, quotas, caches, recovery against the emulators | Java |
+| `npm run test:integration` | callables, triggers, quotas, caches, recovery, the guest list and `npm run allowlist` against the emulators | Java |
 | `npm run test:e2e` | Playwright browser tests of the whole app against the emulators (see below) | Java, Chromium |
 
 Integration tests run with `RATE_LIMITS=off` (set in `functions/vitest.integration.config.ts`) except the tests that check
-the rate limits themselves.
+the rate limits themselves. They run outside the Functions emulator, so the guest list is enforced; the older suites admit
+every test player through a stand-in lookup (`functions/test/integration/setup.ts`, the token checks still run), and
+`allowlist.int.test.ts` uses the real Firestore list: strangers refused by every callable with nothing written, a listed
+player plays, removal blocks after the cache expires, and the script works against the emulator.
 
 ### Browser end-to-end tests
 
@@ -151,6 +235,7 @@ re-run against long-running emulators. Specs in `e2e/` (shared helpers in `e2e/f
 | Spec | Covers |
 |---|---|
 | `auth.spec.ts` | the sign-in screen gates every route; emulator Google popup sign-in, reload keeps you signed in, sign-out |
+| `access.spec.ts` | guest list: a stranger sees only the not-invited screen (their address, deep links blocked, only `getAccess` called, no Firestore listeners, no `users/{uid}` doc), "Check again" before and after being added, sign out, sign in with a different invited account, an address with capitals gets in, a player removed mid-session is switched to the screen |
 | `saves.spec.ts` | create (preset + premise), thumbnail, rename (cancel and save), resume, delete with confirmation; five saves disable "New adventure" until one is deleted |
 | `turns.spec.ts` | typed turn: pending state, log entry, input cleared, "Saved" then "Auto-saved", Enter to send, reload restores log/room/turn, hide/show log; offline banner and recovery; the server rate limit's message and Retry |
 | `scene.spec.ts` | background and sprite pictures from Storage; the phone rotated to landscape asks for and shows the landscape picture; speech bubbles from two speakers, Reply (addressee chip, "To …" in the log), dismiss, character card Examine; hidden hotspots via Look, hover (desktop) and tap-twice (phone) |
@@ -175,6 +260,13 @@ size; refill rates stay as in production, and deployed functions never see it. T
 Firestore emulator to get the real refusal. To run Playwright against emulators you started yourself, start them with
 `EMULATOR_RATE_LIMIT_BURST=1000 npm run emulators` and run `npx playwright test` (it still starts its own Vite on 5391).
 
+**Guest list.** `npm run test:e2e` also sets `EMULATOR_ENFORCE_ALLOWLIST=true` (read only inside the Functions
+emulator), so the suite runs with the allowlist enforced as in production. `Game.signIn()` in `e2e/fixtures.ts` writes
+`allowlist/{email}` into the Firestore emulator before each brand-new player signs in; the guest-list tests sign in
+without it. When running Playwright against emulators you started yourself, start them with
+`EMULATOR_ENFORCE_ALLOWLIST=true EMULATOR_RATE_LIMIT_BURST=1000 npm run emulators` (without the first variable the suite
+still passes, except the guest-list tests).
+
 **Chromium and NixOS.** Chromium only. On an ordinary machine or CI run `npx playwright install chromium` once (add
 `--with-deps` on a fresh Linux box). Playwright's downloaded browsers usually do not run on NixOS, so there the config uses
 the first `chromium` (or `chromium-browser` / `google-chrome-stable` / `google-chrome`) on `PATH` (e.g. from
@@ -198,6 +290,7 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Asset retries | `limits.ts` `MAX_ASSET_ATTEMPTS`, `ASSET_RETRY_COOLDOWN_MS`, `ASSET_CLAIM_TTL_MS` | 3 attempts, 6 h cooldown, 6 min stuck claim |
 | Game balance (HP, pacing, deaths, caps on scars/variants) | `shared/src/game/balance.ts` | see `.planning/NOTES-FOR-USER.md` |
 | Saves per player | `shared/src/config.ts` `MAX_SAVES` | 5 |
+| Guest list cache (how long a removed player may still call functions) | `functions/src/access/allowlist.ts` `ALLOWLIST_CACHE_TTL_MS` | 60 s per warm instance; refusals never cached |
 | Functions region, max instances | `shared/src/config.ts` `FUNCTIONS_REGION`, `functions/src/globalOptions.ts` | `us-central1`, 10 |
 | Music model, stored bitrate | `models.ts` `MODELS.music`, `MUSIC_OUTPUT` | `lyria-3-clip-preview`, 64 kbit/s mono MP3 (≈ 240 kB per 30 s) |
 | New themes per player per day | `limits.ts` `DAILY_MUSIC_LIMIT` | 10 (cache hits free) |
@@ -210,7 +303,8 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Hosting headers / CSP | `firebase.json` | see [CSP](#content-security-policy) |
 
 `GEMINI_PROVIDER=mock|real` overrides the provider choice (default: mock in the emulator, real when deployed).
-`RATE_LIMITS=off` disables the short-window limits (tests only).
+`RATE_LIMITS=off` disables the short-window limits (tests only). Emulator-only (read only when `FUNCTIONS_EMULATOR=true`):
+`EMULATOR_RATE_LIMIT_BURST` and `EMULATOR_ENFORCE_ALLOWLIST` (see [Access control](#on-the-emulators)).
 
 ### How a character's voice is chosen
 
@@ -260,6 +354,8 @@ List prices from https://aistudio.google.com/docs/pricing, checked 2026-12-06. N
 - Players can switch off wounded looks, room changes and character changes in Settings; those edits are then told in text
   and never drawn (the server enforces it), which only lowers the picture cost.
 - Text and TTS models have a free tier; image and music models do not.
+- These are **per invited player**. There is no global budget: the [guest list](#access-control-guest-list) is what keeps
+  strangers out, so the daily worst case is the number of people on it times the figures above.
 
 ## First deploy checklist
 
@@ -287,7 +383,16 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    Add any custom domain to `cors.json` first.
 5. **Budget alert**: Google Cloud console > Billing > Budgets & alerts: a monthly budget (e.g. $20) with email alerts at
    50/90/100 %. Budgets alert; they do not stop spending. The daily per-player caps above are the hard limits.
-6. Deploy everything (rules, indexes, functions, hosting; the predeploy steps build the web app and the functions bundle):
+6. **Add your own email to the guest list BEFORE deploying (or right after), or you will lock yourself out**: after the
+   deploy nobody, you included, can play until their address is in `allowlist`. Firestore must exist (step 2). Either in
+   the console (Firestore > Start collection `allowlist` > Document ID = your Google address in lower case, no fields) or:
+   ```sh
+   gcloud auth application-default login
+   npm run allowlist -- add you@example.com --note "owner" --project dynamic-adventure
+   ```
+   Add the friends you want to invite the same way (see [Access control](#access-control-guest-list)). The guest list is
+   the only thing that keeps strangers with a Google account from spending your money; there is no global budget.
+7. Deploy everything (rules, indexes, functions, hosting; the predeploy steps build the web app and the functions bundle):
    ```sh
    npm run build && npm test && npm run test:rules
    firebase deploy
@@ -299,13 +404,14 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    (signed-in read, no client writes); all are part of the same `firebase deploy`. Lyria uses the same `GEMINI_API_KEY`;
    check in AI Studio that `lyria-3-clip-preview` is available for the key's project (preview models can have tighter
    rate limits, shown only in the dashboard).
-7. Optional, **App Check** (not built in): it would make it harder for scripts outside the web app to call the
+8. Optional, **App Check** (not built in): it would make it harder for scripts outside the web app to call the
    functions. To add it: register the web app with reCAPTCHA Enterprise in the console's App Check page, call
-   `initializeAppCheck` in `src/firebase.ts`, and set `enforceAppCheck: true` on the callables. Every callable already
-   requires sign-in, a per-player rate limit and daily caps, so this is defence in depth, not a must.
-8. Optional: promote the report-only CSP (see above) and, on Safari with strict tracking prevention, set
+   `initializeAppCheck` in `src/firebase.ts`, and set `enforceAppCheck: true` on the callables (in
+   `functions/src/callables/player.ts` for all player callables at once). Every callable already requires sign-in, the
+   guest list, a per-player rate limit and daily caps, so this is defence in depth, not a must.
+9. Optional: promote the report-only CSP (see above) and, on Safari with strict tracking prevention, set
    `VITE_FIREBASE_AUTH_DOMAIN` to the Hosting domain so sign-in redirects stay first-party.
-9. Run the [live smoke test](#live-smoke-test).
+10. Run the [live smoke test](#live-smoke-test).
 
 Non-mutating validation that was done locally: `firebase.json` validates against the firebase-tools 15.34.1 schema, both
 predeploy builds succeed, the rules compile and pass their tests in the emulator. `firebase deploy --dry-run` needs a real
@@ -318,7 +424,9 @@ About 20 minutes, under a dollar. Keep the Functions logs open (`firebase functi
 errors after each step.
 
 1. Open `https://dynamic-adventure.web.app` on a phone and on a desktop. Sign in with Google (if the popup is blocked the
-   app falls back to a redirect).
+   app falls back to a redirect). You must be on the guest list (deploy checklist step 6). Also sign in once with a Google
+   account that is **not** on the list: you should see "You're not on the guest list" and nothing else; add it, press
+   "Check again" and it gets in; remove it again.
 2. Start a fantasy adventure with a short premise. Expect the opening room text within ~20 s and the room picture within
    ~30 s. **Checks the JSON-mode setup call and image generation.**
 3. Type a few turns: go somewhere, talk to someone ("hello"), search. **Checks function-calling rounds**, speech bubbles,

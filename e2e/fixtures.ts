@@ -98,26 +98,35 @@ export class Game {
     return this.hotbar.getByRole('button', { name: typeof name === 'string' ? new RegExp(`^${escapeRe(name)}`) : name })
   }
 
-  /** Sign in through the Auth emulator's fake Google account picker (a popup), as a brand-new user. */
-  async signIn(): Promise<void> {
+  /**
+   * Sign in through the Auth emulator's fake Google account picker (a popup), as a brand-new user.
+   * `npm run test:e2e` enforces the guest list (EMULATOR_ENFORCE_ALLOWLIST=true), so the address
+   * is put on it first unless `invited: false`. `email` overrides the player's address.
+   */
+  async signIn({ invited = true, email = this.email }: { invited?: boolean; email?: string } = {}): Promise<void> {
     const { page } = this
+    if (invited) await invite(email)
     if (!/^http/.test(page.url())) await page.goto('/')
     const button = page.getByRole('button', { name: 'Sign in with Google' })
     const popupPromise = page.waitForEvent('popup')
     await button.click()
-    const popup = await popupPromise
+    await this.pickNewGoogleAccount(await popupPromise, email)
+    await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible({ timeout: 30_000 })
+  }
+
+  /** In the emulator's fake Google account picker: add a new account with this address. */
+  async pickNewGoogleAccount(popup: Page, email: string): Promise<void> {
     // The emulator's account picker wires its buttons up after load: a click that comes too
     // early does nothing, so click until the new-account form shows.
     await popup.waitForLoadState('load')
-    const email = popup.locator('#email-input')
+    const emailInput = popup.locator('#email-input')
     await expect(async () => {
-      if (!(await email.isVisible())) await popup.getByText('Add new account').click()
-      await expect(email).toBeVisible({ timeout: 1_000 })
+      if (!(await emailInput.isVisible())) await popup.getByText('Add new account').click()
+      await expect(emailInput).toBeVisible({ timeout: 1_000 })
     }).toPass({ timeout: 15_000 })
-    await email.fill(this.email)
+    await emailInput.fill(email)
     await popup.locator('#display-name-input').fill(this.name)
     await popup.getByRole('button', { name: /sign in with google/i }).click()
-    await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible({ timeout: 30_000 })
   }
 
   /** From the saves screen: create an adventure and wait for its opening. Returns its id. */
@@ -259,6 +268,28 @@ export async function patchFirestoreDoc(path: string, fields: Record<string, unk
   if (!res.ok) throw new Error(`Firestore emulator PATCH ${path}: ${res.status} ${await res.text()}`)
 }
 
+/** Put an address on the guest list (`allowlist/{lower-cased email}`) in the Firestore emulator. */
+export async function invite(email: string): Promise<void> {
+  await patchFirestoreDoc(`allowlist/${encodeURIComponent(email.trim().toLowerCase())}`, { note: { stringValue: 'e2e' } }, ['note'])
+}
+
+/** Take an address off the guest list in the Firestore emulator. */
+export async function uninvite(email: string): Promise<void> {
+  const res = await fetch(`${FIRESTORE_URL}/v1/projects/${PROJECT_ID}/databases/(default)/documents/allowlist/${encodeURIComponent(email.trim().toLowerCase())}`, {
+    method: 'DELETE',
+    headers: { Authorization: 'Bearer owner' },
+  })
+  if (!res.ok) throw new Error(`Firestore emulator DELETE allowlist/${email}: ${res.status} ${await res.text()}`)
+}
+
+/** Does this document exist in the Firestore emulator (read with the owner token, past the rules)? */
+export async function firestoreDocExists(path: string): Promise<boolean> {
+  const res = await fetch(`${FIRESTORE_URL}/v1/projects/${PROJECT_ID}/databases/(default)/documents/${path}`, { headers: { Authorization: 'Bearer owner' } })
+  if (res.status === 404) return false
+  if (!res.ok) throw new Error(`Firestore emulator GET ${path}: ${res.status} ${await res.text()}`)
+  return true
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -268,7 +299,7 @@ interface Fixtures {
   consoleErrors: { allow: (pattern: RegExp) => void }
   /** A not-yet-signed-in player on the sign-in screen. */
   anon: Game
-  /** A brand-new signed-in player on the saves screen. */
+  /** A brand-new signed-in player (on the guest list) on the saves screen. */
   game: Game
 }
 

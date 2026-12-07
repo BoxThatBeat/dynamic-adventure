@@ -49,6 +49,10 @@ const child = spawn(
       // about a second, so the per-player burst limits would otherwise trip during scripted play.
       // Refill rates stay as in production; the rate-limit test empties a bucket to see the real message.
       EMULATOR_RATE_LIMIT_BURST: process.env.EMULATOR_RATE_LIMIT_BURST ?? '1000',
+      // Emulator-only (functions/src/access/allowlist.ts allowlistMode): enforce the guest list as in
+      // production. Every test's player is put on the list before signing in (fixtures.ts signIn),
+      // except in the guest-list tests themselves.
+      EMULATOR_ENFORCE_ALLOWLIST: process.env.EMULATOR_ENFORCE_ALLOWLIST ?? 'true',
     },
   },
 )

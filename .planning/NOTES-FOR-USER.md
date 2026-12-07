@@ -10,6 +10,14 @@ Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm r
 2026-12-06) `npm run test:e2e`, a Playwright browser suite of the whole app on the emulators (README "Browser end-to-end
 tests").
 
+**The game is invite-only (since 2026-12-06).** Only Google accounts on the guest list can play: Firestore collection
+`allowlist`, one document per person whose **id is their email address in lower case** (e.g. `player@example.com`; the
+document can be empty, optional `note`). Add people in the console or with
+`npm run allowlist -- add player@example.com --project dynamic-adventure` (also `remove`, `list`). Strangers who sign in
+see a "You're not on the guest list" screen and cannot call anything that costs money. This is the only protection
+against strangers: there is no global budget, and the per-player daily caps apply to each invited player. Details:
+README "Access control (guest list)".
+
 ### (a) Before going live, in this order
 
 1. Firebase project `dynamic-adventure` on the **Blaze** plan.
@@ -19,12 +27,16 @@ tests").
    `firebase use dynamic-adventure && firebase functions:secrets:set GEMINI_API_KEY`.
 4. Bucket CORS for postcards: `gcloud storage buckets update gs://dynamic-adventure.firebasestorage.app --cors-file=cors.json`.
 5. A **budget alert** in Google Cloud Billing (alerts only; the per-player daily caps are the hard limits).
+5a. **Add your own email to the allowlist before deploying (or right after), or you will lock yourself out**: console >
+   Firestore > collection `allowlist` > document id = your Google address in lower case (no fields needed), or
+   `gcloud auth application-default login && npm run allowlist -- add you@example.com --project dynamic-adventure`.
+   Add the friends you are inviting the same way.
 6. `npm run build && npm test && npm run test:rules`, then `firebase deploy` (rules, functions, hosting; the predeploy
    steps build both bundles). Accept the Artifact Registry cleanup policy prompt.
    M9 added the `generateTheme` trigger, the `getAllowances` callable and a rules block for `themes`; the same deploy
    ships them. Check in AI Studio that `lyria-3-clip-preview` is available to the key (preview model, no free tier).
 7. Run the live smoke test in the README (about 20 minutes, under a dollar) with the Functions logs open; it now includes
-   a theme (step 5) and the settings screen (step 6).
+   a theme (step 5), the settings screen (step 6) and a sign-in with an account that is not on the guest list (step 1).
 8. Optional afterwards: App Check (not built; how-to in the README), promote the report-only CSP header in
    `firebase.json` once the console shows no CSP reports, set `VITE_FIREBASE_AUTH_DOMAIN` to the Hosting domain if Safari
    sign-in redirects misbehave.
@@ -90,7 +102,12 @@ No real Gemini call was ever made. Expect to tune these at the first live run:
 - Allies fighting on your side; enemies using carried items as weapons; a separate enemy-turn animation.
 - Hotspots on the other orientation are an estimate (no second model call).
 - The epilogue is read aloud only if narration voice is on.
-- `ping` (a health check that does no work) has no rate limit; a limit would cost a Firestore write per call.
+- `ping` (a health check that does no work) has no rate limit and no guest-list check; a limit would cost a Firestore
+  write per call. `getAccess` (the client's "am I invited?" question) has no rate limit either: it writes nothing and costs
+  one Firestore read per call.
+- A removed player's callables keep working for up to 60 s (per-instance cache), and Firestore listeners they already
+  have open may keep receiving updates until they reconnect (new reads are refused at once).
+- Storage files under `assets/` stay public-read for anyone with the (unguessable, hashed) URL, as before the guest list.
 - The enemy HP plates in a fight are 22 px tall (below the 24 px target guideline); the enemy sprite itself is the main,
   larger tap target.
 - Character voice pitch tags are a best guess until checked by ear.
@@ -488,3 +505,51 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
 - NixOS: the config uses the `chromium` on `PATH` (or `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`); elsewhere run
   `npx playwright install chromium` once.
 - Vite for the suite runs on port 5391 (not 5173); the run stops with a clear message if that port is taken.
+
+## Allowlist (2026-12-06, after the E2E suite)
+
+- **Why**: before this, any Google account could sign in and spend the owner's money on pictures, voices and music. The
+  owner asked for an email allowlist only: no invite codes, no global budget.
+- **Data**: `allowlist/{email lower-cased}`; document may be empty, optional `note` / `addedAtMs`. Exact match apart from
+  case: Gmail dots and `+tags` are deliberately **not** normalised (an entry admits exactly the address typed). Shared
+  helper `allowlistId` in `shared/src/firestore.ts`.
+- **Server guard, in one place**: `requirePlayer` in `functions/src/access/allowlist.ts` (token must carry `email`,
+  `email_verified === true`, `firebase.sign_in_provider == 'google.com'`, and the entry must exist), run by
+  `playerCallable` (`functions/src/callables/player.ts`), which every callable except `ping` and `getAccess` is now
+  declared with. It runs before input parsing, rate-limit buckets and quotas, so a stranger costs one read and never gets a
+  `users/{uid}` document. Refusal: `permission-denied`, `details.reason = 'not_invited'` (+ `details.denial`).
+  `functions/src/callables/guard.test.ts` calls every export of `functions/src/index.ts` as a stranger, so a callable
+  declared with plain `onCall` fails the unit tests.
+- **Cache**: positive answers cached 60 s per warm instance (`ALLOWLIST_CACHE_TTL_MS`), so a removal reaches callables
+  within about a minute; refusals are never cached, so a newly added person gets in on "Check again". No cache inside the
+  emulator.
+- **`getAccess` callable**: `{ allowed, email, reason }`, never throws for strangers, no rate limit, writes nothing in
+  production.
+- **Rules**: `allowlist/{email}`: a verified Google user may `get` only their own entry; no `list`, no writes. Every
+  existing client read (adventures + subcollections, settings, assets, recipes, themes) is now also gated on
+  `exists(allowlist/{token email lower-cased})`, so a removed player loses read access at once. Cost: one extra document
+  read per request (per query or listener start).
+- **Triggers** (`generateAsset`, `generateTheme`) have no check of their own: their documents are created only by the
+  guarded callables via the Admin SDK; rules deny all client writes (covered by the rules tests).
+- **Emulators**: the guard is bypassed inside the Functions emulator unless `EMULATOR_ENFORCE_ALLOWLIST=true` (read only
+  when `FUNCTIONS_EMULATOR=true`, like `EMULATOR_RATE_LIMIT_BURST`; production always enforces). Because rules cannot read
+  env vars, in bypass mode `getAccess` writes the signed-in player's entry into the emulator's `allowlist`, so
+  `npm run emulators` + `npm run dev:emulators` still need no setup. `npm run test:e2e` runs with enforcement on; the e2e
+  fixture writes each test player's entry before sign-in.
+- **Client**: `src/access/AccessGate.tsx` (inside `AuthGate`, asks `getAccess` once per account, renders the game only
+  when allowed), `src/access/NotInvitedScreen.tsx` (address, invite-only text, Check again, Sign in with a different
+  account, Sign out), `src/access/notInvited.ts` (every callable wrapper in `src/api.ts` reports a `not_invited` refusal,
+  which switches to the screen mid-session).
+- **Script**: `npm run allowlist -- add|remove|list ... --project <id>` (`scripts/allowlist.mjs`; Admin SDK from
+  `functions/node_modules`, application-default credentials, or the emulator when `FIRESTORE_EMULATOR_HOST` is set;
+  refuses to run without `--project` and refuses `demo-*` projects without the emulator). Never run against the real
+  project by the build agent.
+- **Tests**: guard unit tests (no email, unverified, wrong provider, not listed, listed, case-insensitive, Gmail dots not
+  normalised, removal after the cache TTL, emulator modes); the every-callable guard test; client tests for the gate and
+  screen; rules tests (own entry only, no list/write, case-insensitive, unverified/non-Google refused, stranger reads
+  nothing, removal takes access away); integration tests with enforcement on (stranger refused by all 11 guarded
+  callables with nothing written anywhere, listed player plays, removal blocks after the TTL, newly added gets in, the
+  script); Playwright `e2e/access.spec.ts` in both projects.
+- **Not verified live**: the real ID token's claims for Google sign-in on the real project (expected: `email`,
+  `email_verified: true`, `firebase.sign_in_provider: 'google.com'`, as in the Auth emulator), and rules `exists()` billing
+  on the real bill.
