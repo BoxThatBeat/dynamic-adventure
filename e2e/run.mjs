@@ -36,7 +36,9 @@ const pwCommand = ['npx', 'playwright', 'test', ...process.argv.slice(2)].map(qu
 
 const child = spawn(
   'firebase',
-  ['emulators:exec', '--only', 'auth,firestore,functions,storage', '--project', 'demo-dynamic-adventure', pwCommand],
+  // QUIET: the functions' own logs (one line per callable) would bury Playwright's report;
+  // set E2E_EMULATOR_LOGS=INFO to see them while debugging.
+  ['emulators:exec', '--only', 'auth,firestore,functions,storage', '--project', 'demo-dynamic-adventure', '--log-verbosity', process.env.E2E_EMULATOR_LOGS ?? 'QUIET', pwCommand],
   {
     cwd: root,
     stdio: 'inherit',

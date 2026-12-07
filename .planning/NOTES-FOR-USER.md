@@ -6,6 +6,10 @@ The game is complete through M9 (the last milestone) and has only ever run on th
 provider. The README (`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the
 short version. The per-milestone notes below are the history of decisions; notes that no longer apply are marked **(obsolete)**.
 
+Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm run test:integration` and (since
+2026-12-06) `npm run test:e2e`, a Playwright browser suite of the whole app on the emulators (README "Browser end-to-end
+tests").
+
 ### (a) Before going live, in this order
 
 1. Firebase project `dynamic-adventure` on the **Blaze** plan.
@@ -468,3 +472,19 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
   transaction lock — saves are now sent one at a time, merged, with a "Saving…" note; at large text the "always outlined"
   hotspot labels overlapped — they are now short and fit their box; "Horror-lite" overflowed its button on phones.
 
+## E2E suite (2026-12-06, after M9)
+
+- Committed Playwright browser tests in `e2e/` (`npm run test:e2e`; README "Browser end-to-end tests"): 20 tests, each run
+  in a **phone** project (390×844, touch) and a **desktop** project (1920×1080), 40 in all, about 3 minutes with 3
+  workers. They replace the throwaway per-milestone browser scripts and cover sign-in, saves (including the 5-slot
+  limit), the turn loop and auto-save, pictures and phone rotation, bubbles and Reply, hotspots, items and crafting,
+  combat, death, scars and changed looks, the ending and both postcard PNGs, voices, themes, every setting and reset,
+  offline and the rate-limit message. Not part of `npm test` (they need Java and a browser).
+- They run on the mock storyteller and mock pictures/sounds: they catch UI and flow regressions, not real model behaviour.
+- New emulator-only switch `EMULATOR_RATE_LIMIT_BURST` (read only when `FUNCTIONS_EMULATOR=true`): raises every
+  rate-limit bucket's burst so scripted play does not trip it; refill rates and production are unchanged.
+- App changes for stable selectors only (behaviour-neutral): `data-n` on log entries, `data-testid` on the step error
+  (`call-error`) and the action spinner line (`action-pending`).
+- NixOS: the config uses the `chromium` on `PATH` (or `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`); elsewhere run
+  `npx playwright install chromium` once.
+- Vite for the suite runs on port 5391 (not 5173); the run stops with a clear message if that port is taken.

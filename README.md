@@ -121,9 +121,65 @@ fades; walk away and back to hear it again.
 | `npm run build` | typecheck everything, Vite build, functions bundle | nothing |
 | `npm run test:rules` | Firestore and Storage security rules against the emulators | Java |
 | `npm run test:integration` | callables, triggers, quotas, caches, recovery against the emulators | Java |
+| `npm run test:e2e` | Playwright browser tests of the whole app against the emulators (see below) | Java, Chromium |
 
 Integration tests run with `RATE_LIMITS=off` (set in `functions/vitest.integration.config.ts`) except the tests that check
 the rate limits themselves.
+
+### Browser end-to-end tests
+
+`npm run test:e2e` drives the real app in headless Chromium, the way a player would, in two Playwright projects: **phone**
+(390×844, touch: taps) and **desktop** (1920×1080, mouse). It builds the functions, starts the auth, firestore, functions
+and storage emulators (demo project) with `firebase emulators:exec`, lets Playwright start the Vite dev server in emulator
+mode on port **5391** (never 5173, which `npm run dev` uses; set `E2E_PORT` to change it; the run stops at once with a
+clear message if the port is taken), runs the tests and always shuts everything down. It is not part of `npm test`.
+
+```sh
+npm run test:e2e                                   # everything, both projects (about 3 minutes)
+npm run test:e2e -- --project=desktop              # extra arguments go to Playwright
+npm run test:e2e -- e2e/items.spec.ts -g "combine"
+npm run test:e2e:headed                            # watch it in a browser window
+npm run test:e2e:ui                                # Playwright UI mode
+npx playwright show-report                         # HTML report of the last run
+```
+
+Failures keep a trace and a screenshot in `test-results/` (`npx playwright show-trace test-results/<test>/trace.zip`);
+passing tests keep nothing. Retries are off locally (a failure is a failure) and 1 on CI (`CI` set). Every test signs in
+a brand-new emulator user, so tests are independent and can run in parallel (3 workers; `E2E_WORKERS` overrides) or be
+re-run against long-running emulators. Specs in `e2e/` (shared helpers in `e2e/fixtures.ts`):
+
+| Spec | Covers |
+|---|---|
+| `auth.spec.ts` | the sign-in screen gates every route; emulator Google popup sign-in, reload keeps you signed in, sign-out |
+| `saves.spec.ts` | create (preset + premise), thumbnail, rename (cancel and save), resume, delete with confirmation; five saves disable "New adventure" until one is deleted |
+| `turns.spec.ts` | typed turn: pending state, log entry, input cleared, "Saved" then "Auto-saved", Enter to send, reload restores log/room/turn, hide/show log; offline banner and recovery; the server rate limit's message and Retry |
+| `scene.spec.ts` | background and sprite pictures from Storage; the phone rotated to landscape asks for and shows the landscape picture; speech bubbles from two speakers, Reply (addressee chip, "To …" in the log), dismiss, character card Examine; hidden hotspots via Look, hover (desktop) and tap-twice (phone) |
+| `items.spec.ts` | pick up, inspect (item panel), use on the hidden lever with a dice card, combine two items, drop with Keep/Drop confirmation, state after reload |
+| `combat.spec.ts` | a fight: Defend, drink the tonic, Attack until victory, take the loot; dying to the Pit Champion, "You fell", Get up, not shown again after reload; a burnt room and an armoured character still look that way after leaving, returning and reloading |
+| `ending.spec.ts` | play to the victory ending, end screen with stats, postcard downloaded in both shapes (PNG checked: 1080×1920 and 1920×1080), read-only finished story, Finished badge, View ending, postcard from the saves screen |
+| `audio.spec.ts` | voices: clip made (`speakLine`) and played after the first gesture, bubble play/stop, the off switch stops requests; themes: start on meeting Pedlar Quill, duck under a voice, play twice and stop, replay on the next meeting, off switch, nothing before the first tap after a reload, pause in the background |
+| `settings.spec.ts` | every setting saved to the account (checked after a reload with local storage cleared) and its effect in the game: text size, reduced motion, panel opacity, dice, tension, outlined hotspots, drop without asking, default world, no redraw with room/character changes off, volumes, mute, narration, background pause; Reset to defaults |
+
+A test also fails on any uncaught page error or unexpected console error.
+
+**What they prove, and what not.** The emulators run `MockGemini` with the deterministic demo storyteller, placeholder
+pictures, beeping voices and short mock tunes, so these tests catch UI and flow regressions (screens, controls, state
+on the server, pictures and sounds arriving) but say nothing about the real models' behaviour, story quality or the real
+image/voice/music output. Headless Chromium is silent: sound is checked through `HTMLMediaElement.play()` calls, `ended`
+events, `speakLine` calls and the audio engine's state (`window.__fyoaThemes`, emulator builds only).
+
+**Rate limits.** The demo storyteller answers in about a second, far faster than a person, so the per-player burst limits
+would trip during scripted play. `npm run test:e2e` sets `EMULATOR_RATE_LIMIT_BURST=1000`, which is read only inside the
+Functions emulator (`FUNCTIONS_EMULATOR=true`, `functions/src/game/rateLimit.ts` `effectiveRule`) and only raises the burst
+size; refill rates stay as in production, and deployed functions never see it. The rate-limit test empties a bucket in the
+Firestore emulator to get the real refusal. To run Playwright against emulators you started yourself, start them with
+`EMULATOR_RATE_LIMIT_BURST=1000 npm run emulators` and run `npx playwright test` (it still starts its own Vite on 5391).
+
+**Chromium and NixOS.** Chromium only. On an ordinary machine or CI run `npx playwright install chromium` once (add
+`--with-deps` on a fresh Linux box). Playwright's downloaded browsers usually do not run on NixOS, so there the config uses
+the first `chromium` (or `chromium-browser` / `google-chrome-stable` / `google-chrome`) on `PATH` (e.g. from
+home-manager). Anywhere, `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chromium` picks the browser explicitly
+(`e2e/env.ts`).
 
 ## Configuration
 
