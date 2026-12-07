@@ -27,7 +27,7 @@ export const ItemProposalSchema = z
     description: text(600, 'One or two sentences'),
     class: z.enum(ITEM_CLASSES),
     tags: z.array(ItemTagSchema).max(12).describe('Physical/magical properties used by skill checks and crafting'),
-    spritePrompt: text(600, 'Visual description of the item alone, for its icon'),
+    spritePrompt: text(600, 'Visual description of the item alone, for its icon (no background or backdrop colour)'),
     damage: DiceArgSchema.optional(),
     attackBonus: num('Bonus to attack rolls (weapons)').optional(),
     armor: num('Passive armour while carried').optional(),
@@ -79,7 +79,7 @@ export const TOOL_SCHEMAS = {
     fromExitId: id('Unexplored exit of the current room the new room attaches to'),
     name: text(60, 'Room name'),
     description: text(1000, 'What the room is like'),
-    backgroundPrompt: text(1000, 'Visual description for the background painting, no characters'),
+    backgroundPrompt: text(1000, 'What the place looks like, for its background painting: no characters, no art style or orientation'),
     exits: z.array(ExitProposalSchema).max(10).describe('Further exits (the way back is added automatically)'),
     hotspots: z
       .array(HotspotProposalSchema)
@@ -111,7 +111,7 @@ export const TOOL_SCHEMAS = {
   }),
   speak: z.object({
     characterId: id('Speaking character, present in the current room'),
-    line: text(400, 'What they say, in their voice: one or two short sentences (shown in a speech bubble)'),
+    line: text(400, 'Only the words they say, in their voice: one or two short sentences (shown in a speech bubble and read aloud). No actions, stage directions or *asterisks*: put the manner in emotion'),
     emotion: text(40, 'e.g. angry, amused, afraid').optional(),
     toCharacterId: z.string().max(80).optional().describe('Another present character being addressed; omit when speaking to the player'),
   }),
@@ -258,16 +258,41 @@ export interface ToolDeclaration {
   parameters: Record<string, unknown>
 }
 
-const SAFE_INT = Number.MAX_SAFE_INTEGER
+/**
+ * Keywords never sent to the model. Besides JSON-Schema noise ($schema, additionalProperties),
+ * this drops every value bound: in the first real-model run (2026-12-06) Gemini rejected the
+ * setup schema with 400 "The specified schema produces a constraint that has too many states
+ * for serving" (its constrained decoder compiles string lengths, number ranges and array limits
+ * into states; the error names exactly these). The bounds still apply: every reply and tool
+ * call is validated with the zod schema afterwards, and the engine clamps the numbers.
+ */
+const MODEL_SCHEMA_DROP = new Set([
+  '$schema',
+  'additionalProperties',
+  'minLength',
+  'maxLength',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'minItems',
+  'maxItems',
+  'pattern',
+  'format',
+])
 
-/** Strip JSON-Schema noise Gemini does not need ($schema, additionalProperties, safe-int bounds). */
+/** The JSON Schema sent to Gemini (tools, JSON mode): types, enums, required and descriptions only. */
 export function simplifyJsonSchema(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(simplifyJsonSchema)
   if (!node || typeof node !== 'object') return node
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-    if (key === '$schema' || key === 'additionalProperties') continue
-    if ((key === 'minimum' || key === 'maximum') && Math.abs(value as number) >= SAFE_INT) continue
+    // Inside `properties` the keys are field names (a field may be called "format"), not keywords.
+    if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+      out[key] = Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, simplifyJsonSchema(v)]))
+      continue
+    }
+    if (MODEL_SCHEMA_DROP.has(key)) continue
     out[key] = simplifyJsonSchema(value)
   }
   return out

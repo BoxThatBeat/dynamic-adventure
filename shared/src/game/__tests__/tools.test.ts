@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TOOL_NAMES, normalizeToolArgs, parseToolCall, toolDeclarations } from '../index'
+import { TOOL_NAMES, normalizeToolArgs, parseToolCall, simplifyJsonSchema, toolDeclarations } from '../index'
 
 const README_TOOLS = [
   'move',
@@ -34,10 +34,27 @@ describe('tool declarations', () => {
       expect(json).not.toContain('$schema')
       expect(json).not.toContain('additionalProperties')
       expect(json).not.toContain('9007199254740991')
+      // Value bounds make Gemini's constrained decoder refuse the schema ("too many states").
+      for (const kw of ['maxLength', 'minLength', 'minimum', 'maximum', 'maxItems', 'minItems']) expect(json).not.toContain(`"${kw}"`)
       expect(d.parameters).not.toHaveProperty('anyOf')
       expect(d.parameters).not.toHaveProperty('oneOf')
       expect(JSON.parse(json)).toEqual(d.parameters)
     }
+  })
+
+  it('drop value bounds but keep property names that look like keywords', () => {
+    expect(
+      simplifyJsonSchema({
+        type: 'object',
+        properties: { format: { type: 'string', maxLength: 5 }, n: { type: 'number', minimum: 0, maximum: 3 }, xs: { type: 'array', maxItems: 2, items: { type: 'string', enum: ['a'] } } },
+        required: ['format'],
+        additionalProperties: false,
+      }),
+    ).toEqual({
+      type: 'object',
+      properties: { format: { type: 'string' }, n: { type: 'number' }, xs: { type: 'array', items: { type: 'string', enum: ['a'] } } },
+      required: ['format'],
+    })
   })
 
   it('can be limited to a subset', () => {
