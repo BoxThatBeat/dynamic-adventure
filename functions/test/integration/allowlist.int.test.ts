@@ -146,6 +146,32 @@ describe('guest list, enforced', () => {
   })
 })
 
+describe('getAccess inside the Functions emulator', () => {
+  const saved = { emu: process.env.FUNCTIONS_EMULATOR, enforce: process.env.EMULATOR_ENFORCE_ALLOWLIST }
+  afterEach(() => {
+    for (const [key, value] of [['FUNCTIONS_EMULATOR', saved.emu], ['EMULATOR_ENFORCE_ALLOWLIST', saved.enforce]] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+
+  it('bypass (default): lets anyone in and adds them to the list, so the gated rules let them read (zero-setup local play)', async () => {
+    process.env.FUNCTIONS_EMULATOR = 'true'
+    delete process.env.EMULATOR_ENFORCE_ALLOWLIST
+    await expect(getAccess.run(asStranger({}))).resolves.toEqual({ allowed: true, email: 'stranger@example.com', reason: null })
+    expect((await db().doc('allowlist/stranger@example.com').get()).get('note')).toMatch(/Functions emulator/)
+    await expect(exported.getAllowances.run(asStranger({}))).resolves.toMatchObject({ turns: { used: 0 } })
+  })
+
+  it('EMULATOR_ENFORCE_ALLOWLIST=true: enforced like production, nothing added', async () => {
+    process.env.FUNCTIONS_EMULATOR = 'true'
+    process.env.EMULATOR_ENFORCE_ALLOWLIST = 'true'
+    await expect(getAccess.run(asStranger({}))).resolves.toMatchObject({ allowed: false, reason: 'not_invited' })
+    await expect(exported.getAllowances.run(asStranger({}))).rejects.toMatchObject({ details: { reason: 'not_invited' } })
+    expect(await allPaths()).toEqual([`allowlist/${PLAYER}`])
+  })
+})
+
 describe('npm run allowlist (scripts/allowlist.mjs) against the emulator', () => {
   const script = fileURLToPath(new URL('../../../scripts/allowlist.mjs', import.meta.url))
   const run = (...args: string[]) =>
