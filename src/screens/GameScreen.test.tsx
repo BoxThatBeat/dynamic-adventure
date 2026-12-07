@@ -6,6 +6,10 @@ import { assetDoc } from '../test/assetFixtures'
 import { attackEvent, combatState, dagger, enemy, potion, sword } from '../test/combatFixtures'
 import { adventureDoc, turnRecord } from '../test/fixtures'
 import { firestoreMock } from '../test/firestoreMock'
+import { REVEAL_TIMEOUT_MS } from '../lib/sceneGate'
+import { resetAssetCache } from '../hooks/useAsset'
+import { resetThemeCache } from '../hooks/useThemes'
+import { resetClipCache } from '../lib/audio/clipCache'
 
 vi.mock('firebase/firestore', () => firestoreMock.module)
 vi.mock('../firebase', () => ({ db: {}, usingEmulators: false }))
@@ -35,6 +39,7 @@ const room: Room = {
   createdTurn: 0,
   createdAct: 1,
   visits: 1,
+  usedHotspotIds: [],
 }
 const mira = {
   id: 'char-1-mira',
@@ -55,6 +60,7 @@ const live = {
   room,
   characters: [mira],
   fallen: [] as Character[],
+  castRoomId: 'room-1-square',
   turns: [turnRecord(3, { events: [spoke] })],
 }
 vi.mock('../hooks/useAdventureLive', () => ({ useAdventureLive: () => live }))
@@ -79,18 +85,30 @@ afterAll(() => {
   HTMLElement.prototype.getBoundingClientRect = rect
 })
 beforeEach(() => {
+  resetAssetCache()
+  resetThemeCache()
+  resetClipCache()
   firestoreMock.reset()
   takeTurn.mockClear()
   localStorage.clear()
 })
 
-async function open() {
-  render(<GameScreen adventureId="adv-1" />)
+/**
+ * The scene's pictures arrive (M10: the game screen waits behind its loading screen until the
+ * background and every sprite are ready and decoded; the test decoder resolves at once).
+ */
+async function emitPictures() {
   act(() => {
     firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait'))
-    firestoreMock.emit('assets/sprite-mira', assetDoc('sprite-mira', {}, 'sprite'))
+    for (const c of [...live.characters, ...live.fallen]) if (c.sprite.assetId) firestoreMock.emit(`assets/${c.sprite.assetId}`, assetDoc(c.sprite.assetId, {}, 'sprite'))
   })
   await act(async () => {})
+}
+
+async function open() {
+  const view = render(<GameScreen adventureId="adv-1" />)
+  await emitPictures()
+  return view
 }
 
 describe('GameScreen scene interactions (M4)', () => {
@@ -242,8 +260,7 @@ describe('GameScreen combat (M6)', () => {
 
   it('a weapon picked for the fight is deselected when the fight ends', async () => {
     fight()
-    const view = render(<GameScreen adventureId="adv-1" />)
-    await act(async () => {})
+    const view = await open()
     await userEvent.click(screen.getByRole('button', { name: 'Dagger' }))
     expect(screen.getByTestId('attack-weapon')).toHaveTextContent('with Dagger')
     expect(screen.queryByTestId('item-panel')).toBeNull() // the combat controls show it instead
@@ -257,8 +274,7 @@ describe('GameScreen combat (M6)', () => {
   it('hit marks only for entries that arrive while playing (not when a save opens)', async () => {
     fight()
     live.turns = [turnRecord(5, { events: [attackEvent('hit', { targetId: ghoul.id })] })]
-    const view = render(<GameScreen adventureId="adv-1" />)
-    await act(async () => {})
+    const view = await open()
     expect(screen.queryByTestId('hit-mark')).toBeNull()
     live.turns = [...live.turns, turnRecord(6, { events: [attackEvent('crit', { targetId: ghoul.id }), attackEvent('miss', { attackerId: ghoul.id, targetId: 'player' })] })]
     view.rerender(<GameScreen adventureId="adv-1" />)
@@ -331,9 +347,139 @@ describe('GameScreen combat (M6)', () => {
   it('a finished save opened from the saves screen on its postcard', async () => {
     fight({ combat: null, status: 'ended', ending: { outcome: 'victory', summary: 'The bell rang.', turn: 30 } })
     render(<GameScreen adventureId="adv-1" openPostcard />)
+    await emitPictures()
     expect(await screen.findByTestId('postcard-dialog')).toBeInTheDocument()
     expect(screen.queryByTestId('ending-screen')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Close postcard' }))
     expect(screen.getByTestId('ending-screen')).toHaveAttribute('data-outcome', 'victory')
+  })
+})
+
+describe('GameScreen scene gate and used hotspots (M10)', () => {
+  const original = { ...live }
+  const quill = { ...mira, id: 'char-2-quill', name: 'Pedlar Quill', sprite: { prompt: 'q', assetId: 'sprite-quill', variants: [], activeVariant: null } } as unknown as Character
+  const quillSpoke: ResolvedEvent = { ...spoke, characterId: quill.id, name: 'Pedlar Quill', line: 'Customers first!' } as ResolvedEvent
+  afterEach(() => {
+    Object.assign(live, original)
+    vi.useRealTimers()
+  })
+
+  it('one loading screen until the background, every sprite and the starting icons are decoded', async () => {
+    const adv = adventureDoc()
+    adv.player.hotbar = adv.player.hotbar.map((_, i) => (i === 0 ? { ...sword, sprite: { prompt: 'sword', assetId: 'icon-sword' } } : null))
+    Object.assign(live, { adventure: adv })
+    render(<GameScreen adventureId="adv-1" />)
+    expect(screen.getByTestId('loading-screen')).toHaveTextContent('Opening your adventure…')
+    expect(screen.queryByLabelText('Your action')).toBeNull()
+    act(() => {
+      firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait'))
+      firestoreMock.emit('assets/sprite-mira', assetDoc('sprite-mira', {}, 'sprite'))
+    })
+    await act(async () => {})
+    // The hotbar icon is still being drawn: no game screen yet (icons are never seen generating on first load).
+    expect(screen.getByTestId('loading-screen')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', String(Math.round((2 / 3) * 100)))
+    act(() => firestoreMock.emit('assets/icon-sword', assetDoc('icon-sword', {}, 'item_icon')))
+    await act(async () => {})
+    expect(screen.queryByTestId('loading-screen')).toBeNull()
+    expect(screen.getByLabelText('Your action')).toBeInTheDocument()
+    expect(document.querySelector('.shimmer')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Short Sword' }).querySelector('img')).toHaveClass('opacity-100') // decoded: shown at once
+  })
+
+  it('a picture that failed (or hit the daily limit) counts as settled: the game never waits on it', async () => {
+    render(<GameScreen adventureId="adv-1" />)
+    act(() => {
+      firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait', { status: 'deferred' }))
+      firestoreMock.emit('assets/sprite-mira', assetDoc('sprite-mira', { status: 'failed' }, 'sprite'))
+    })
+    await act(async () => {})
+    expect(screen.queryByTestId('loading-screen')).toBeNull()
+    expect(screen.getByText(/Daily picture limit reached/)).toBeInTheDocument()
+    expect(screen.getByTestId('sprite-silhouette')).toBeInTheDocument() // a still silhouette, no shimmer
+  })
+
+  it('a picture that never answers is waited for at most REVEAL_TIMEOUT_MS', async () => {
+    vi.useFakeTimers()
+    render(<GameScreen adventureId="adv-1" />)
+    act(() => firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait')))
+    await act(async () => {})
+    expect(screen.getByTestId('loading-screen')).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(REVEAL_TIMEOUT_MS - 1000))
+    expect(screen.getByTestId('loading-screen')).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(1000))
+    expect(screen.queryByTestId('loading-screen')).toBeNull()
+    // Mira's picture is still missing: her name plate stands there, but no bubble before her sprite.
+    expect(screen.getByRole('figure', { name: 'Mira' })).toBeInTheDocument()
+    expect(screen.queryByTestId('speech-bubble')).toBeNull()
+    act(() => firestoreMock.emit('assets/sprite-mira', assetDoc('sprite-mira', {}, 'sprite')))
+    await act(async () => {})
+    expect(screen.getByTestId('speech-bubble')).toHaveTextContent('Lost, are we?')
+  })
+
+  it('someone arriving: the old scene stays (inputs off, the new entry held) until their sprite is ready, then all at once', async () => {
+    const view = await open()
+    const arrived = turnRecord(4, { input: { kind: 'text', text: 'I want to trade', ref: null, to: null, item: null }, events: [quillSpoke] })
+    Object.assign(live, {
+      room: { ...room, slots: room.slots.map((s, i) => ({ ...s, characterId: [mira.id, quill.id][i] ?? null })) },
+      characters: [mira, quill],
+      turns: [...live.turns, arrived],
+      adventure: { ...live.adventure, logSeq: 5, turn: 4 },
+    })
+    view.rerender(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    expect(document.querySelector('[data-scene]')).toHaveAttribute('data-scene', 'loading')
+    expect(screen.queryByRole('figure', { name: 'Pedlar Quill' })).toBeNull()
+    expect(screen.getByTestId('speech-bubble')).toHaveTextContent('Lost, are we?') // the old scene's bubble
+    expect(screen.getByTestId('log-pending')).toHaveTextContent('I want to trade') // still "being played"
+    expect(document.querySelector('button[type=submit]')).toBeDisabled()
+    expect(screen.getByTestId('scene-veil')).toBeInTheDocument()
+    act(() => firestoreMock.emit('assets/sprite-quill', assetDoc('sprite-quill', {}, 'sprite')))
+    await act(async () => {})
+    expect(document.querySelector('[data-scene]')).toHaveAttribute('data-scene', 'shown')
+    expect(screen.queryByTestId('scene-veil')).toBeNull()
+    expect(screen.getByRole('figure', { name: 'Pedlar Quill' }).querySelector('img')).toHaveAttribute('data-layer', 'shown') // decoded: no placeholder frame
+    expect(screen.getByTestId('speech-bubble')).toHaveTextContent('Customers first!')
+    expect(screen.queryByTestId('log-pending')).toBeNull()
+  })
+
+  it('a character met with their theme still being made: the scene waits for the theme (then music starts with the reveal)', async () => {
+    const view = await open()
+    const themed = { ...quill, status: 'active', role: 'merchant', themeId: 'theme-quill', themeSongUrl: null } as unknown as Character
+    Object.assign(live, {
+      room: { ...room, slots: room.slots.map((s, i) => ({ ...s, characterId: [mira.id, themed.id][i] ?? null })) },
+      characters: [mira, themed],
+      turns: [...live.turns, turnRecord(4)],
+    })
+    view.rerender(<GameScreen adventureId="adv-1" />)
+    act(() => {
+      firestoreMock.emit('assets/sprite-quill', assetDoc('sprite-quill', {}, 'sprite'))
+      firestoreMock.emit('themes/theme-quill', { id: 'theme-quill', status: 'generating', prompt: 'p', style: 's', model: 'm', version: 1, file: null, attempts: 1, error: null, claim: null, createdAtMs: 1, updatedAtMs: 1 })
+    })
+    await act(async () => {})
+    expect(document.querySelector('[data-scene]')).toHaveAttribute('data-scene', 'loading')
+    act(() => firestoreMock.emit('themes/theme-quill', { id: 'theme-quill', status: 'failed', prompt: 'p', style: 's', model: 'm', version: 1, file: null, attempts: 3, error: 'x', claim: null, createdAtMs: 1, updatedAtMs: 1 }))
+    await act(async () => {})
+    // Failed counts as settled: no theme, but the scene goes on.
+    expect(document.querySelector('[data-scene]')).toHaveAttribute('data-scene', 'shown')
+    expect(screen.getByRole('figure', { name: 'Pedlar Quill' })).toBeInTheDocument()
+  })
+
+  it('a used hotspot is hidden: at once when tapped, from the room after a reload, back if the turn fails', async () => {
+    const view = await open()
+    await userEvent.click(screen.getByRole('button', { name: 'Look for things to examine' }))
+    takeTurn.mockRejectedValueOnce({ code: 'functions/unavailable', message: 'The storyteller is unavailable right now.' })
+    fireEvent.click(screen.getByRole('button', { name: 'I examine the rusty lever' }), { detail: 1 })
+    expect(screen.queryByRole('button', { name: 'I examine the rusty lever' })).toBeNull() // hidden the moment it is tapped
+    await waitFor(() => expect(screen.getByTestId('call-error')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('button', { name: 'Look for things to examine' }))
+    expect(screen.getByRole('button', { name: 'I examine the rusty lever' })).toBeInTheDocument() // the turn failed: offered again
+
+    // The server marked it used (takeTurn): gone for good, and the Look button with it (no other hotspot).
+    Object.assign(live, { room: { ...room, usedHotspotIds: ['lever'] } })
+    view.rerender(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    expect(screen.queryByRole('button', { name: 'I examine the rusty lever' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Look for things/ })).toBeNull()
   })
 })

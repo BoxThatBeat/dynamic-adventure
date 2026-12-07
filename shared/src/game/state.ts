@@ -317,6 +317,12 @@ export const RoomSchema = z.object({
   description: z.string().max(1000),
   exits: z.array(ExitSchema),
   hotspots: z.array(HotspotSchema),
+  /**
+   * Hotspots whose own action the player has taken (M10): no longer highlighted or tappable (the
+   * player can still type the same thing). Set by takeTurn for a turn that came from a hotspot tap.
+   * Missing on older saves: none used.
+   */
+  usedHotspotIds: z.array(z.string().min(1).max(40)).default([]),
   slots: z.array(CharacterSlotSchema),
   groundItems: z.array(ItemSchema),
   background: RoomBackgroundSchema,

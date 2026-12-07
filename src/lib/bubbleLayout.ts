@@ -20,6 +20,11 @@ export interface BubbleRequest {
   id: string
   /** Point the tail aims at (speaker's head), px. */
   anchor: { x: number; y: number }
+  /**
+   * Fallback (M10, taller sprites): where the bubble may hang from, tail up, when there is no room
+   * above the head (below the speaker's face, so the face stays visible). Omit to cover the head instead.
+   */
+  below?: { x: number; y: number }
   width: number
   height: number
 }
@@ -32,6 +37,8 @@ export interface PlacedBubble {
   height: number
   /** Tail x relative to the bubble's left edge; null when the bubble had to cover the head (no tail). */
   tailX: number | null
+  /** Edge the tail sticks out of: bottom (bubble above the head) or top (hanging below the face). */
+  tailEdge: 'bottom' | 'top'
 }
 
 export const BUBBLE_MARGIN = 8
@@ -56,10 +63,14 @@ function overlaps(a: PlacedBubble, b: PlacedBubble, pad: number): boolean {
   return a.left < b.left + b.width + pad && b.left < a.left + a.width + pad && a.top < b.top + b.height + pad && b.top < a.top + a.height + pad
 }
 
-function withTail(b: PlacedBubble, anchor: { x: number; y: number }): PlacedBubble {
-  const clear = b.top + b.height <= anchor.y - 4
-  const tailX = clamp(anchor.x - b.left, TAIL_INSET, b.width - TAIL_INSET)
-  return { ...b, tailX: clear ? tailX : null }
+function withTail(b: PlacedBubble, r: BubbleRequest): PlacedBubble {
+  if (b.tailEdge === 'top' && r.below) {
+    const clear = b.top >= r.below.y + 4
+    return { ...b, tailX: clear ? clamp(r.below.x - b.left, TAIL_INSET, b.width - TAIL_INSET) : null }
+  }
+  const clear = b.top + b.height <= r.anchor.y - 4
+  const tailX = clamp(r.anchor.x - b.left, TAIL_INSET, b.width - TAIL_INSET)
+  return { ...b, tailX: clear ? tailX : null, tailEdge: 'bottom' }
 }
 
 /** Place bubbles (in request order = priority when space runs out). */
@@ -67,11 +78,16 @@ export function placeBubbles(requests: readonly BubbleRequest[], bounds: BubbleB
   const m = BUBBLE_MARGIN
   const minTop = bounds.top + m
   const maxBottom = bounds.height - bounds.bottom - m
-  const placed = requests.map((r) => {
+  const placed = requests.map((r): PlacedBubble => {
     const width = Math.min(r.width, Math.max(0, bounds.width - 2 * m))
-    const left = clamp(r.anchor.x - width / 2, m, bounds.width - m - width)
-    const top = clamp(r.anchor.y - BUBBLE_GAP - r.height, minTop, maxBottom - r.height)
-    return { id: r.id, left, top, width, height: r.height, tailX: null as number | null }
+    const above = r.anchor.y - BUBBLE_GAP - r.height
+    // No room above the head (tall sprite under a phone header): hang below the face, tail up,
+    // when that fits above the story sheet; otherwise cover the head as before.
+    const hang = above < minTop && !!r.below && r.below.y + BUBBLE_GAP + r.height <= maxBottom
+    const x = hang ? r.below!.x : r.anchor.x
+    const left = clamp(x - width / 2, m, bounds.width - m - width)
+    const top = hang ? Math.max(minTop, r.below!.y + BUBBLE_GAP) : clamp(above, minTop, maxBottom - r.height)
+    return { id: r.id, left, top, width, height: r.height, tailX: null, tailEdge: hang ? 'top' : 'bottom' }
   })
 
   // Push horizontally overlapping bubbles apart: left-to-right, then back from the right edge.
@@ -97,7 +113,7 @@ export function placeBubbles(requests: readonly BubbleRequest[], bounds: BubbleB
       b.top = above >= minTop ? above : Math.min(a.top + a.height + m / 2, Math.max(minTop, maxBottom - b.height))
     }
   }
-  return placed.map((b, i) => withTail(b, requests[i]!.anchor))
+  return placed.map((b, i) => withTail(b, requests[i]!))
 }
 
 /** How many bubbles are open at once; the rest show as name chips over their speakers. */

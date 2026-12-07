@@ -479,7 +479,27 @@ export function buildRoom(p: RoomProposal, opts: BuildRoomOptions, sink: ClampSi
     createdTurn: opts.turn,
     createdAct: opts.act,
     visits: 0,
+    usedHotspotIds: [],
   }
+}
+
+// ---------------------------------------------------------------- used hotspots (M10)
+
+/**
+ * A hotspot the player can still tap. Once its own action has been taken ("I examine the rusty
+ * lever") it is no longer highlighted or tappable; the player may still type the same thing.
+ * Exits stay: a way out is used again and again (and is also in the room's "Ways out").
+ */
+export function hotspotUsable(room: Pick<Room, 'usedHotspotIds'>, hotspot: Pick<Hotspot, 'id' | 'kind'>): boolean {
+  return hotspot.kind === 'exit' || !(room.usedHotspotIds ?? []).includes(hotspot.id)
+}
+
+/** Record that the player took a hotspot's action in a room (no-op for exits and unknown ids). */
+export function markHotspotUsed(world: World, roomId: string, hotspotId: string): World {
+  const room = world.rooms[roomId]
+  const hotspot = room?.hotspots.find((h) => h.id === hotspotId)
+  if (!room || !hotspot || hotspot.kind === 'exit' || room.usedHotspotIds.includes(hotspotId)) return world
+  return { ...world, rooms: { ...world.rooms, [roomId]: { ...room, usedHotspotIds: [...room.usedHotspotIds, hotspotId] } } }
 }
 
 // ---------------------------------------------------------------- new adventure

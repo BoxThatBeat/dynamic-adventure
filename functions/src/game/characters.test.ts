@@ -4,7 +4,7 @@ import { demoWorld } from '../../test/fixtures'
 import { turnInputOf } from '../callables/turns'
 import { MODELS } from '../config/models'
 import { MockGemini, type TextRequest } from '../gemini'
-import { buildNarratorContext, buildTurnContext, dialogueLines, fallbackNarration, resolveVia } from './context'
+import { HAPPENED_HEADER, buildNarratorContext, buildTurnContext, dialogueLines, fallbackNarration, resolveVia } from './context'
 import { TAGS, boundMemory, runStoryTurn } from './pipeline'
 import { hotspotGuidance, memoryUserPrompt } from './prompts'
 
@@ -80,7 +80,7 @@ describe('turn context: characters, trust effects, memory, taps (M4)', () => {
     const r = applyToolCalls(world, [{ name: 'speak', args: { characterId: id, line: 'Mind the step.', emotion: 'wry' } }, { name: 'adjust_trust', args: { characterId: id, delta: 5, reason: 'a kind word' } }], OPTS)
     const ctx = buildNarratorContext({ world: r.world, input: 'hello', events: r.events, refusals: [], via: resolveVia(r.world, { kind: 'reply', characterId: id }) })
     expect(ctx).toContain('The player said to Mira:')
-    const happened = ctx.split('What actually happened (in order):')[1]!.split('\n\n')[0]!
+    const happened = ctx.split(HAPPENED_HEADER)[1]!.split('\n\n')[0]!
     expect(happened).not.toContain('Mind the step.')
     expect(happened).toContain('Mira warms to you (a kind word).')
     expect(ctx).toContain('Spoken this turn (already shown to the player in speech bubbles; do not repeat word for word):\n- Mira (to the player, wry): "Mind the step."')

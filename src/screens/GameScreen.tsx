@@ -3,6 +3,7 @@ import {
   PLAYER_ID,
   examineCharacterText,
   hotspotActionText,
+  hotspotUsable,
   itemUseText,
   type ClientPlayerAction,
   type Hotspot,
@@ -12,6 +13,8 @@ import {
 } from '@adventure/shared'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { craftItems, ensureOrientation, playerAction, takeTurn } from '../api'
+import { LoadingScreen } from '../components/LoadingScreen'
+import { NEW_GAME_WRITTEN, isNewAdventure } from '../lib/newGame'
 import { Spinner } from '../components/Spinner'
 import { CombatControls } from '../components/combat/CombatControls'
 import { DeathScreen, FightOverCard } from '../components/combat/CombatOutcome'
@@ -35,6 +38,7 @@ import { useObscuredInsets } from '../components/scene/useObscuredInsets'
 import { btn } from '../components/ui'
 import { useAdventureLive } from '../hooks/useAdventureLive'
 import { useFreshEntry } from '../hooks/useFreshEntry'
+import { useSceneGate } from '../hooks/useSceneGate'
 import { useThemeMusic } from '../hooks/useThemeMusic'
 import { useVoiceReader } from '../hooks/useVoiceReader'
 import { activeEnemies, attackWeapon, combatEnding, deathNotice, healingItems, hitFeedback, newestEntry, pickTarget, turnOrder } from '../lib/combat'
@@ -83,7 +87,15 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const [notice, setNotice] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const [logOpen, setLogOpen] = useState(() => localStorage.getItem(LOG_PREF_KEY) !== 'false')
-  const { adventure, room, characters, fallen, turns } = live
+  const { adventure } = live
+  // M10 scene gate: a new room (or a change of who is in it) appears only once its pictures, the
+  // opening line's voice and the theme of whoever is present have settled; until then the old
+  // scene stays under a veil with inputs off. The first scene waits behind the loading screen.
+  const [openedFresh] = useState(() => ({ at: Date.now() }))
+  const [createdHere] = useState(() => isNewAdventure(adventureId))
+  const readOpening = !!adventure && adventure.logSeq === 1 && openedFresh.at - adventure.updatedAtMs < 120_000
+  const gate = useSceneGate({ adventureId, live, orientation, readOpening })
+  const { room, characters, fallen, turns } = gate
   const now = useNow(5000)
   const { settings } = useSettings()
   const outlineHotspots = settings.display.hotspots === 'outlined'
@@ -103,11 +115,19 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const headerRef = useRef<HTMLElement>(null)
   const sceneRef = useRef<HTMLDivElement>(null)
   const sheetRef = useRef<HTMLElement>(null)
-  const insets = useObscuredInsets(sceneRef, [headerRef, sheetRef], live.status === 'ready' && !!live.adventure)
+  const insets = useObscuredInsets(sceneRef, [headerRef, sheetRef], live.status === 'ready' && !!live.adventure && gate.revealed)
   const addressee = characters.find((c) => c.id === addresseeId) ?? null
   const selected = characters.find((c) => c.id === selectedId) ?? null
   const slotOf = useMemo(() => Object.fromEntries((room?.slots ?? []).flatMap((s) => (s.characterId ? [[s.characterId, s.id]] : []))) as Record<string, string>, [room])
-  const speech = useMemo(() => currentSpeech(turns).filter((l) => !dismissed.has(l.key) && l.characterId !== selectedId), [turns, dismissed, selectedId])
+  // Never a bubble before its sprite (M10): characters whose picture has not settled wait.
+  const speech = useMemo(
+    () => currentSpeech(turns).filter((l) => !dismissed.has(l.key) && l.characterId !== selectedId && !gate.unsettled.has(l.characterId)),
+    [turns, dismissed, selectedId, gate.unsettled],
+  )
+  // M10: a hotspot whose action was taken stops being highlighted or tappable (stored on the room
+  // by takeTurn; hidden here the moment it is tapped, and shown again if that turn fails).
+  const [tappedHotspots, setTappedHotspots] = useState<ReadonlySet<string>>(() => new Set())
+  const hotspots = useMemo(() => (room ? room.hotspots.filter((h) => hotspotUsable(room, h) && !tappedHotspots.has(`${room.id}:${h.id}`)) : []), [room, tappedHotspots])
   const closeCard = useCallback(() => setSelectedId(null), [])
 
   // M6 combat: chosen target (else the first enemy), what Attack swings, hit feedback of the
@@ -116,7 +136,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const enemies = useMemo(() => activeEnemies(combat, characters), [combat, characters])
   const [targetId, setTargetId] = useState<string | null>(null)
   const target = pickTarget(enemies, targetId)
-  const fresh = useFreshEntry(turns, live.status === 'ready', HIT_FEEDBACK_MS)
+  const fresh = useFreshEntry(turns, live.status === 'ready' && gate.revealed, HIT_FEEDBACK_MS)
   const marks = useMemo(() => hitFeedback(fresh), [fresh])
   const spriteEffects = useMemo(() => Object.fromEntries(marks.filter((m) => m.kind !== 'miss' && m.targetId !== PLAYER_ID).map((m) => [m.targetId, 'hit-shake'])), [marks])
   const newest = newestEntry(turns)
@@ -129,15 +149,18 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const [endView, setEndView] = useState<EndView>(openPostcard ? 'postcard' : 'ending')
   const enemyIds = useMemo(() => new Set(enemies.map((e) => e.id)), [enemies])
   const charNames = useMemo(() => Object.fromEntries([...characters, ...fallen].map((c) => [c.id, c.name])), [characters, fallen])
-  // M8 character voices: new lines are read aloud in order (a brand-new adventure's opening too).
-  const [openedFresh] = useState(() => ({ at: Date.now() }))
+  // M8 character voices: new lines are read aloud in order (a brand-new adventure's opening too),
+  // from the moment their scene is revealed (M10).
   const voice = useVoiceReader({
     adventureId,
     turns,
-    ready: live.status === 'ready' && !!adventure,
+    ready: live.status === 'ready' && !!adventure && gate.revealed,
     roomId: room?.id ?? null,
-    readOpening: !!adventure && adventure.logSeq === 1 && openedFresh.at - adventure.updatedAtMs < 120_000,
+    readOpening,
   })
+  // The loading screen's bar only moves forward (more things to wait for can turn up as data arrives).
+  const [loadingProgress, setLoadingProgress] = useState(0)
+  if (!gate.revealed && gate.progress > loadingProgress) setLoadingProgress(gate.progress)
 
   // M9 character themes: who is here, whose theme is ready, fights, the end of the story.
   const fighting = useMemo(() => (combat ? new Set(enemies.map((e) => e.id)) : null), [combat, enemies])
@@ -159,17 +182,20 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   // room's scars replayed onto it). Meanwhile the Scene shows the other orientation's picture.
   // Saves from before the image pipeline have visible images without asset ids: the same call
   // repairs them.
-  const variant = room ? room.background.variants[orientation] : undefined
+  // (Live data, not the scene on screen: the scene gate may be waiting for exactly this picture.)
+  const liveRoom = live.room
+  const variant = liveRoom ? liveRoom.background.variants[orientation] : undefined
   const missingVariant = variant === null
-  const missingIds = !!variant && (!variant.assetId || variant.scars.some((s) => !s.assetId) || characters.some((c) => !c.sprite.assetId))
+  const missingIds = !!variant && (!variant.assetId || variant.scars.some((s) => !s.assetId) || live.characters.some((c) => !c.sprite.assetId))
   const needsImages = missingVariant || missingIds
   useEffect(() => {
     if (!needsImages || adventure?.status !== 'active') return
     ensureOrientation({ adventureId, orientation }).catch((err) => console.warn('ensureOrientation failed', err))
-  }, [adventureId, orientation, needsImages, room?.id, adventure?.status])
+  }, [adventureId, orientation, needsImages, liveRoom?.id, adventure?.status])
 
   async function submitTurn(input: string, via?: TurnVia) {
     if (!adventure) return
+    const tappedRoom = room?.id ?? null
     setPending({ kind: 'turn', label: input })
     setFailure(null)
     setNotice(null)
@@ -183,6 +209,15 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
     } catch (err) {
       const error = toCallError(err)
       setFailure({ error, retry: error.retryable ? () => void submitTurn(input, via) : null })
+      // The tapped hotspot was not used after all: offer it again.
+      if (via?.kind === 'hotspot' && tappedRoom) {
+        const key = `${tappedRoom}:${via.hotspotId}`
+        setTappedHotspots((cur) => {
+          const next = new Set(cur)
+          next.delete(key)
+          return next
+        })
+      }
     } finally {
       setPending(null)
     }
@@ -212,6 +247,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
       void submitTurn(itemUseText(using.name, { label: h.label }), { kind: 'use', itemId: using.id, hotspotId: h.id, tap: true })
       return
     }
+    if (room && hotspotUsable(room, h)) setTappedHotspots((cur) => new Set(cur).add(`${room.id}:${h.id}`))
     void submitTurn(hotspotActionText(h), { kind: 'hotspot', hotspotId: h.id })
   }
 
@@ -252,11 +288,18 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
     }
   }
 
-  if (live.status === 'loading') {
+  if (live.status === 'loading' || (live.status === 'ready' && adventure && !gate.revealed)) {
+    // One loading screen until the first scene is complete (M10): the room, its characters, the
+    // starting items' icons and, for a brand-new adventure, the opening voice and theme.
+    const fresh = createdHere || readOpening
     return (
-      <main className="flex min-h-dvh items-center justify-center gap-2 text-slate-400" aria-busy="true">
-        <Spinner /> Opening your adventure…
-      </main>
+      <LoadingScreen
+        preset={adventure?.preset ?? null}
+        title={adventure?.title ?? null}
+        stage={fresh ? 'Painting the first scene…' : 'Opening your adventure…'}
+        // A new adventure continues the bar of the "writing your story" screen (NewGameScreen).
+        progress={fresh ? NEW_GAME_WRITTEN + (1 - NEW_GAME_WRITTEN) * loadingProgress : loadingProgress}
+      />
     )
   }
   if (live.status !== 'ready' || !adventure) {
@@ -275,7 +318,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   // A lock older than its TTL was left by a server that stopped mid-turn (M8 stuck-state recovery):
   // it no longer blocks anything; say so and offer the input again.
   const abandoned = !pending && !failure && !adventure.lastError && !!adventure.lock && !otherTabBusy ? adventure.lock : null
-  const busy = !!pending || otherTabBusy
+  const busy = !!pending || otherTabBusy || gate.waiting
   const serverError = !failure && !pending && adventure.lastError ? adventure.lastError : null
   const player = adventure.player
   const weapon = attackWeapon(hotbar, selection, player.stats.damage)
@@ -305,6 +348,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
     // bottom story sheet. Wide screens (desktop, phone in landscape): scene left, story right.
     <div
       data-theme-playing={theme.playing ?? ''}
+      data-scene={gate.waiting ? 'loading' : 'shown'}
       className="relative h-dvh overflow-hidden bg-slate-950 wide:grid wide:grid-cols-[minmax(0,1fr)_minmax(20rem,30rem)] wide:grid-rows-[auto_minmax(0,1fr)]">
       <header ref={headerRef} className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-slate-950/95 via-slate-950/70 to-transparent px-2 pb-5 pt-[max(0.375rem,env(safe-area-inset-top))] wide:static wide:col-span-2 wide:border-b wide:border-slate-800 wide:bg-none wide:bg-slate-950 wide:px-4 wide:pb-1.5">
         <a href="#/" className={btn.ghost} aria-label="Back to your adventures">
@@ -339,7 +383,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
             {player.stats.hp}/{player.stats.maxHp}
           </span>
         </span>
-        {!ended && room && room.hotspots.length > 0 && !outlineHotspots && (
+        {!ended && hotspots.length > 0 && !outlineHotspots && (
           // Reveals the room's hidden hotspots (touch screens have no hover).
           <button
             type="button"
@@ -383,7 +427,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
           spriteEffects={spriteEffects}
           below={
             !ended && room ? (
-              <HotspotLayer hotspots={room.hotspots} revealed={lookMode || outlineHotspots} disabled={busy} onActivate={tapHotspot} topInset={insets.top + ROOM_NAME_CHIP_PX} usingItem={using?.name ?? null} />
+              <HotspotLayer hotspots={hotspots} revealed={lookMode || outlineHotspots} disabled={busy} onActivate={tapHotspot} topInset={insets.top + ROOM_NAME_CHIP_PX} usingItem={using?.name ?? null} />
             ) : null
           }
         >
@@ -430,6 +474,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
             />
           )}
         </Scene>
+        {gate.waiting && <SceneVeil visible={gate.veil} />}
       </div>
 
       <section
@@ -443,7 +488,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
         >
           <StoryLog
             turns={turns}
-            pending={pending?.kind === 'turn' ? pending.label : null}
+            pending={pending?.kind === 'turn' ? pending.label : gate.heldInput}
             expanded={logOpen}
             names={charNames}
             earlier={live.hasEarlier ? { status: live.earlierStatus, load: live.loadEarlier } : null}
@@ -589,7 +634,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
                 onChange={setText}
                 onSubmit={submitTyped}
                 disabled={otherTabBusy}
-                pending={!!pending}
+                pending={!!pending || gate.waiting}
                 addressee={addressee}
                 onClearAddressee={() => setAddresseeId(null)}
                 item={using}
@@ -608,6 +653,25 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
           <EndingFlow adventureId={adventureId} adventure={adventure} turns={turns} view={endView} onView={setEndView} />
         </Suspense>
       )}
+    </div>
+  )
+}
+
+/**
+ * The single, unobtrusive veil over the old scene while the next one loads (M10). It catches taps
+ * at once; it only becomes visible after VEIL_DELAY_MS so a quick swap never flashes, and fades
+ * (instantly with reduced motion, by the global transition rule).
+ */
+function SceneVeil({ visible }: { visible: boolean }) {
+  return (
+    <div
+      data-testid="scene-veil"
+      data-visible={visible}
+      className={`absolute inset-0 z-[5] flex items-start justify-center bg-slate-950/35 pt-[calc(var(--scene-top-inset,0.75rem)+2.5rem)] transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0'}`}
+    >
+      <p role="status" className="flex items-center gap-2 rounded-full bg-slate-950/75 px-3 py-1.5 text-xs text-slate-200 shadow backdrop-blur-sm">
+        <Spinner className="h-3 w-3" /> The scene takes shape…
+      </p>
     </div>
   )
 }

@@ -57,7 +57,9 @@ export const TEXT_LIMITS = {
 export const DEFAULT_SLOTS = [
   { id: 'left', landscape: { x: 0.3, y: 0.9, scale: 1 }, portrait: { x: 0.28, y: 0.5, scale: 1 } },
   { id: 'right', landscape: { x: 0.7, y: 0.9, scale: 1 }, portrait: { x: 0.72, y: 0.5, scale: 1 } },
-  { id: 'center-left', landscape: { x: 0.43, y: 0.82, scale: 0.8 }, portrait: { x: 0.4, y: 0.44, scale: 0.8 } },
+  // Portrait (M10, taller sprites): the third character stands in the gap between the two in front,
+  // so on a 390 px phone a strip of them (face included) stays visible and tappable.
+  { id: 'center-left', landscape: { x: 0.43, y: 0.82, scale: 0.8 }, portrait: { x: 0.5, y: 0.46, scale: 0.85 } },
   { id: 'center-right', landscape: { x: 0.57, y: 0.82, scale: 0.8 }, portrait: { x: 0.6, y: 0.44, scale: 0.8 } },
 ] as const
 

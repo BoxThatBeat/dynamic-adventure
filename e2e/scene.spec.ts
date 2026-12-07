@@ -122,5 +122,18 @@ test.describe('the scene', () => {
     await game.waitForStep(before)
     await expect(game.lastEntry).toContainText('I examine the rusty lever')
     await expect(game.lastEntry.getByTestId('dice-result')).toHaveAttribute('aria-label', /^examine the rusty lever: rolled/)
+
+    // M10: a used hotspot is no longer highlighted or tappable (the others are), also after a reload.
+    await expect(lever).toHaveCount(0)
+    await game.tap(page.getByRole('button', { name: 'Look for things to examine' }))
+    await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(2)
+    await expect(page.getByTestId('hotspot-layer')).not.toContainText('Rusty lever')
+    await page.reload()
+    await expect(game.input).toBeVisible({ timeout: 30_000 })
+    await expect(spots).toHaveCount(2)
+    await expect(page.locator('[data-hotspot-id=rusty-lever]')).toHaveCount(0)
+    // The player can still do it in words.
+    const typed = await game.turn('examine the rusty lever again')
+    await expect(typed).toContainText('examine the rusty lever again')
   })
 })

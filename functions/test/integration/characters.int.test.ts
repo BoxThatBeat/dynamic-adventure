@@ -185,4 +185,38 @@ describe('characters, dialogue and memory (M4)', () => {
     expect((await record(id, t2.n)).input).toEqual({ kind: 'text', text: 'I examine the statue', ref: null, to: null, item: null })
     expect(mock.pending().text).toBe(0)
   })
+
+  it('M10: a tapped hotspot is stored as used on its room (exits never are); older rooms without the field read as none used', async () => {
+    const uid = 'm10-hotspot'
+    const id = await create(uid)
+    const roomRef = async () => (await db().collection(`adventures/${id}/rooms`).get()).docs[0]!.ref
+    // A save from before M10: the field is missing.
+    const ref = await roomRef()
+    const raw = (await ref.get()).data()!
+    delete raw.usedHotspotIds
+    await ref.set(raw)
+    expect(RoomSchema.parse((await ref.get()).data()).usedHotspotIds).toEqual([])
+
+    mock.queueText(MockGemini.textReply(''), MockGemini.textReply('You look the lever over.'))
+    await turn(uid, id, 'I examine the rusty lever', { kind: 'hotspot', hotspotId: 'rusty-lever' })
+    expect(RoomSchema.parse((await ref.get()).data()).usedHotspotIds).toEqual(['rusty-lever'])
+
+    // Typed text and item use on a hotspot do not use it up; the context marks the used one.
+    mock.queueText(
+      (r) => {
+        expect(contextOf(r)).toContain('rusty-lever "rusty lever" (feature) [already used]')
+        expect(contextOf(r)).not.toContain('notice-board "notice board" (feature) [already used]')
+        return MockGemini.textReply('')
+      },
+      MockGemini.textReply('The board is blank.'),
+    )
+    await turn(uid, id, 'read the notice board')
+    expect(RoomSchema.parse((await ref.get()).data()).usedHotspotIds).toEqual(['rusty-lever'])
+
+    // An exit hotspot stays: the way out is used again and again.
+    mock.queueText(MockGemini.textReply(''), MockGemini.textReply('You stay put.'))
+    await turn(uid, id, 'I go through the north path', { kind: 'hotspot', hotspotId: 'north-path' })
+    expect(RoomSchema.parse((await ref.get()).data()).usedHotspotIds).toEqual(['rusty-lever'])
+    expect(mock.pending().text).toBe(0)
+  })
 })

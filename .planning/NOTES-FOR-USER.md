@@ -653,3 +653,49 @@ Deployed to https://dynamic-adventure.web.app from `master` by the orchestrating
 - **Not verified live:** anything behind Google sign-in (the session cannot sign in as a person):
   creating an adventure, turns, image/theme triggers running in production, voice, postcards. The same
   code passed a real-model run on the local emulators the same day.
+
+## M10 — first playtest feedback (2026-12-07)
+
+Details are in the Handoff section of `.planning/M10-playtest-feedback.md`. This was built and tested on the emulators
+with mock pictures, voices and story only; nothing is deployed.
+
+- **Bigger characters**: about 40 % taller on phones and desktops. Generated pictures are the same size.
+  - On a phone, a speech bubble that no longer fits above a head now hangs just below the face, over the body.
+  - New rooms put the third character in the middle instead of between the other two. Rooms you have already
+    visited keep their old places.
+- **No numbers in the story**: the storyteller is told never to quote health, damage, dice, trust, turns, acts,
+  tension or slots, and never to say "the game" or "the system". Prices in coins are still allowed.
+  - Numbers it still receives are marked as for its eyes only.
+  - Text the server writes itself (fallback narration, direct actions, the offline demo storyteller) now reads like
+    a story. For example, "Traveller takes 3 damage from a falling beam (11/20)." becomes "Traveller is hurt by a
+    falling beam."
+  - The "What happened" list in the log still shows the numbers.
+- **Scenes appear whole**: when you move to a new room or someone arrives, the old scene stays until the new one is
+  ready, with "The scene takes shape…" after a quarter second. "Ready" means:
+  - the background, every character and the starting icons are drawn and decoded;
+  - the arriving character's theme is ready, if themes are on;
+  - the first line's voice is fetched, if voices are on.
+
+  Voice and music start with the scene. A picture that failed or hit the daily limit never holds the game. If
+  something never answers at all, the scene shows anyway after **90 seconds**: generous, because a new adventure's
+  pictures took about 70 s in the billed emulator run.
+- **One loading screen** for a new adventure, and when opening a save whose pictures are not ready. It shows "Writing
+  your story…", then "Painting the first scene…", with a calm bar. The game screen appears complete, including the
+  hotbar icons. Items found later may still draw their icon in place, as a faint tile with no shimmer.
+- **Used hotspots disappear** once tapped, stay gone after a reload, and the story model sees them as already used.
+  You can still type the same action. **Exits stay tappable**: a way out must remain usable, and it is also listed
+  under "Ways out".
+- **Known risks**:
+  - Bigger characters cover more of the background, so a hotspot behind a character is harder to tap.
+  - Four characters on a phone are crowded.
+  - The small spinner on the veil still turns under reduced motion. This is the app-wide spinner, unchanged.
+  - The first screen of a new adventure on the live site now waits for all its pictures, so expect a 30–70 s
+    loading screen instead of a game screen that fills in.
+  - The e2e theme test ("character themes…", phone) failed occasionally, once before M10 and once during M10 with
+    the theme counted 4 times instead of 2. It passed on the reruns.
+- **Please check on your phone**:
+  - Character size, and whether a bubble below the face hides too much.
+  - Whether the new-adventure loading screen feels too long.
+  - That moving between rooms never shows a half-drawn scene.
+  - That a tapped hotspot disappears.
+  - That the narration never quotes numbers (only real model output can show this).

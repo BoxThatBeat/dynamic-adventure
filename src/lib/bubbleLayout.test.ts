@@ -30,6 +30,24 @@ describe('speech bubble placement', () => {
     expect(tall!.top).toBeGreaterThanOrEqual(PHONE.top)
   })
 
+  it('hangs below the face, tail up, when a tall sprite leaves no room above the head (M10)', () => {
+    // Phone, taller sprites: head at 102 px, just under the header (78 px): no room above.
+    const head = { x: 91, y: 102 }
+    const chin = { x: 91, y: 166 }
+    const [b] = placeBubbles([{ id: 'a', anchor: head, below: chin, width: 183, height: 94 }], PHONE)
+    expect(b!.tailEdge).toBe('top')
+    expect(b!.top).toBe(chin.y + BUBBLE_GAP)
+    expect(b!.tailX).not.toBeNull()
+    expect(b!.top + b!.height).toBeLessThanOrEqual(PHONE.height - PHONE.bottom - BUBBLE_MARGIN)
+    // Room above (desktop): it stays above the head with the tail down, even with a fallback given.
+    const [up] = placeBubbles([{ id: 'a', anchor: { x: 700, y: 360 }, below: { x: 700, y: 480 }, width: 340, height: 94 }], DESKTOP)
+    expect(up).toMatchObject({ tailEdge: 'bottom', top: 360 - BUBBLE_GAP - 94 })
+    // Neither above nor below fits (short visible band): it covers the head as before.
+    const [cover] = placeBubbles([{ id: 'a', anchor: head, below: chin, width: 183, height: 300 }], PHONE)
+    expect(cover!.tailEdge).toBe('bottom')
+    expect(cover!.tailX).toBeNull()
+  })
+
   it('pushes two speakers apart side by side on a 390 px phone', () => {
     const w = bubbleWidth(2, 390)
     expect(w).toBe(183)

@@ -1,4 +1,4 @@
-import { attitudeOf, truncate, type Character } from '@adventure/shared'
+import { SPRITE_FACE_DEPTH, attitudeOf, truncate, type Character } from '@adventure/shared'
 import { useEffect, useRef } from 'react'
 import { BUBBLE_MARGIN, placeBubbles } from '../../lib/bubbleLayout'
 import { useMeasuredHeights } from './useMeasuredHeights'
@@ -51,7 +51,9 @@ export function CharacterCard({ character, slotId, insets, busy, onTalk, onExami
   if (!geometry || !box) return null
   const { width: W, height: H } = geometry.layout.container
   const width = Math.min(300, W - 2 * BUBBLE_MARGIN)
-  const [p] = placeBubbles([{ id: 'card', anchor: box.head, width, height: heights.card ?? 0 }], { width: W, height: H, top: insets.top, bottom: insets.bottom })
+  // Above the head, or (no room under the phone header) below the face so it stays visible (M10).
+  const below = { x: box.head.x, y: box.head.y + SPRITE_FACE_DEPTH * box.height }
+  const [p] = placeBubbles([{ id: 'card', anchor: box.head, below, width, height: heights.card ?? 0 }], { width: W, height: H, top: insets.top, bottom: insets.bottom })
   const a = attitudeOf(character)
   const hurt = character.stats.hp < character.stats.maxHp
 

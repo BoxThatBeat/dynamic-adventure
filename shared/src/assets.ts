@@ -76,9 +76,17 @@ export const BACKGROUND_ASPECT_VALUE: Record<Orientation, number> = { portrait: 
 
 /**
  * Sprite height at slot scale 1, as a fraction of the background image's height. Sprites are
- * trimmed to their content server-side, so this is head-to-feet height.
+ * trimmed to their content server-side, so this is head-to-feet height. M10 (first playtest:
+ * "characters are too small"): about 40% taller than before (0.27 / 0.45); feet stay on the slot.
+ * Only the CSS size changes: the generated sprite images are the same (1K cap).
  */
-export const SPRITE_HEIGHT: Record<Orientation, number> = { portrait: 0.27, landscape: 0.45 }
+export const SPRITE_HEIGHT: Record<Orientation, number> = { portrait: 0.38, landscape: 0.63 }
+
+/**
+ * Where a sprite's face ends, as a fraction of its height from the top (head-to-feet figures).
+ * Speech bubbles that cannot fit above a head hang below this point instead of covering the face.
+ */
+export const SPRITE_FACE_DEPTH = 0.2
 
 /** Aspect assumed for a sprite before its image (and real size) is known. */
 export const SPRITE_PLACEHOLDER_ASPECT = 0.5

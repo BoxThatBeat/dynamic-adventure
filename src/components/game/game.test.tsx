@@ -97,6 +97,7 @@ describe('PlayerPanel', () => {
       createdTurn: 0,
       createdAct: 1 as const,
       visits: 1,
+      usedHotspotIds: [],
     }
     const onSuggest = vi.fn<(t: string) => void>()
     render(<PlayerPanel adventure={adv} room={room} disabled={false} onSuggest={onSuggest} />)

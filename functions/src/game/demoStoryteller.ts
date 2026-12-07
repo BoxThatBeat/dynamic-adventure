@@ -1,6 +1,8 @@
 import type { Orientation, Preset } from '@adventure/shared'
 import { MockGemini, type MockTextReply, type Message, type TextRequest } from '../gemini'
 import { TAGS, boundMemory } from './pipeline'
+import { HAPPENED_HEADER } from './context'
+import { inFictionAll } from './fiction'
 import { PRESET_STYLES } from './prompts'
 
 /**
@@ -671,8 +673,9 @@ export function demoRecipe(first: DemoItem, second: DemoItem) {
 
 export function demoNarration(text: string): string {
   if (text.includes('THIS IS THE FINAL TURN')) return demoEpilogueNarration(text)
-  const happened = (text.split('What actually happened (in order):')[1] ?? '').split('\n\n')[0] ?? ''
-  const lines = [...happened.matchAll(/^- (.+)$/gm)].map((m) => m[1]!).filter((l) => l !== 'Nothing changed.' && !/^Tension /.test(l))
+  const happened = (text.split(HAPPENED_HEADER)[1] ?? '').split('\n\n')[0] ?? ''
+  // Story words only, like the real narrator is told (M10): no rolls, damage or health numbers.
+  const lines = inFictionAll([...happened.matchAll(/^- (.+)$/gm)].map((m) => m[1]!).filter((l) => l !== 'Nothing changed.'))
   const refused = [...((text.split('Attempts the rules refused (describe in-story):')[1] ?? '').matchAll(/^- (.+)$/gm))].map((m) => `It doesn't work: ${m[1]}.`)
   const all = [...lines, ...refused]
   return all.length ? all.join(' ') : 'You take a moment. The world waits, quiet and watchful.'
@@ -680,11 +683,10 @@ export function demoNarration(text: string): string {
 
 /** The last turn (M7): the resolved moment, the storyteller's ending and the people met. */
 function demoEpilogueNarration(text: string): string {
-  const happened = (text.split('What actually happened (in order):')[1] ?? '').split('\n\n')[0] ?? ''
-  const moment = [...happened.matchAll(/^- (.+)$/gm)]
-    .map((m) => m[1]!)
-    .filter((l) => !/^Tension |^The adventure ends|^Nothing changed/.test(l))
-    .slice(0, 3)
+  const happened = (text.split(HAPPENED_HEADER)[1] ?? '').split('\n\n')[0] ?? ''
+  const moment = inFictionAll(
+    [...happened.matchAll(/^- (.+)$/gm)].map((m) => m[1]!).filter((l) => !/^Tension |^The adventure ends|^Nothing changed/.test(l)),
+  ).slice(0, 3)
   const ending = /^The storyteller's ending: (.+)$/m.exec(text)?.[1] ?? ''
   const met = /^People met along the way: (.+)\.$/m.exec(text)?.[1]
   const people = met ? `Later you think of ${met.replace(/ \(defeated\)/g, '')}, and of the roads between.` : 'The roads you walked are quiet now.'

@@ -44,6 +44,7 @@ const room: Room = {
   createdTurn: 0,
   createdAct: 1,
   visits: 1,
+  usedHotspotIds: [],
 }
 const character = (id: string, name: string, over: Partial<Character> = {}) =>
   ({

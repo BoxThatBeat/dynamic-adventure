@@ -1,4 +1,4 @@
-import { DEFAULT_SLOTS, type Character, type Room } from '@adventure/shared'
+import { DEFAULT_SLOTS, SPRITE_HEIGHT, type Character, type Room } from '@adventure/shared'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -43,6 +43,7 @@ function room(over: Partial<Room['background']['variants']> = {}, occupant: stri
     createdTurn: 0,
     createdAct: 1,
     visits: 1,
+    usedHotspotIds: [],
   }
 }
 
@@ -62,7 +63,7 @@ function Anchor() {
 }
 
 describe('Scene', () => {
-  it('shows a shimmer placeholder while the background is painted, then the image with object-fit cover', () => {
+  it('no shimmer while a picture is still painted (M10: a calm note only), then the image with object-fit cover', () => {
     const { container } = render(<Scene room={room()} characters={[wick]} orientation="portrait" preset="fantasy" />)
     expect(screen.getByText('Painting the scene…')).toBeInTheDocument()
     expect(container.querySelector('img')).toBeNull()
@@ -70,7 +71,9 @@ describe('Scene', () => {
       firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait', { status: 'generating' }))
       firestoreMock.emit('assets/sprite-wick', assetDoc('sprite-wick', { status: 'pending' }, 'sprite'))
     })
-    // the sprite slot is already laid out (silhouette) so nothing moves when images arrive
+    expect(container.querySelector('.shimmer')).toBeNull()
+    expect(container.querySelector('[data-testid=sprite-silhouette]')).toBeNull() // nothing half-drawn
+    // the sprite slot is already laid out (name plate) so nothing moves when images arrive
     const figure = container.querySelector('[data-slot-id="left"]') as HTMLElement
     const before = { left: figure.style.left, top: figure.style.top, height: figure.style.height }
     act(() => {
@@ -93,7 +96,7 @@ describe('Scene', () => {
     const f = container.querySelector('[data-slot-id="left"]') as HTMLElement
     const imgWidth = H * (768 / 1376)
     const left = (W - imgWidth) / 2
-    const height = 0.27 * H
+    const height = SPRITE_HEIGHT.portrait * H
     expect(parseFloat(f.style.height)).toBeCloseTo(height)
     expect(parseFloat(f.style.top) + parseFloat(f.style.height)).toBeCloseTo(0.5 * H)
     expect(parseFloat(f.style.left) + parseFloat(f.style.width) / 2).toBeCloseTo(left + 0.28 * imgWidth)
@@ -108,7 +111,7 @@ describe('Scene', () => {
     act(() => firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait')))
     const imgWidth = H * (768 / 1376)
     const left = (W - imgWidth) / 2
-    expect(screen.getByTestId('anchor')).toHaveTextContent(`${Math.round(left + 0.28 * imgWidth)},${Math.round(0.23 * H)} ${Math.round(left + 0.4 * imgWidth)}`)
+    expect(screen.getByTestId('anchor')).toHaveTextContent(`${Math.round(left + 0.28 * imgWidth)},${Math.round((0.5 - SPRITE_HEIGHT.portrait) * H)} ${Math.round(left + 0.4 * imgWidth)}`)
   })
 
   it('a rotated device shows the other orientation while this one is drawn', () => {

@@ -2,6 +2,8 @@ import { MAX_PREMISE_CHARS, PRESETS, PRESET_INFO, type Preset } from '@adventure
 import { useState, type FormEvent } from 'react'
 import { createAdventure } from '../api'
 import { AppHeader } from '../components/AppHeader'
+import { LoadingScreen } from '../components/LoadingScreen'
+import { NEW_GAME_WRITTEN, rememberNewAdventure } from '../lib/newGame'
 import { Spinner } from '../components/Spinner'
 import { btn, input } from '../components/ui'
 import { toCallError, type CallError } from '../lib/errors'
@@ -30,12 +32,17 @@ export function NewGameScreen({ create = createAdventure }: Props) {
     try {
       const trimmed = premise.trim()
       const { adventureId } = await create({ preset, orientation: currentOrientation(), ...(trimmed ? { premise: trimmed } : {}) })
+      rememberNewAdventure(adventureId)
       navigate({ name: 'play', adventureId })
     } catch (err) {
       setError(toCallError(err))
       setBusy(false)
     }
   }
+
+  // One loading screen from Begin until the game screen is complete (M10): this part covers the
+  // writing; GameScreen carries the same screen on while the first scene is drawn.
+  if (busy) return <LoadingScreen preset={preset} stage="Writing your story…" progress={NEW_GAME_WRITTEN} />
 
   return (
     <div className="flex min-h-dvh flex-col">

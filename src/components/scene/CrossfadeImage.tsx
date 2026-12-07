@@ -1,12 +1,13 @@
 import { useEffect, useReducer, type ReactNode } from 'react'
 import { CROSSFADE_IDLE, CROSSFADE_MS, crossfade, type Crossfade, type CrossfadeEvent } from '../../lib/crossfade'
 import { usePrefersReducedMotion } from '../../lib/motion'
+import { isDecoded } from '../../lib/preload'
 
 interface Props {
   url: string | null
   /** Classes for every <img> layer (position, fit, filters). */
   className: string
-  /** Rendered while nothing has loaded yet (shimmer, silhouette). */
+  /** Rendered while nothing has loaded yet (e.g. the silhouette of a sprite that could not be drawn). */
   placeholder?: ReactNode
 }
 
@@ -19,9 +20,14 @@ interface Props {
 export function CrossfadeImage({ url, className, placeholder = null }: Props) {
   const reduced = usePrefersReducedMotion()
   // The reduced-motion choice travels with each event (the reducer stays pure).
-  const [state, dispatch] = useReducer((s: Crossfade, e: CrossfadeEvent & { reduced?: boolean }) => crossfade(s, e, !!e.reduced), CROSSFADE_IDLE)
+  // A picture the scene gate already decoded is on screen from the first frame (M10).
+  const [state, dispatch] = useReducer(
+    (s: Crossfade, e: CrossfadeEvent & { reduced?: boolean }) => crossfade(s, e, !!e.reduced),
+    url,
+    (u): Crossfade => (u && isDecoded(u) ? { shown: u, incoming: null, fading: false } : CROSSFADE_IDLE),
+  )
 
-  useEffect(() => dispatch({ type: 'target', url }), [url])
+  useEffect(() => dispatch({ type: 'target', url, decoded: isDecoded(url) }), [url])
   // transitionend is not guaranteed (hidden tab, reduced motion): finish the fade on a timer too.
   useEffect(() => {
     if (!state.fading || !state.incoming) return

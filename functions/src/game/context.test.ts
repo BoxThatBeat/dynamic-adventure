@@ -1,7 +1,7 @@
 import { applyToolCalls, startTurn, type TurnRecord } from '@adventure/shared'
 import { describe, expect, it } from 'vitest'
 import { demoWorld } from '../../test/fixtures'
-import { buildNarratorContext, buildTurnContext, fallbackNarration, narratableEvents } from './context'
+import { HAPPENED_HEADER, buildNarratorContext, buildTurnContext, fallbackNarration, narratableEvents } from './context'
 
 const recent: TurnRecord[] = [
   {
@@ -80,7 +80,8 @@ describe('turn context builder', () => {
     expect(res.events.some((e) => e.type === 'image_requested')).toBe(true)
     const ctx = buildNarratorContext({ world: res.world, input: 'burn it', events: res.events, refusals: ['the east door is locked'] })
     expect(ctx).not.toMatch(/Edit|Paint|Draw/)
-    expect(ctx).toMatch(/What actually happened \(in order\):\n- /)
+    expect(ctx).toContain(`${HAPPENED_HEADER}\n- `)
+    expect(HAPPENED_HEADER).toMatch(/for your eyes only: convey in fiction, never quote/)
     expect(ctx).toContain('Attempts the rules refused (describe in-story):\n- the east door is locked')
     expect(narratableEvents(res.events).every((e) => e.type !== 'image_requested')).toBe(true)
     expect(fallbackNarration([], [])).toBe('Nothing much happens.')

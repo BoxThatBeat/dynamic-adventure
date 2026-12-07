@@ -139,7 +139,8 @@ describe('runStoryTurn', () => {
     mock.queueText(MockGemini.toolCalls([{ name: 'heal', args: { targetId: 'player', amount: 2, source: 'rest' } }]), MockGemini.textReply(''), new Error('narrator down'))
     const r = await turn(demoWorld(), 'rest')
     expect(r.narratorFailed).toBe(true)
-    expect(r.narration).toMatch(/recovers|HP/)
+    // In story words: the fallback is prose the player reads, so no HP figures (M10).
+    expect(r.narration).toBe('Traveller feels better thanks to rest.')
     expect(r.resolution.outcomes.map((o) => o.name)).toContain('heal')
   })
 

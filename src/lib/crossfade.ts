@@ -17,8 +17,12 @@ export interface Crossfade {
 export const CROSSFADE_IDLE: Crossfade = { shown: null, incoming: null, fading: false }
 
 export type CrossfadeEvent =
-  /** The picture that should be shown now (null: none, e.g. a new room still being painted). */
-  | { type: 'target'; url: string | null }
+  /**
+   * The picture that should be shown now (null: none, e.g. a new room still being painted).
+   * `decoded`: the browser has it decoded already (M10 scene gate), so with nothing on screen yet
+   * it is shown at once instead of waiting a frame for the <img> load event.
+   */
+  | { type: 'target'; url: string | null; decoded?: boolean }
   | { type: 'loaded'; url: string }
   /** The fade-in transition finished. */
   | { type: 'done'; url: string }
@@ -32,6 +36,7 @@ export function crossfade(state: Crossfade, event: CrossfadeEvent, reducedMotion
       if (event.url === null) return CROSSFADE_IDLE
       if (event.url === state.shown) return state.incoming || state.fading ? { shown: state.shown, incoming: null, fading: false } : state
       if (event.url === state.incoming) return state
+      if (event.decoded && !state.shown) return { shown: event.url, incoming: null, fading: false }
       return { shown: state.shown, incoming: event.url, fading: false }
     }
     case 'loaded': {

@@ -1,8 +1,8 @@
 import { spokenLines, type TurnRecord } from '@adventure/shared'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { speakLine } from '../api'
 import { audioEngine } from '../lib/audio/engine'
-import { SpeechQueue, type ClipLookup, type SpeechItem } from '../lib/audio/speechQueue'
+import { lookupClip } from '../lib/audio/clipCache'
+import { SpeechQueue, type SpeechItem } from '../lib/audio/speechQueue'
 import type { SpeechLine } from '../lib/dialogue'
 import { useSettings } from '../settings/settingsContext'
 
@@ -29,12 +29,6 @@ export interface VoiceReader {
 
 export const narrationKey = (n: number) => `${n}:narration`
 const entryOf = (key: string) => Number(key.split(':')[0])
-
-function lookupFrom(res: Awaited<ReturnType<typeof speakLine>>): ClipLookup {
-  if (res.status === 'ready' && res.url) return { kind: 'url', url: res.url }
-  if (res.status === 'daily_limit') return { kind: 'limit', resetsAtMs: res.resetsAtMs }
-  return { kind: 'none' }
-}
 
 export function limitNoteFor(resetsAtMs: number | null): string {
   const when = resetsAtMs ? new Date(resetsAtMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null
@@ -76,7 +70,8 @@ export function useVoiceReader({
   const lineItem = useCallback(
     (n: number, characterId: string): SpeechItem => ({
       key: `${n}:${characterId}`,
-      resolve: async () => lookupFrom(await speakLine({ kind: 'line', adventureId, n, characterId })),
+      // Shared with the scene gate (M10): the opening line of a new scene was fetched while it loaded.
+      resolve: () => lookupClip({ kind: 'line', adventureId, n, characterId }),
     }),
     [adventureId],
   )
@@ -99,7 +94,7 @@ export function useVoiceReader({
     const items: SpeechItem[] = []
     for (const t of fresh) {
       if (narration && t.narration.trim()) {
-        items.push({ key: narrationKey(t.n), resolve: async () => lookupFrom(await speakLine({ kind: 'narration', adventureId, n: t.n })) })
+        items.push({ key: narrationKey(t.n), resolve: () => lookupClip({ kind: 'narration', adventureId, n: t.n }) })
       }
       if (enabled) for (const l of spokenLines(t)) items.push(lineItem(t.n, l.characterId))
     }

@@ -7,6 +7,7 @@ import {
   currentRoom,
   drawOptionsOf,
   ensureOrientation as ensureOrientationPure,
+  markHotspotUsed,
   imageRequestsOf,
   missingImageRequests,
   normaliseSettings,
@@ -87,7 +88,12 @@ export const takeTurn = playerCallable<TakeTurnResponse>(
         recipes: lookupRecipe,
         draw: drawOptionsOf(settings),
       })
-      const final = result.resolution
+      // A turn that came from tapping a hotspot uses it up (M10): it is no longer highlighted or
+      // tappable in that room, which the turn may have left. Stored on the room, so it survives reloads.
+      const final =
+        result.via?.kind === 'hotspot'
+          ? { ...result.resolution, world: markHotspotUsed(result.resolution.world, world.adventure.currentRoomId, result.via.hotspot.id) }
+          : result.resolution
       const nowMs = Date.now()
 
       const n = await db().runTransaction(async (tx) => {

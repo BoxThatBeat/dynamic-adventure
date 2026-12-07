@@ -82,8 +82,8 @@ function problemOf(views: AssetView[]): Problem {
  * The layered scene (mobile-first): background for the current orientation drawn with
  * `object-fit: cover` (fills the box on a phone in portrait and on 1080p+ desktops; images are
  * never larger than the ~1K tier, CSS scales them), transparent character sprites standing at
- * the room's slots, shimmer placeholders while images are generated and a failed/limit state
- * with retry. The box never changes size when images arrive (geometry uses the known aspect).
+ * the room's slots, and a failed/limit state with retry. No shimmer placeholders (M10): the
+ * game screen's scene gate passes a room and its cast only once their pictures are decoded. The box never changes size when images arrive (geometry uses the known aspect).
  */
 export function Scene({
   room,
@@ -165,7 +165,9 @@ export function Scene({
 
   return (
     <div ref={boxRef} data-testid="scene" data-orientation={shownOrientation} className={`relative h-full w-full overflow-hidden bg-gradient-to-br ${SCENE_TINTS[preset]}`}>
-      <BackgroundLayer url={file?.url ?? null} pending={!shown && !problem} />
+      {/* A new room starts a fresh layer (no cross-fade from the last room's picture: the scene gate
+          reveals rooms whole, M10); scars and redraws within a room still cross-fade. */}
+      <BackgroundLayer key={room?.id ?? ''} url={file?.url ?? null} />
 
       {size.width > 0 && below && <SceneGeometryContext.Provider value={geometry}>{below}</SceneGeometryContext.Provider>}
 
@@ -200,7 +202,7 @@ export function Scene({
       <div className="pointer-events-none absolute left-3 top-[var(--scene-top-inset,0.75rem)] flex max-w-[80%] flex-col items-start gap-1.5">
         {room && <h2 className="rounded-lg bg-slate-950/55 px-2.5 py-1 text-sm font-semibold text-white shadow backdrop-blur-sm">{room.name}</h2>}
         {working && (
-          <p className="shimmer rounded-full bg-slate-950/55 px-2.5 py-1 text-xs text-slate-200 backdrop-blur-sm" role="status">
+          <p className="rounded-full bg-slate-950/55 px-2.5 py-1 text-xs text-slate-200 backdrop-blur-sm" role="status">
             {shown ? (otherReady ? 'Redrawing for this screen…' : 'Updating the scene…') : 'Painting the scene…'}
           </p>
         )}
@@ -228,11 +230,14 @@ export function Scene({
 
 /**
  * Background image. A new link of the chain (a scar edit, or the picture for this screen shape)
- * cross-fades in over the old one once it has loaded; until then the old picture stays.
+ * cross-fades in over the old one once it has loaded; until then the old picture stays. No
+ * shimmer placeholder (M10): the scene gate shows a room only once its picture is decoded, and
+ * if a picture is still missing after that (failed, daily limit, safety timeout) the preset's
+ * tint stays with a calm note in the corner.
  */
-function BackgroundLayer({ url, pending }: { url: string | null; pending: boolean }) {
+function BackgroundLayer({ url }: { url: string | null }) {
   return (
-    <div className={`absolute inset-0 ${pending ? 'shimmer' : ''}`} data-testid="scene-background">
+    <div className="absolute inset-0" data-testid="scene-background">
       <CrossfadeImage url={url} className="absolute inset-0 h-full w-full object-cover" />
     </div>
   )
@@ -257,12 +262,14 @@ interface SpriteProps {
 function Sprite({ slotId, character, view, box, selected, down, showHp, actionLabel, targeting, effect, onSelect }: SpriteProps) {
   const url = view.status === 'ready' ? view.doc!.file!.url : null
   const failed = view.status === 'failed' || view.status === 'deferred' || view.status === 'missing'
-  const silhouette = (
-    <div aria-hidden="true" className={`absolute inset-0 flex flex-col items-center opacity-60 ${failed ? '' : 'shimmer'}`}>
+  // A picture that could not be drawn leaves a still silhouette; one still being drawn (only after
+  // the scene gate's safety timeout) shows nothing but the name plate until it arrives (M10).
+  const silhouette = failed ? (
+    <div aria-hidden="true" data-testid="sprite-silhouette" className="absolute inset-0 flex flex-col items-center opacity-60">
       <div className="aspect-square w-[38%] rounded-full bg-slate-300/30" />
       <div className="mt-[4%] w-[70%] flex-1 rounded-t-[40%] rounded-b-lg bg-slate-300/25" />
     </div>
-  )
+  ) : null
   const glow = selected ? (targeting ? 'drop-shadow-[0_0_10px_rgba(248,113,113,0.95)]' : 'drop-shadow-[0_0_10px_rgba(251,191,36,0.85)]') : 'drop-shadow-[0_6px_10px_rgba(0,0,0,0.45)]'
   return (
     <figure

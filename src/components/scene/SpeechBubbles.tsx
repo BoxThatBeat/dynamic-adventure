@@ -1,3 +1,4 @@
+import { SPRITE_FACE_DEPTH } from '@adventure/shared'
 import { useState } from 'react'
 import { BUBBLE_GAP, BUBBLE_MARGIN, bubbleWidth, maxOpenBubbles, openLines, placeBubbles, type BubbleRequest } from '../../lib/bubbleLayout'
 import type { SpeechLine } from '../../lib/dialogue'
@@ -47,17 +48,24 @@ export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headL
     const h = geometry.slotBox(slotOf[l.characterId]!)!.head
     return { x: h.x, y: h.y - headLift }
   }
+  // Below the face: where a bubble hangs when the head is too close to the top (M10, tall sprites).
+  const chin = (l: SpeechLine) => {
+    const box = geometry.slotBox(slotOf[l.characterId]!)!
+    return { x: box.head.x, y: box.head.y + SPRITE_FACE_DEPTH * box.height }
+  }
   const requests: BubbleRequest[] = ordered.map((l) => ({
     id: l.key,
     anchor: head(l),
+    below: chin(l),
     width: open.has(l.key) ? width : Math.min(160, W - 2 * BUBBLE_MARGIN),
     height: heights[l.key] ?? 0,
   }))
-  // Lines shown before "More": three, or two when that keeps the bubble above the head (phones).
+  // Lines shown before "More": three, or two when that keeps the bubble above the head (phones);
+  // three again when not even two fit above (the bubble then hangs below the face).
   const lineHeight = W >= 640 ? 24 : 20
   const clampFor = (l: SpeechLine) => {
     const room = head(l).y - BUBBLE_GAP - insets.top - BUBBLE_MARGIN
-    return room >= BUBBLE_CHROME + 3 * lineHeight ? 3 : 2
+    return room >= BUBBLE_CHROME + 3 * lineHeight || room < BUBBLE_CHROME + 2 * lineHeight ? 3 : 2
   }
   const placed = new Map(placeBubbles(requests, { width: W, height: H, top: insets.top, bottom: insets.bottom }).map((p) => [p.id, p]))
   const measured = (key: string) => heights[key] !== undefined
@@ -94,6 +102,7 @@ export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headL
             line={l}
             style={style}
             tailX={p.tailX}
+            tailEdge={p.tailEdge}
             lines={clampFor(l)}
             expanded={expanded === l.key}
             maxTextHeight={visibleHeight - 64}
@@ -116,6 +125,7 @@ interface BubbleProps {
   line: SpeechLine
   style: { left: number; top: number; width: number; visibility: 'visible' | 'hidden' }
   tailX: number | null
+  tailEdge: 'bottom' | 'top'
   /** Lines shown while collapsed (2 or 3). */
   lines: number
   expanded: boolean
@@ -126,7 +136,7 @@ interface BubbleProps {
   voice?: { playing: boolean; toggle: () => void }
 }
 
-function Bubble({ boxRef, line, style, tailX, lines, expanded, maxTextHeight, onToggle, onReply, onDismiss, voice }: BubbleProps) {
+function Bubble({ boxRef, line, style, tailX, tailEdge, lines, expanded, maxTextHeight, onToggle, onReply, onDismiss, voice }: BubbleProps) {
   const [overflowing, setOverflowing] = useState(false)
   const canToggle = overflowing || expanded
   const text = (
@@ -206,13 +216,22 @@ function Bubble({ boxRef, line, style, tailX, lines, expanded, maxTextHeight, on
       ) : (
         text
       )}
-      {tailX !== null && (
-        <span
-          aria-hidden="true"
-          className="absolute top-full h-0 w-0 border-x-[9px] border-t-[11px] border-x-transparent border-t-amber-50 drop-shadow-[0_2px_1px_rgba(0,0,0,0.25)]"
-          style={{ left: tailX - 9 }}
-        />
-      )}
+      {tailX !== null &&
+        (tailEdge === 'top' ? (
+          <span
+            aria-hidden="true"
+            data-tail="top"
+            className="absolute bottom-full h-0 w-0 border-x-[9px] border-b-[11px] border-x-transparent border-b-amber-50 drop-shadow-[0_-2px_1px_rgba(0,0,0,0.2)]"
+            style={{ left: tailX - 9 }}
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            data-tail="bottom"
+            className="absolute top-full h-0 w-0 border-x-[9px] border-t-[11px] border-x-transparent border-t-amber-50 drop-shadow-[0_2px_1px_rgba(0,0,0,0.25)]"
+            style={{ left: tailX - 9 }}
+          />
+        ))}
     </section>
   )
 }

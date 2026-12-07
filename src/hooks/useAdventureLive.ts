@@ -26,6 +26,11 @@ export interface AdventureLive {
   characters: Character[]
   /** Characters defeated in the current room (drawn where they fell, M6). */
   fallen: Character[]
+  /**
+   * Room whose characters `characters` / `fallen` are (M10): right after a move they still hold
+   * the previous room's until the new listener answers, so the scene gate waits for this to match.
+   */
+  castRoomId: string | null
   /** Oldest first: earlier pages the player loaded, then the live window. */
   turns: TurnRecord[]
   /** Older log entries exist before `turns[0]`. */
@@ -58,6 +63,7 @@ export function useAdventureLive(adventureId: string): AdventureLive {
   const [room, setRoom] = useState<Room | null>(null)
   const [characters, setCharacters] = useState<Character[]>([])
   const [fallen, setFallen] = useState<Character[]>([])
+  const [castRoomId, setCastRoomId] = useState<string | null>(null)
   const [turns, setTurns] = useState<TurnRecord[]>([])
   const [earlier, setEarlier] = useState<TurnRecord[]>([])
   const [earlierStatus, setEarlierStatus] = useState<AdventureLive['earlierStatus']>('idle')
@@ -122,6 +128,7 @@ export function useAdventureLive(adventureId: string): AdventureLive {
       }
       setCharacters(list.sort((a, b) => a.id.localeCompare(b.id)))
       setFallen(down.sort((a, b) => a.id.localeCompare(b.id)))
+      setCastRoomId(roomId)
     }, fail)
     return () => {
       unsubRoom()
@@ -158,6 +165,7 @@ export function useAdventureLive(adventureId: string): AdventureLive {
     room: room && room.id === roomId ? room : null,
     characters,
     fallen,
+    castRoomId,
     turns: all,
     hasEarlier: oldest > 0,
     earlierStatus,

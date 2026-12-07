@@ -2,6 +2,7 @@ import { DEFAULT_SETTINGS, applySettingsPatch, type ResolvedEvent, type Settings
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetClipCache } from '../lib/audio/clipCache'
 import { SettingsContext } from '../settings/settingsContext'
 import { turnRecord } from '../test/fixtures'
 import { useVoiceReader } from './useVoiceReader'
@@ -27,7 +28,10 @@ function setup(initial: TurnRecord[], patch: SettingsPatch = {}, readOpening = f
   })
 }
 
-beforeEach(() => speakLine.mockClear())
+beforeEach(() => {
+  speakLine.mockClear()
+  resetClipCache()
+})
 
 describe('useVoiceReader (M8 character voices)', () => {
   it('reads new lines in order, never the ones on screen when the save opened', async () => {

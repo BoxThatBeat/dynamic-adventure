@@ -52,6 +52,9 @@ describe('demo storyteller (emulator play)', () => {
 
     const talk = await play('hello there')
     expect(talk.resolution.outcomes.map((o) => o.name)).toEqual(['start_turn', 'spawn_character', 'speak'])
+    // M10: the demo narrates in story words like the real narrator is told to ("appears", not "appears (8 HP)").
+    expect(talk.narration).toContain('Weary Traveller appears.')
+    expect(talk.narration).not.toMatch(/\d|\bHP\b|\bDC\b/)
 
     const travellerId = Object.keys(world.characters)[0]!
     expect(world.characters[travellerId]!.notes).toHaveLength(1)

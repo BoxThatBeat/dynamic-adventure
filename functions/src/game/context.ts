@@ -21,7 +21,8 @@ import {
   type TurnVia,
   type World,
 } from '@adventure/shared'
-import { ENDING_GUIDANCE, hotspotGuidance, pacingGuidance, wrapPlayerInput } from './prompts'
+import { inFiction } from './fiction'
+import { ENDING_GUIDANCE, EYES_ONLY, hotspotGuidance, pacingGuidance, wrapPlayerInput } from './prompts'
 
 /**
  * Builds the compact text context the orchestrator sees each turn. Ids are always shown so
@@ -270,7 +271,11 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
     out.push('On the ground:')
     for (const it of room.groundItems) out.push(`- ${describeItem(it)}`)
   }
-  if (room.hotspots.length) out.push(`Hotspots (hidden until found): ${room.hotspots.map(describeHotspot).join(', ')}`)
+  if (room.hotspots.length) {
+    // Used ones are no longer tappable (M10); the player may still ask about them in words.
+    const used = new Set(room.usedHotspotIds)
+    out.push(`Hotspots (hidden until found): ${room.hotspots.map((h) => `${describeHotspot(h)}${used.has(h.id) && h.kind !== 'exit' ? ' [already used]' : ''}`).join(', ')}`)
+  }
   if (room.background.scars.length) out.push(`Lasting changes: ${room.background.scars.map((s) => s.description).join('; ')}`)
   out.push(`Room picture edits left (scar_room): ${scarEditsLeft(world, room.id)}`)
   const fallen = Object.values(world.characters).filter((c) => c.status === 'defeated' && c.roomId === room.id)
@@ -344,6 +349,23 @@ export function dialogueLines(events: readonly ResolvedEvent[]): string[] {
   })
 }
 
+/**
+ * Header of the narrator's event list. The engine's summaries keep their numbers (rolls, damage,
+ * health): the narrator needs them to judge severity, and they are labelled so it never quotes them (M10).
+ */
+export const HAPPENED_HEADER = `What actually happened (in order; game records ${EYES_ONLY}):`
+
+/** Health as a word, so the narrator has the severity without a number to repeat (M10). */
+export function healthWord(hp: number, maxHp: number): string {
+  if (hp <= 0) return 'down'
+  const f = hp / Math.max(1, maxHp)
+  if (f >= 1) return 'unhurt'
+  if (f >= 0.75) return 'lightly hurt'
+  if (f >= 0.5) return 'hurt'
+  if (f >= 0.25) return 'badly hurt'
+  return 'close to collapse'
+}
+
 export interface NarratorContextInput {
   world: World
   input: string
@@ -362,7 +384,7 @@ export function buildNarratorContext({ world, input, events, refusals, via = nul
   const out: string[] = []
   out.push(`Setting: ${world.adventure.title}. The player (${p.name}) is in ${room.name}: ${truncate(room.description, 300)}`)
   if (present.length) out.push(`Present: ${present.map((c) => `${c.name} (${c.hostile ? 'hostile' : c.role})`).join(', ')}.`)
-  out.push(`Player health: ${p.stats.hp}/${p.stats.maxHp}.`)
+  out.push(`Player health (${EYES_ONLY}): ${p.stats.hp}/${p.stats.maxHp}, ${healthWord(p.stats.hp, p.stats.maxHp)}.`)
   const lead =
     via?.kind === 'reply'
       ? `The player said to ${via.character.name}:`
@@ -376,7 +398,7 @@ export function buildNarratorContext({ world, input, events, refusals, via = nul
   out.push('', lead, wrapPlayerInput(input))
   const lines = narratableEvents(events).map((e) => `- ${e.summary}`)
   const spoken = dialogueLines(events)
-  out.push('', 'What actually happened (in order):', ...(lines.length || spoken.length ? lines : ['- Nothing changed.']))
+  out.push('', HAPPENED_HEADER, ...(lines.length || spoken.length ? lines : ['- Nothing changed.']))
   if (spoken.length) out.push('', 'Spoken this turn (already shown to the player in speech bubbles; do not repeat word for word):', ...spoken)
   if (refusals.length) out.push('', 'Attempts the rules refused (describe in-story):', ...refusals.map((r) => `- ${r}`))
   if (world.adventure.status === 'ended') out.push('', ...epilogueBrief(world, forcedEnding))
@@ -417,7 +439,11 @@ export function fallbackNarration(events: readonly ResolvedEvent[], refusals: re
     .filter((e) => e.type !== 'tension_changed')
     // "combines A and B into C" already says the ingredients went.
     .filter((e) => !(e.type === 'item_removed' && e.cause === 'crafted'))
-    .map((e) => e.summary)
+    // Prose the player reads: outcomes in story words, no game numbers (M10).
+    .flatMap((e) => {
+      const t = inFiction(e.summary)
+      return t ? [t] : []
+    })
   const speakers = [...new Set(events.flatMap((e) => (e.type === 'character_spoke' ? [e.name] : [])))]
   const all = [...lines, ...refusals.map((r) => `That didn't work: ${r}.`)]
   if (!all.length && speakers.length) return `${speakers.join(' and ')} ${speakers.length > 1 ? 'speak' : 'speaks'}.`

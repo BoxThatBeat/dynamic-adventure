@@ -1,3 +1,4 @@
+import { SPRITE_HEIGHT } from '@adventure/shared'
 import { describe, expect, it } from 'vitest'
 import { clipToContainer, coverLayout, hitBox, obscuredInsets, rectToScreen, spriteBox, toScreen } from './sceneLayout'
 
@@ -38,13 +39,18 @@ describe('cover layout (object-fit: cover maths)', () => {
   it('sprites stand with their feet on the slot and scale with the shown image', () => {
     const l = coverLayout(390, 844, 9 / 16)
     const b = spriteBox(l, { x: 0.5, y: 0.5, scale: 1 }, 'portrait', 0.5)
-    expect(b.height).toBeCloseTo(0.27 * 844)
+    expect(b.height).toBeCloseTo(SPRITE_HEIGHT.portrait * 844)
+    // M10: clearly larger than the first playtest's sprites (0.27 / 0.45 of the image height).
+    expect(SPRITE_HEIGHT.portrait / 0.27).toBeGreaterThanOrEqual(1.35)
+    expect(SPRITE_HEIGHT.landscape / 0.45).toBeGreaterThanOrEqual(1.35)
+    expect(SPRITE_HEIGHT.portrait / 0.27).toBeLessThanOrEqual(1.5)
+    expect(SPRITE_HEIGHT.landscape / 0.45).toBeLessThanOrEqual(1.5)
     expect(b.width).toBeCloseTo(b.height * 0.5)
     expect(b.top + b.height).toBeCloseTo(0.5 * 844)
     expect(b.left + b.width / 2).toBeCloseTo(195)
     expect(b.head).toEqual({ x: b.feet.x, y: b.top })
     const big = spriteBox(coverLayout(1920, 1080, 16 / 9), { x: 0.3, y: 0.9, scale: 1 }, 'landscape', 0.5)
-    expect(big.height).toBeCloseTo(0.45 * 1080)
+    expect(big.height).toBeCloseTo(SPRITE_HEIGHT.landscape * 1080)
   })
 })
 
