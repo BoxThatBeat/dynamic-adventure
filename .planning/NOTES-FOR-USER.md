@@ -2,8 +2,8 @@
 
 ## Start here
 
-The game is complete through M9 (the last milestone) and has only ever run on the local emulators with the mock Gemini
-provider. The README (`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the
+The game is complete through M9 (the last milestone) and has only run on the local emulators, with the mock Gemini
+provider and (once, 2026-12-06) the real Gemini API on a Free-tier key: see "Real-model smoke test" at the end. The README (`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the
 short version. The per-milestone notes below are the history of decisions; notes that no longer apply are marked **(obsolete)**.
 
 Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm run test:integration` and (since
@@ -23,8 +23,11 @@ README "Access control (guest list)".
 1. Firebase project `dynamic-adventure` on the **Blaze** plan.
 2. Console: enable **Google** sign-in (check the authorized domains); create **Firestore** and the default **Storage**
    bucket; add a **Web app** and copy its config into `.env.local` (template: `.env.example`).
-3. Create a Gemini API key with billing on (pictures have no free tier), then
-   `firebase use dynamic-adventure && firebase functions:secrets:set GEMINI_API_KEY`.
+3. **The stored `GEMINI_API_KEY` is on the Free tier (checked 2026-12-06): pictures and music fail with 429 "limit: 0"
+   and `gemini-3.8-flash` is mostly unavailable.** The key belongs to a Google Cloud project without billing (billing is
+   on for `dynamic-adventure`, but that project only has the Firebase browser key). Fix: AI Studio > Projects, import
+   `dynamic-adventure` (or set up billing on the key's project) so the key shows Tier 1 or higher, create a key there,
+   then `firebase use dynamic-adventure && firebase functions:secrets:set GEMINI_API_KEY`.
 4. Bucket CORS for postcards: `gcloud storage buckets update gs://dynamic-adventure.firebasestorage.app --cors-file=cors.json`.
 5. A **budget alert** in Google Cloud Billing (alerts only; the per-player daily caps are the hard limits).
 5a. **Add your own email to the allowlist before deploying (or right after), or you will lock yourself out**: console >
@@ -43,20 +46,22 @@ README "Access control (guest list)".
 
 ### (b) Never verified against the real API
 
-No real Gemini call was ever made. Expect to tune these at the first live run:
+A first real-model smoke test ran on 2026-12-06 (details in the last section). Text, function calling and voices now
+work against the real API; **pictures and music could not be generated** because the key is on the Free tier. Still to
+check at the first billed run:
 
-- New-adventure setup in JSON mode (`responseJsonSchema` generated from zod): the model may reject a schema keyword.
-- The orchestrator's function-calling rounds (tool declarations, up to 4 rounds), story pacing, epilogues, memory
-  summaries, crafting proposals, enemy stats, when it scars rooms or changes looks.
-- Image request shape (`imageConfig.imageSize: '1K'`), edits with an inline source image, and **chroma keying** of real
-  sprite output (`functions/src/images/chroma.ts`).
-- **Hotspot placement**: the model places hotspots without seeing the picture; the other orientation is a computed guess.
-- **TTS**: request shape (`speechMetadata.style`), WAV parsing, whether voices fit characters (the low/high pitch tags
-  in `shared/src/game/voices.ts` come from the Chirp 3 HD list, not Gemini's docs), real cost per line.
-- **Lyria** (character themes): the Interactions API request and response mapping, decoding the real 30 s MP3, whether
-  "Instrumental only, no vocals" is obeyed, generation time, preview rate limits, and the API storing interactions
-  server-side by default. The Gemini API terms require users to be 18+ (apps must not target under-18s) — that covers the
+- **Every picture**: real output (size, time), `imageConfig.imageSize: '1K'`, edits with an inline source image,
+  **chroma keying** of real sprites and icons (`functions/src/images/chroma.ts`), and **hotspot placement** (the model
+  places hotspots without seeing the picture; the other orientation is a computed guess).
+- **Lyria** (character themes): the response mapping, decoding the real 30 s MP3, whether "Instrumental only, no vocals"
+  is obeyed, generation time, preview rate limits, and the API storing interactions server-side by default. The request
+  shape passed validation. The Gemini API terms require users to be 18+ (apps must not target under-18s); that covers the
   whole game.
+- **`gemini-3.8-flash` itself**: on the Free tier it was overloaded (503) or took 3–4 minutes, so every browser turn was
+  answered by the fallback `gemini-3.5-flash-lite`. Its latency, story quality, pacing across acts and epilogues need a
+  billed run.
+- Voices by ear (the low/high pitch tags in `shared/src/game/voices.ts`) and the real cost per line.
+- Safety blocks: none was seen.
 - Theme playback on real phones (autoplay after the first tap, background pause, ducking by ear): only checked through the
   audio engine's state in headless Chromium, where nothing can be heard.
 - Also never exercised for real: Web Share with files on a phone, the bucket CORS command, Hosting headers on the CDN,
@@ -553,3 +558,50 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
 - **Not verified live**: the real ID token's claims for Google sign-in on the real project (expected: `email`,
   `email_verified: true`, `firebase.sign_in_provider: 'google.com'`, as in the Auth emulator), and rules `exists()` billing
   on the real bill.
+
+## Real-model smoke test (2026-12-06)
+
+The owner authorised a small paid test against the real Gemini API. Provider-level scripts ran first, then two browser
+drives at 390×844 on the emulators with `GEMINI_PROVIDER=real`. Nothing was deployed and the real project was not
+touched; the key was used only through the gitignored `functions/.secret.local`, which is back to its placeholder.
+
+- **Blocker: the key is on the Free tier.** Every image call and the Lyria call got 429 "limit: 0" (so they cost
+  nothing); `gemini-3.8-flash` answered 503 "high demand" or queued for minutes, and later hit its free daily quota; TTS
+  allows 10 requests on the free tier. See (a) step 3 for the fix. All five model ids exist; aspect ratio, model ids and
+  the Lyria `{model, input}` request passed validation before the quota check.
+- **API version**: `@google/genai` defaults to `v1`, which rejects TTS `speechConfig` / `speechMetadata` and has no
+  Interactions API. The client now uses `v1beta` (`GEMINI_API_VERSION` in `functions/src/config/models.ts`).
+- **JSON setup schema**: the zod-generated schema failed with 400 "too many states for serving" after 300 s.
+  `simplifyJsonSchema` (`shared/src/game/tools.ts`) now drops value bounds (min/max, lengths, item counts, pattern,
+  format) as well as `$schema` / `additionalProperties`; zod still enforces them on the reply. After the fix the setup
+  passed zod with a good three-act outline and hotspots inside the portrait band.
+- **Thinking**: with the default (high) thinking `gemini-3.8-flash` took 77–253 s per call; minimal is rejected; low
+  takes about 1 s when the model is not overloaded. `THINKING_LEVELS` sets low for the story model.
+- **Overload handling** (`functions/src/gemini/real.ts`): up to two retries for transient errors (429/500/503/504; not for
+  daily or zero quotas, or a long retryDelay); a fresh exchange on `gemini-3.8-flash` gets 40 s
+  (`PRIMARY_TEXT_PATIENCE_MS`) before `gemini-3.5-flash-lite` answers (`TEXT_FALLBACKS`); after a failure the story model
+  is skipped for 5 minutes (`PRIMARY_TEXT_COOLDOWN_MS`). A function-calling exchange continues on the model that answered
+  its first round, because thought signatures belong to that model.
+- **Turn time budget** (`functions/src/game/pipeline.ts`, `functions/src/config/limits.ts`): every model call has a
+  timeout; a turn spends at most 100 s (`STORY_MODEL_BUDGET_MS`) and keeps 20 s for the narrator
+  (`NARRATOR_RESERVE_MS`). If a later orchestrator round fails, the turn narrates what already happened instead of failing.
+- **Narration fixes**: the automatic "time passes" tension rise is no longer shown to the narrator (it narrated "time
+  passes, nothing changes"); a refused move that the model then fixed (create_room, then move) is no longer narrated as a
+  failure.
+- **Speech**: lines like "*Muttering in his sleep* Who's there?" now have the stage directions removed (`spokenWords` in
+  `shared/src/game/engine.ts`), and the speak tool's description says words only.
+- **Prompts**: background prompts may not name a style or orientation (the game adds its own); the orchestrator moves the
+  player only when asked to go somewhere, and only characters present can speak (flash-lite moved the player on "look
+  around" and voiced an absent character); crafting sprite prompts no longer ask for "isolated on white", and
+  `withoutBackdrop` (`functions/src/images/prompts.ts`) strips such phrases from sprite and icon prompts.
+- **Worked first time**: plain text, all 23 tool declarations, multi-round function calling with ids and thought
+  signatures, narrator, memory summaries, crafting proposals (a grappling hook from rope + hook; key + lantern refused
+  with an in-world reason), TTS (24 kHz mono WAV, about 2 s per line, read word for word, style audible in a transcript),
+  WAV to MP3, and the picture-failed message in the scene.
+- **Timings**: flash-lite setup 3.7 s and whole turns 4–6 s; `gemini-3.5-flash` setup 56 s; browser drive 1 (before the
+  cool-down existed): createAdventure 26.6 s, turns 86/57/84/30/6/3 s; drive 2: createAdventure 5.9 s, turns
+  6.1/4.1/4.4/5.3 s.
+- **Spend**: 3 image attempts and 1 music attempt, all refused (429, not billed); about 14 TTS lines and about 95 text
+  calls, all on the Free tier.
+- **Layout note (not changed)**: hotspots may sit in 0.1–0.6 of the portrait height, but with the log open the story sheet
+  starts at about 0.44, so a low hotspot can be hidden under it.

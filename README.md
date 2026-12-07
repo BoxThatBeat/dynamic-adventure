@@ -280,6 +280,11 @@ All tunables are constants in code, each with a comment. Change them there and r
 | What | Where | Default |
 |---|---|---|
 | Model ids | `functions/src/config/models.ts` `MODELS` | text `gemini-3.8-flash`, cheap text `gemini-3.5-flash-lite`, image/edit `gemini-nano-banana-2.1`, TTS `gemini-3.8-flash-lite-tts` |
+| Gemini REST API version | `models.ts` `GEMINI_API_VERSION` | `v1beta` (the SDK's default `v1` has no TTS voice fields and no Interactions API) |
+| Thinking level of the story model | `models.ts` `THINKING_LEVELS` | `low` for `gemini-3.8-flash` (the API default took minutes per call in the smoke test) |
+| Text fallback when the story model is overloaded or slow | `models.ts` `TEXT_FALLBACKS`, `PRIMARY_TEXT_PATIENCE_MS`, `PRIMARY_TEXT_COOLDOWN_MS` | `gemini-3.8-flash` → `gemini-3.5-flash-lite` after 40 s or a 503/429; then straight to the fallback for 5 min per instance |
+| Retries of transient API errors | `functions/src/gemini/real.ts` `RETRY_DELAYS_MS` | 503/500/504/short 429: after 1.5 s and 4 s; a spent daily quota is not retried |
+| Model time per turn / new adventure | `limits.ts` `STORY_MODEL_BUDGET_MS`, `NARRATOR_RESERVE_MS` | 100 s (inside the 120 s function timeout), 20 s of it kept for the narrator |
 | Image size cap | `models.ts` `MAX_IMAGE_SIZE` | `1K` (2K/4K never requested) |
 | Narrator voices per preset | `models.ts` `NARRATOR_VOICES` | fantasy Sadaltager, sci-fi Iapetus, noir Algenib, horror Enceladus |
 | Daily story turns per player | `functions/src/config/limits.ts` `DAILY_TURN_LIMIT` | 300 (UTC day; failed turns refunded; combat buttons and drops free) |
@@ -370,7 +375,13 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    - Storage: create the default bucket (`dynamic-adventure.firebasestorage.app`).
    - Project settings > Your apps: add a **Web app**, copy its config into `.env.local` (from `.env.example`).
 3. Gemini API key from https://aistudio.google.com/apikey for the same Google Cloud project, with billing enabled
-   (pictures have no free tier). Then:
+   (pictures have no free tier). **The key stored as `GEMINI_API_KEY` on 2026-12-06 is on the Free tier**: it belongs
+   to a project without billing (not `dynamic-adventure`, whose only key is the Firebase browser key), so every picture
+   and every theme fails with `429 ... limit: 0 ... Free Tier`, and the story model is deprioritised (503 "high demand",
+   minutes per call). Fix before deploying: in AI Studio > Projects, import `dynamic-adventure` (billing is enabled
+   there) and create the key in it, or set up billing for the key's own project; the Projects page must show
+   **Tier 1** or higher. Then set the secret again. Free-tier prompts may also be used to improve Google's products.
+   Then:
    ```sh
    firebase login
    firebase use dynamic-adventure
@@ -450,25 +461,43 @@ errors after each step.
 
 ## Never verified against the real API
 
-The whole game was built and tested against `MockGemini` and the emulators. No real Gemini call was ever made, so these
-are untested and may need prompt, schema or threshold tweaks at the first live run:
+The game was built against `MockGemini` and the emulators. On **2026-12-06** a first real-model smoke test ran the
+real provider (provider-level scripts and two browser drives on the emulators with `GEMINI_PROVIDER=real`). The key
+was on the **Free tier** (see [First deploy checklist](#first-deploy-checklist) step 3), so pictures and music could
+not be generated. Details and timings: `.planning/NOTES-FOR-USER.md`, "Real-model smoke test".
 
-- **JSON-mode setup**: the new-adventure call sends `responseJsonSchema` generated from zod; the model may reject a
-  schema keyword.
-- **Function-calling rounds**: the orchestrator's tool declarations and up-to-4-round loop; story quality, pacing across
-  acts, epilogues.
-- **Chroma keying**: sprites and icons are drawn on flat magenta/green and keyed out (`functions/src/images/chroma.ts`);
-  real output may have shadows or tinted edges.
-- **Hotspot placement**: the model places hotspots without seeing the picture; the other orientation is a computed guess.
-- **TTS**: the request shape (`speechMetadata.style`), the WAV response parsing, voice choice by ear, and the real cost per
-  line.
-- Image request shape (`imageConfig.imageSize: '1K'`) and edits with an inline source image.
-- **Lyria**: the Interactions API request (`interactions.create({ model, input })`) and response mapping
-  (`output_audio.data`, with a fallback to `steps[]` content blocks), decoding the real 30 s stereo MP3 with
-  `mpg123-decoder` (it was only tested on MP3s made locally with LAME), whether the prompt really yields instrumental music
-  without vocals, how long a generation takes, the preview model's rate limits, and the Interactions API storing requests
-  server-side by default (we send exactly the documented fields). The Gemini API terms say users must be 18+ and apps must
-  not be directed at under-18s; that applies to the whole game, not only to music.
+**Verified live (2026-12-06)**, after fixes:
+
+- Model ids: all five exist (`v1beta` ListModels). The SDK must talk to `v1beta` (`GEMINI_API_VERSION`).
+- **JSON-mode setup**: the schema is accepted once value bounds are left out (`simplifyJsonSchema`); the reply passes
+  zod; good three-act outlines, hotspots inside the portrait band, modest starting items.
+- **Function calling**: all 23 tool declarations accepted; multi-round turns with call ids and thought signatures echoed
+  back; sensible tool use (create_room + move, spawn_character + speak, skill_check, use_item with failure damage,
+  item on a hotspot, update_character_memory). Narrator, memory summaries and crafting (JSON, including a refusal)
+  work. The story model's thinking level is set to low, and a fallback model takes over when it is overloaded.
+- **TTS**: request shape (`speechConfig` + `speechMetadata.style`), 24 kHz mono 16-bit WAV, WAV → MP3, about 2 s per
+  line, lines read word for word with the style audible (checked by transcription, not by ear), 12 lines through
+  `speakLine` in the browser.
+- Image and Lyria requests pass validation (aspect ratio, model id, Interactions fields), and a refused picture shows
+  "Some pictures could not be drawn. Try again" in the scene.
+
+**Still unverified** (expect to tune these at the first billed run):
+
+- **Every picture**: real output size and time, `imageConfig.imageSize: '1K'` (not validated before the quota check),
+  edits with an inline source image, **chroma keying** of real sprites and icons (`functions/src/images/chroma.ts`),
+  sprite scale against real backgrounds, and whether pictures show the hotspots where the model placed them (it places
+  them without seeing the picture; the other orientation is a computed guess).
+- **Lyria**: the response mapping (`output_audio.data`, with a fallback to `steps[]` content blocks), decoding the real
+  30 s MP3 with `mpg123-decoder`, vocals despite the prompt, generation time, preview rate limits, and the Interactions
+  API storing requests server-side by default. The Gemini API terms say users must be 18+ and apps must not be directed
+  at under-18s; that applies to the whole game.
+- **`gemini-3.8-flash` on a billed key**: on the Free tier it answered 503 "high demand" or took 3–4 minutes per call,
+  so every browser turn ran on the fallback `gemini-3.5-flash-lite`. The story model's latency, story quality, pacing
+  across acts and epilogues still need a billed run (turn timings are in the Functions logs; a fallback logs
+  "answering with gemini-3.5-flash-lite").
+- Voices by ear (the low/high pitch tags in `shared/src/game/voices.ts`) and the real cost per line.
+- Safety blocks: no blocked response was seen; a blocked orchestrator call fails the turn (refunded, Retry), a blocked
+  narrator falls back to the event summaries.
 - Theme playback on real phones: autoplay after the first tap, pausing in the background (tested only by faking
   `visibilityState` in headless Chromium, where audio is silent), ducking under voices by ear.
 - Web Share with files on a real phone (only the download fallback was exercised), the bucket CORS command, Hosting
