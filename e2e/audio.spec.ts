@@ -117,7 +117,8 @@ test.describe('sound', () => {
     await expect(root).toHaveAttribute('data-theme-playing', /.+/, { timeout: 60_000 })
     const quill = (await root.getAttribute('data-theme-playing'))!
     expect(quill).toMatch(/quill/i)
-    expect(themeFiles.some((s) => s === 200 || s === 206)).toBe(true)
+    // The audio element may start before its file's response event reaches the test: poll.
+    await expect.poll(() => themeFiles.some((s) => s === 200 || s === 206)).toBe(true)
     await expect.poll(() => themePlays(game)).toBe(1)
 
     // A voice ducks the music while it speaks.
