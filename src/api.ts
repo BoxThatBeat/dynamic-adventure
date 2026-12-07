@@ -11,6 +11,8 @@ import {
   TakeTurnResponseSchema,
   UpdateSettingsResponseSchema,
   GetAllowancesResponseSchema,
+  GetAccessResponseSchema,
+  type GetAccessResponse,
   type GetAllowancesResponse,
   type CallableName,
   type CraftItemsRequest,
@@ -36,15 +38,24 @@ import {
   type UpdateSettingsResponse,
 } from '@adventure/shared'
 import { httpsCallable } from 'firebase/functions'
+import { reportIfNotInvited } from './access/notInvited'
 import { functions } from './firebase'
 
 /**
  * Typed wrappers around Cloud Functions callables. Responses are validated with the
- * shared zod schemas so a client/server contract drift fails loudly.
+ * shared zod schemas so a client/server contract drift fails loudly. A `not_invited` refusal
+ * (the player was taken off the guest list mid-session) is also reported to <AccessGate>,
+ * which then shows the not-invited screen; the error is still thrown to the caller.
  */
 async function invoke<Req, Res>(name: CallableName, schema: { parse(data: unknown): Res }, request: Req, timeoutMs?: number): Promise<Res> {
   const call = httpsCallable<Req, unknown>(functions, name, timeoutMs ? { timeout: timeoutMs } : undefined)
-  const result = await call(request)
+  let result
+  try {
+    result = await call(request)
+  } catch (err) {
+    reportIfNotInvited(err)
+    throw err
+  }
   return schema.parse(result.data)
 }
 
@@ -86,3 +97,6 @@ export const updateSettings = (request: UpdateSettingsRequest): Promise<UpdateSe
 
 /** Today's allowances, read-only (M9 settings screen). */
 export const getAllowances = (): Promise<GetAllowancesResponse> => invoke(CALLABLES.getAllowances, GetAllowancesResponseSchema, {})
+
+/** Is the signed-in account on the guest list? Never throws for strangers (`allowed: false`). */
+export const getAccess = (): Promise<GetAccessResponse> => invoke(CALLABLES.getAccess, GetAccessResponseSchema, {})

@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react'
+import { AccessGate } from './access/AccessGate'
 import { AuthGate } from './auth/AuthGate'
 import { useAuth } from './auth/authContext'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -53,7 +54,10 @@ export default function App() {
     <ErrorBoundary>
       <OfflineBanner />
       <AuthGate>
-        <Screens />
+        {/* Guest list: nothing below (listeners, callables, game UI) mounts for a stranger. */}
+        <AccessGate>
+          <Screens />
+        </AccessGate>
       </AuthGate>
     </ErrorBoundary>
   )

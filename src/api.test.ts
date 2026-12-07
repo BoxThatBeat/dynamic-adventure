@@ -7,6 +7,7 @@ vi.mock('firebase/functions', () => ({ httpsCallable }))
 vi.mock('./firebase', () => ({ functions: { fake: true } }))
 
 const api = await import('./api')
+const { onNotInvited } = await import('./access/notInvited')
 
 describe('callable wrappers', () => {
   beforeEach(() => {
@@ -41,5 +42,22 @@ describe('callable wrappers', () => {
     expect(httpsCallable).toHaveBeenLastCalledWith({ fake: true }, 'renameAdventure', undefined)
     callable.mockResolvedValue({ data: { n: null, status: 'rejected', reason: 'nope', narration: "That didn't work: nope." } })
     await expect(api.playerAction({ adventureId: 'a1', action: { kind: 'combat_flee' }, orientation: 'portrait' })).resolves.toMatchObject({ status: 'rejected' })
+  })
+
+  it('getAccess validates its answer; a not_invited refusal from any callable is reported and still thrown', async () => {
+    callable.mockResolvedValue({ data: { allowed: false, email: 'player@example.com', reason: 'not_invited' } })
+    await expect(api.getAccess()).resolves.toEqual({ allowed: false, email: 'player@example.com', reason: 'not_invited' })
+    expect(httpsCallable).toHaveBeenLastCalledWith({ fake: true }, 'getAccess', undefined)
+
+    const heard = vi.fn<(denial: string) => void>()
+    const stop = onNotInvited(heard)
+    const refusal = Object.assign(new Error('invite-only'), { code: 'functions/permission-denied', details: { reason: 'not_invited', denial: 'not_invited' } })
+    callable.mockRejectedValue(refusal)
+    await expect(api.renameAdventure({ adventureId: 'a1', title: 'x' })).rejects.toBe(refusal)
+    expect(heard).toHaveBeenCalledWith('not_invited')
+    callable.mockRejectedValue(Object.assign(new Error('slow down'), { code: 'functions/resource-exhausted', details: { reason: 'rate_limited' } }))
+    await expect(api.getAllowances()).rejects.toThrow('slow down')
+    expect(heard).toHaveBeenCalledOnce()
+    stop()
   })
 })
