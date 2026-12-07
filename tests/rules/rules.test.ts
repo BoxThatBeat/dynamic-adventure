@@ -5,12 +5,22 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing'
-import { collection, doc, getDoc, getDocs, limit, orderBy, query, setDoc, where } from 'firebase/firestore'
+import { collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, setDoc, where } from 'firebase/firestore'
 import { getBytes, ref, uploadString } from 'firebase/storage'
 import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 let env: RulesTestEnvironment
+
+type Claims = { email?: string; email_verified?: boolean; firebase?: { sign_in_provider: string } }
+
+/**
+ * A signed-in context with the claims of a Google sign-in for `<uid>@example.com` (verified),
+ * which is how every player signs in. `claims` overrides them. alice and bob are on the guest list.
+ */
+function as(uid: string, claims: Claims = {}) {
+  return env.authenticatedContext(uid, { email: `${uid}@example.com`, email_verified: true, firebase: { sign_in_provider: 'google.com' }, ...claims } as never)
+}
 
 beforeAll(async () => {
   env = await initializeTestEnvironment({
@@ -33,6 +43,13 @@ beforeAll(async () => {
     await setDoc(doc(db, 'ttsClips/t1'), { status: 'ready', url: 'u' })
     await setDoc(doc(db, 'themes/th1'), { status: 'ready' })
     await setDoc(doc(db, 'somethingNew/x'), { a: 1 })
+    await setDoc(doc(db, 'allowlist/alice@example.com'), {})
+    await setDoc(doc(db, 'allowlist/bob@example.com'), { note: 'a friend', addedAtMs: 1 })
+    await setDoc(doc(db, 'allowlist/mixed@example.com'), {})
+    await setDoc(doc(db, 'adventures/m1'), { ownerUid: 'mixed' })
+    await setDoc(doc(db, 'adventures/s1'), { ownerUid: 'stranger' })
+    await setDoc(doc(db, 'adventures/s1/turns/1'), { n: 1 })
+    await setDoc(doc(db, 'users/stranger/private/settings'), { voice: { characters: true } })
     await uploadString(ref(ctx.storage(), 'assets/h1.png'), 'png')
     await uploadString(ref(ctx.storage(), 'assets/tts/t1.mp3'), 'mp3')
     await uploadString(ref(ctx.storage(), 'assets/themes/th1.mp3'), 'mp3')
@@ -46,14 +63,14 @@ afterAll(async () => {
 
 describe('firestore rules', () => {
   it('owner reads their adventure and its subcollections', async () => {
-    const db = env.authenticatedContext('alice').firestore()
+    const db = as('alice').firestore()
     await assertSucceeds(getDoc(doc(db, 'adventures/a1')))
     await assertSucceeds(getDoc(doc(db, 'adventures/a1/rooms/r1')))
     await assertSucceeds(getDoc(doc(db, 'adventures/a1/turns/1')))
   })
 
   it('other users and anonymous callers cannot read it', async () => {
-    const bob = env.authenticatedContext('bob').firestore()
+    const bob = as('bob').firestore()
     await assertFails(getDoc(doc(bob, 'adventures/a1')))
     await assertFails(getDoc(doc(bob, 'adventures/a1/rooms/r1')))
     const anon = env.unauthenticatedContext().firestore()
@@ -61,7 +78,7 @@ describe('firestore rules', () => {
   })
 
   it('the client queries used by the saves list and game screen are allowed for the owner (M2)', async () => {
-    const db = env.authenticatedContext('alice').firestore()
+    const db = as('alice').firestore()
     const saves = await assertSucceeds(getDocs(query(collection(db, 'adventures'), where('ownerUid', '==', 'alice'))))
     expect(saves.docs.map((d) => d.id)).toEqual(['a1'])
     await assertSucceeds(getDocs(query(collection(db, 'adventures/a1/turns'), orderBy('n', 'desc'), limit(60))))
@@ -69,7 +86,7 @@ describe('firestore rules', () => {
   })
 
   it('nobody can list other players\' adventures or their logs', async () => {
-    const bob = env.authenticatedContext('bob').firestore()
+    const bob = as('bob').firestore()
     await assertFails(getDocs(collection(bob, 'adventures')))
     await assertFails(getDocs(query(collection(bob, 'adventures'), where('ownerUid', '==', 'alice'))))
     await assertFails(getDocs(query(collection(bob, 'adventures/a1/turns'), orderBy('n', 'desc'), limit(60))))
@@ -77,13 +94,13 @@ describe('firestore rules', () => {
   })
 
   it('signed-in users read assets and recipes', async () => {
-    const db = env.authenticatedContext('bob').firestore()
+    const db = as('bob').firestore()
     await assertSucceeds(getDoc(doc(db, 'assets/h1')))
     await assertSucceeds(getDoc(doc(db, 'recipes/a+b')))
   })
 
   it('nobody writes anything from the client', async () => {
-    const db = env.authenticatedContext('alice').firestore()
+    const db = as('alice').firestore()
     await assertFails(setDoc(doc(db, 'adventures/a1'), { ownerUid: 'alice', hp: 999 }))
     await assertFails(setDoc(doc(db, 'adventures/a1/rooms/r2'), {}))
     await assertFails(setDoc(doc(db, 'assets/h2'), {}))
@@ -95,17 +112,17 @@ describe('firestore rules', () => {
 
 describe('firestore rules, final layout (M8)', () => {
   it('a player reads only their own settings, and never writes them from the client', async () => {
-    const alice = env.authenticatedContext('alice').firestore()
+    const alice = as('alice').firestore()
     await assertSucceeds(getDoc(doc(alice, 'users/alice/private/settings')))
     await assertFails(setDoc(doc(alice, 'users/alice/private/settings'), { voice: { characters: false } }))
     await assertFails(getDoc(doc(alice, 'users/alice/other/x')))
-    const bob = env.authenticatedContext('bob').firestore()
+    const bob = as('bob').firestore()
     await assertFails(getDoc(doc(bob, 'users/alice/private/settings')))
     await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), 'users/alice/private/settings')))
   })
 
   it('the voice-clip cache and unknown collections are server-only', async () => {
-    const alice = env.authenticatedContext('alice').firestore()
+    const alice = as('alice').firestore()
     await assertFails(getDoc(doc(alice, 'ttsClips/t1')))
     await assertFails(setDoc(doc(alice, 'ttsClips/t2'), { status: 'ready' }))
     await assertFails(getDoc(doc(alice, 'somethingNew/x')))
@@ -113,7 +130,7 @@ describe('firestore rules, final layout (M8)', () => {
   })
 
   it('signed-in players read the theme cache; nobody writes it; anonymous callers cannot read it (M9)', async () => {
-    const alice = env.authenticatedContext('alice').firestore()
+    const alice = as('alice').firestore()
     await assertSucceeds(getDoc(doc(alice, 'themes/th1')))
     await assertFails(setDoc(doc(alice, 'themes/th2'), { status: 'ready' }))
     await assertFails(setDoc(doc(alice, 'themes/th1'), { status: 'pending' }, { merge: true }))
@@ -124,7 +141,7 @@ describe('firestore rules, final layout (M8)', () => {
 
   it('theme files under assets/themes/ are public-read and not client-writable (M9)', async () => {
     await assertSucceeds(getBytes(ref(env.unauthenticatedContext().storage(), 'assets/themes/th1.mp3')))
-    await assertFails(uploadString(ref(env.authenticatedContext('alice').storage(), 'assets/themes/evil.mp3'), 'x'))
+    await assertFails(uploadString(ref(as('alice').storage(), 'assets/themes/evil.mp3'), 'x'))
   })
 
   it('anonymous callers read nothing at all', async () => {
@@ -135,29 +152,86 @@ describe('firestore rules, final layout (M8)', () => {
   })
 
   it('an adventure cannot be claimed by writing ownerUid, nor its subcollections written', async () => {
-    const bob = env.authenticatedContext('bob').firestore()
+    const bob = as('bob').firestore()
     await assertFails(setDoc(doc(bob, 'adventures/a1'), { ownerUid: 'bob' }))
     await assertFails(setDoc(doc(bob, 'adventures/a1/turns/2'), { n: 2 }))
     await assertFails(setDoc(doc(bob, 'adventures/new'), { ownerUid: 'bob' }))
   })
 })
 
+describe('firestore rules, guest list (allowlist)', () => {
+  it('a player may get only their own entry; nobody lists or writes the list', async () => {
+    const alice = as('alice').firestore()
+    await assertSucceeds(getDoc(doc(alice, 'allowlist/alice@example.com')))
+    await assertFails(getDoc(doc(alice, 'allowlist/bob@example.com')))
+    await assertFails(getDocs(collection(alice, 'allowlist')))
+    await assertFails(setDoc(doc(alice, 'allowlist/alice@example.com'), { note: 'me' }))
+    await assertFails(setDoc(doc(alice, 'allowlist/friend@example.com'), {}))
+    // A stranger can look up their own (missing) entry, which is how they learn they are not listed...
+    const stranger = as('stranger').firestore()
+    const own = await assertSucceeds(getDoc(doc(stranger, 'allowlist/stranger@example.com')))
+    expect(own.exists()).toBe(false)
+    // ...but cannot add themselves.
+    await assertFails(setDoc(doc(stranger, 'allowlist/stranger@example.com'), {}))
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), 'allowlist/alice@example.com')))
+  })
+
+  it('the entry is matched case-insensitively against the token email', async () => {
+    const mixed = as('mixed', { email: 'Mixed@Example.COM' }).firestore()
+    await assertSucceeds(getDoc(doc(mixed, 'allowlist/mixed@example.com')))
+    await assertSucceeds(getDoc(doc(mixed, 'adventures/m1')))
+  })
+
+  it('an unverified or non-Google sign-in gets nothing, even for a listed address', async () => {
+    for (const claims of [{ email_verified: false }, { firebase: { sign_in_provider: 'password' } }, { email: undefined }]) {
+      const alice = as('alice', claims).firestore()
+      await assertFails(getDoc(doc(alice, 'allowlist/alice@example.com')))
+      await assertFails(getDoc(doc(alice, 'adventures/a1')))
+      await assertFails(getDoc(doc(alice, 'assets/h1')))
+    }
+  })
+
+  it('a signed-in stranger reads nothing, not even their own leftover data', async () => {
+    const stranger = as('stranger').firestore()
+    await assertFails(getDoc(doc(stranger, 'adventures/s1')))
+    await assertFails(getDocs(query(collection(stranger, 'adventures'), where('ownerUid', '==', 'stranger'))))
+    await assertFails(getDoc(doc(stranger, 'adventures/s1/turns/1')))
+    await assertFails(getDoc(doc(stranger, 'users/stranger/private/settings')))
+    await assertFails(getDoc(doc(stranger, 'assets/h1')))
+    await assertFails(getDoc(doc(stranger, 'recipes/a+b')))
+    await assertFails(getDoc(doc(stranger, 'themes/th1')))
+  })
+
+  it('removing a player from the list takes their read access away at once', async () => {
+    const carol = as('carol').firestore()
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'allowlist/carol@example.com'), {})
+      await setDoc(doc(ctx.firestore(), 'adventures/c1'), { ownerUid: 'carol' })
+    })
+    await assertSucceeds(getDoc(doc(carol, 'adventures/c1')))
+    await assertSucceeds(getDoc(doc(carol, 'assets/h1')))
+    await env.withSecurityRulesDisabled((ctx) => deleteDoc(doc(ctx.firestore(), 'allowlist/carol@example.com')))
+    await assertFails(getDoc(doc(carol, 'adventures/c1')))
+    await assertFails(getDoc(doc(carol, 'assets/h1')))
+  })
+})
+
 describe('storage rules', () => {
   it('voice clips under assets/tts/ are public-read and not client-writable (M8)', async () => {
     await assertSucceeds(getBytes(ref(env.unauthenticatedContext().storage(), 'assets/tts/t1.mp3')))
-    await assertFails(uploadString(ref(env.authenticatedContext('alice').storage(), 'assets/tts/evil.mp3'), 'x'))
+    await assertFails(uploadString(ref(as('alice').storage(), 'assets/tts/evil.mp3'), 'x'))
   })
 
   it('anyone reads assets/, nobody writes', async () => {
     const anon = env.unauthenticatedContext().storage()
     await assertSucceeds(getBytes(ref(anon, 'assets/h1.png')))
-    const alice = env.authenticatedContext('alice').storage()
+    const alice = as('alice').storage()
     await assertFails(uploadString(ref(alice, 'assets/evil.png'), 'x'))
     await assertFails(uploadString(ref(alice, 'other/file.txt'), 'x'))
   })
 
   it('raw model outputs kept for edits (asset-sources/) are private (M3)', async () => {
     await assertFails(getBytes(ref(env.unauthenticatedContext().storage(), 'asset-sources/h1')))
-    await assertFails(getBytes(ref(env.authenticatedContext('alice').storage(), 'asset-sources/h1')))
+    await assertFails(getBytes(ref(as('alice').storage(), 'asset-sources/h1')))
   })
 })

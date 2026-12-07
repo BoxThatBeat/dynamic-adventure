@@ -1,22 +1,46 @@
 rules_version = '2';
 
 // All writes go through Cloud Functions (Admin SDK bypasses these rules).
-// Clients may only read: their own adventures (+ every subcollection) and the global
-// asset / recipe / theme caches. Owner field name: `ownerUid` (OWNER_FIELD in shared/src/firestore.ts).
+// Clients may only read: their own adventures (+ every subcollection), their settings, the global
+// asset / recipe / theme caches, and their own guest-list entry. Every read except that entry
+// needs a guest-list entry (`player()`), so a removed player loses read access at once.
+// Owner field name: `ownerUid` (OWNER_FIELD in shared/src/firestore.ts).
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
       return request.auth != null;
     }
 
-    function ownsAdventure(adventureId) {
+    // A Google sign-in whose address Google verified (the same checks as the server's guard,
+    // functions/src/access/allowlist.ts identityOf). A token without `email` fails here.
+    function verifiedGoogle() {
       return signedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    // On the guest list: allowlist/{lower-cased email} exists. Costs one document read per
+    // request (per query or listener start, not per returned document).
+    function player() {
+      return verifiedGoogle()
+        && exists(/databases/$(database)/documents/allowlist/$(request.auth.token.email.lower()));
+    }
+
+    function ownsAdventure(adventureId) {
+      return player()
         && get(/databases/$(database)/documents/adventures/$(adventureId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Guest list: managed in the console or with `npm run allowlist` (Admin SDK). A player may
+    // look up only their own entry; nobody lists it or writes it from a client.
+    match /allowlist/{email} {
+      allow get: if verifiedGoogle() && request.auth.token.email.lower() == email;
+      allow list, write: if false;
     }
 
     match /adventures/{adventureId} {
       // `resource` check makes owner-filtered list queries (where ownerUid == uid) work.
-      allow read: if signedIn() && resource.data.ownerUid == request.auth.uid;
+      allow read: if player() && resource.data.ownerUid == request.auth.uid;
       allow write: if false;
 
       match /{subcollection}/{document=**} {
@@ -26,24 +50,24 @@ service cloud.firestore {
     }
 
     match /assets/{assetId} {
-      allow read: if signedIn();
+      allow read: if player();
       allow write: if false;
     }
 
     match /recipes/{recipeId} {
-      allow read: if signedIn();
+      allow read: if player();
       allow write: if false;
     }
 
     // Character themes (M9): global cache like assets; the client listens for a theme to be ready.
     match /themes/{themeId} {
-      allow read: if signedIn();
+      allow read: if player();
       allow write: if false;
     }
 
     // Player settings (M8): only the player may read them; written by the updateSettings callable.
     match /users/{uid}/private/settings {
-      allow read: if signedIn() && request.auth.uid == uid;
+      allow read: if player() && request.auth.uid == uid;
       allow write: if false;
     }
 
