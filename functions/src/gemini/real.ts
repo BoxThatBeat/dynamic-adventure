@@ -202,9 +202,8 @@ export class RealGemini implements GeminiProvider {
    * music-generation guide shows (checked 2026-12-06; see config/models.ts):
    *   client.interactions.create({ model: 'lyria-3-clip-preview', input: '<prompt>' })
    * → `output_audio.data` (base64 MP3, always 30 s). The API has no seed / duration /
-   * instrumental switch, so those live in the prompt. Live (2026-12-06): the request passes
-   * validation on v1beta; no clip was generated yet (the key was on the Free tier), so this
-   * response mapping is still unverified.
+   * instrumental switch, so those live in the prompt. Live (2026-12-06, v1beta): a real clip
+   * came back through this mapping (MP3, 28.6 s, 11 s to generate).
    */
   async generateMusic(req: MusicRequest): Promise<MusicResponse> {
     const interactions = this.client.interactions

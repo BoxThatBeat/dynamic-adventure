@@ -3,7 +3,7 @@
 ## Start here
 
 The game is complete through M9 (the last milestone) and has only run on the local emulators, with the mock Gemini
-provider and (once, 2026-12-06) the real Gemini API on a Free-tier key: see "Real-model smoke test" at the end. The README (`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the
+provider and (2026-12-06) the real Gemini API: see "Real-model smoke test" at the end. The README (`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the
 short version. The per-milestone notes below are the history of decisions; notes that no longer apply are marked **(obsolete)**.
 
 Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm run test:integration` and (since
@@ -23,11 +23,9 @@ README "Access control (guest list)".
 1. Firebase project `dynamic-adventure` on the **Blaze** plan.
 2. Console: enable **Google** sign-in (check the authorized domains); create **Firestore** and the default **Storage**
    bucket; add a **Web app** and copy its config into `.env.local` (template: `.env.example`).
-3. **The stored `GEMINI_API_KEY` is on the Free tier (checked 2026-12-06): pictures and music fail with 429 "limit: 0"
-   and `gemini-3.8-flash` is mostly unavailable.** The key belongs to a Google Cloud project without billing (billing is
-   on for `dynamic-adventure`, but that project only has the Firebase browser key). Fix: AI Studio > Projects, import
-   `dynamic-adventure` (or set up billing on the key's project) so the key shows Tier 1 or higher, create a key there,
-   then `firebase use dynamic-adventure && firebase functions:secrets:set GEMINI_API_KEY`.
+3. Gemini API key with billing on. The stored `GEMINI_API_KEY` was on the Free tier until billing was turned on for it
+   on 2026-12-06 (pictures and music then worked); AI Studio > Projects should show Tier 1 or higher. To replace it:
+   `firebase use dynamic-adventure && firebase functions:secrets:set GEMINI_API_KEY`.
 4. Bucket CORS for postcards: `gcloud storage buckets update gs://dynamic-adventure.firebasestorage.app --cors-file=cors.json`.
 5. A **budget alert** in Google Cloud Billing (alerts only; the per-player daily caps are the hard limits).
 5a. **Add your own email to the allowlist before deploying (or right after), or you will lock yourself out**: console >
@@ -46,21 +44,17 @@ README "Access control (guest list)".
 
 ### (b) Never verified against the real API
 
-A first real-model smoke test ran on 2026-12-06 (details in the last section). Text, function calling and voices now
-work against the real API; **pictures and music could not be generated** because the key is on the Free tier. Still to
-check at the first billed run:
+A real-model smoke test ran on 2026-12-06 (details in the last section): text, function calling, voices, pictures
+(backgrounds, sprites, icons, both kinds of edit, chroma keying) and a Lyria theme now work against the real API. Still
+to check:
 
-- **Every picture**: real output (size, time), `imageConfig.imageSize: '1K'`, edits with an inline source image,
-  **chroma keying** of real sprites and icons (`functions/src/images/chroma.ts`), and **hotspot placement** (the model
-  places hotspots without seeing the picture; the other orientation is a computed guess).
-- **Lyria** (character themes): the response mapping, decoding the real 30 s MP3, whether "Instrumental only, no vocals"
-  is obeyed, generation time, preview rate limits, and the API storing interactions server-side by default. The request
-  shape passed validation. The Gemini API terms require users to be 18+ (apps must not target under-18s); that covers the
-  whole game.
-- **`gemini-3.8-flash` itself**: on the Free tier it was overloaded (503) or took 3–4 minutes, so every browser turn was
-  answered by the fallback `gemini-3.5-flash-lite`. Its latency, story quality, pacing across acts and epilogues need a
-  billed run.
-- Voices by ear (the low/high pitch tags in `shared/src/game/voices.ts`) and the real cost per line.
+- **Hotspot placement** is only roughly right (the model places hotspots without seeing the picture; the other
+  orientation is a computed guess), and item hotspots added during play are not in the painted background.
+- **Cost per picture** on the first bill: usage showed more output and thinking tokens than the documented 1120.
+- Theme loops and voices by ear (a listening model called the clip's ending abrupt; the low/high pitch tags in
+  `shared/src/game/voices.ts`), Lyria preview rate limits, and the Interactions API storing interactions server-side by
+  default. The Gemini API terms require users to be 18+ (apps must not target under-18s); that covers the whole game.
+- Story pacing across all three acts and the epilogues (7 turns were played on the billed key).
 - Safety blocks: none was seen.
 - Theme playback on real phones (autoplay after the first tap, background pause, ducking by ear): only checked through the
   audio engine's state in headless Chromium, where nothing can be heard.
@@ -565,9 +559,9 @@ The owner authorised a small paid test against the real Gemini API. Provider-lev
 drives at 390×844 on the emulators with `GEMINI_PROVIDER=real`. Nothing was deployed and the real project was not
 touched; the key was used only through the gitignored `functions/.secret.local`, which is back to its placeholder.
 
-- **Blocker: the key is on the Free tier.** Every image call and the Lyria call got 429 "limit: 0" (so they cost
+- **First blocker: the key was on the Free tier.** Every image call and the Lyria call got 429 "limit: 0" (so they cost
   nothing); `gemini-3.8-flash` answered 503 "high demand" or queued for minutes, and later hit its free daily quota; TTS
-  allows 10 requests on the free tier. See (a) step 3 for the fix. All five model ids exist; aspect ratio, model ids and
+  allows 10 requests on the free tier. The owner then turned on billing for the key (see the billed re-run below). All five model ids exist; aspect ratio, model ids and
   the Lyria `{model, input}` request passed validation before the quota check.
 - **API version**: `@google/genai` defaults to `v1`, which rejects TTS `speechConfig` / `speechMetadata` and has no
   Interactions API. The client now uses `v1beta` (`GEMINI_API_VERSION` in `functions/src/config/models.ts`).
@@ -605,3 +599,32 @@ touched; the key was used only through the gitignored `functions/.secret.local`,
   calls, all on the Free tier.
 - **Layout note (not changed)**: hotspots may sit in 0.1–0.6 of the portrait height, but with the log open the story sheet
   starts at about 0.44, so a low hotspot can be hidden under it.
+
+### Billed re-run (later on 2026-12-06)
+
+After the owner turned on billing for the key, the remaining checks ran with the same spend limits.
+
+- **Pictures**: portrait and landscape backgrounds of the setup's first room, a character sprite, an item icon, a scar
+  edit and a wounded-variant edit, 11–15 s each. The model returns **JPEG** at exactly the documented 1K sizes. Chroma
+  keying (`functions/src/images/chroma.ts`) is clean even from JPEG: no visible fringe on dark or white, 2–5 leftover
+  magenta pixels out of about 120,000 per sprite, none on the icon. The edits kept the room and the character unchanged
+  apart from the requested change. Usage per picture was 1440–1540 candidate tokens plus 500–1400 thinking tokens.
+- **Lyria**: one clip in 11 s: audio/mpeg, 44.1 kHz stereo, 28.6 s, decoded without errors, re-encoded to the stored
+  mono MP3 in 1.3 s; model text "<instrumental>"; a listening model (`gemini-3.5-flash-lite` with the audio) heard a
+  flute tune, no vocals, and an abrupt ending.
+- **`gemini-3.8-flash`** with low thinking, no fallback needed: setup 15 s; turns 7–22 s (2–3 orchestrator rounds of
+  1.5–7 s plus a 3–4.5 s narrator). Good story quality: in-world dialogue, consistent clues, sensible skill checks.
+- **Fixed**: the model passed a just-spawned character's name as `characterId` ("Finbar"), which was refused and cost a
+  round. `requireCharacter` and the speak addressee now accept an exact, unique name (`findCharacter` in
+  `shared/src/game/effects.ts`).
+- **Fixed**: the "Ways out" chips showed raw exit ids from the model ("stairs-down"); they now read as words ("Stairs
+  down") via `exitName` in `src/components/game/PlayerPanel.tsx`. The suggestion still sends the id.
+- **Browser drive 3** (390×844, emulators, real provider): create 14 s; turns 12, 7, 22, 8, 12, 12, 14 s (look, tap a
+  hotspot, wake and question the stranger, reply, use the lantern, try to fight, press on into a fight with a drowned
+  sentry). Real backgrounds, sprite, speech bubbles with voices, hotspots and hotbar icons all showed; no app console
+  errors. A spend guard stopped the emulators after the 10th in-app picture (end of the drive). A new adventure's
+  background and four icons took about 70 s to all appear in the emulator, about one picture's time each.
+- **Hotspots against real art**: the armature hotspot sat on the armature, a window hotspot on a window, and a key-peg
+  hotspot on empty wall; an item hotspot added during play (a dropped prybar) is not in the painted background.
+- **Spend for the whole test**: image calls 19 (3 refused on the Free tier, 16 billed, about $0.55 at the listed
+  price), music 3 (1 refused, 2 billed, $0.08), TTS about 27 lines, text about 120 calls.

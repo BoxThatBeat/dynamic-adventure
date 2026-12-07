@@ -21,10 +21,10 @@
  *
  * Live check, 2026-12-06 (first real-model smoke test, v1beta ListModels): all five ids below
  * exist and support generateContent (lyria-3-clip-preview too, besides the Interactions API).
- * Text, JSON mode, function calling and TTS were exercised for real; image and music requests
- * passed request validation (aspect ratio, model id, Interactions fields) but were refused with
- * 429 "limit: 0 ... Free Tier" because the key's project had no billing, so their output was
- * never seen.
+ * Text, JSON mode, function calling and TTS were exercised for real. Images and music were first
+ * refused (429 "limit: 0 ... Free Tier", the key's project had no billing); after billing was
+ * turned on the same day, backgrounds, sprites, icons, both kinds of edit and a Lyria clip were
+ * generated for real (timings and sizes in the image and music notes below).
  */
 export const MODELS = {
   /** Orchestrator: tool proposals and narration. */
@@ -157,10 +157,10 @@ export const NARRATOR_VOICES = {
  *     (WebSocket) model for live music, not for cached clips.
  *   - The Interactions API stores interactions server-side by default; we send exactly the
  *     documented request (model + input) for the first live run.
- *   - Live 2026-12-06: needs API version v1beta (v1 answers 404). `{ model, input }` passes
- *     validation (an unknown field gets 400 "Unknown parameter", a wrong id 404) but the key was
- *     on the Free tier: 429 "limit: 0 requests per day on Free Tier". No clip was generated, so
- *     the response mapping, the MP3 decode, vocals and latency are still unverified.
+ *   - Live 2026-12-06: needs API version v1beta (v1 answers 404); an unknown field gets 400
+ *     "Unknown parameter". On a billed key one clip took 11 s: audio/mpeg, 44.1 kHz stereo,
+ *     28.6 s, decoded by mpg123-decoder without errors, model text "<instrumental>", and a
+ *     listening model heard no vocals (it called the ending abrupt: check the loop by ear).
  */
 export const MUSIC_PRICE_PER_CLIP_USD = 0.04
 
@@ -185,6 +185,10 @@ export const MUSIC_OUTPUT = { kbps: 64, maxSeconds: 30 } as const
  *   - Every tier costs the same tokens regardless of aspect ratio: 1K = 1120 output tokens
  *     ($0.0336), 2K = 1680 ($0.0504), 4K = 2520 ($0.113) at $30 / 1M image output tokens.
  *   - Input images for edits are billed as input ($1.50 / 1M tokens): about $0.002 per edit.
+ *   - Live 2026-12-06: the model returns JPEG at exactly the sizes below (9:16, 16:9, 3:4, 1:1
+ *     seen), 11–15 s per picture or edit. Usage per picture was 1440–1540 candidate tokens plus
+ *     500–1400 thinking tokens, more than the 1120 the pricing page lists, so check the real
+ *     cost per picture on the first bill.
  */
 export const IMAGE_SIZE_TIERS = ['1K', '2K', '4K'] as const
 export type ImageSizeTier = (typeof IMAGE_SIZE_TIERS)[number]

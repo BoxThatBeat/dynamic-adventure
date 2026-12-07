@@ -374,13 +374,10 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    - Firestore: create the database (production mode, the region must match `FUNCTIONS_REGION`, because Firestore triggers only run in the database region; this project uses `northamerica-northeast1`).
    - Storage: create the default bucket (`dynamic-adventure.firebasestorage.app`).
    - Project settings > Your apps: add a **Web app**, copy its config into `.env.local` (from `.env.example`).
-3. Gemini API key from https://aistudio.google.com/apikey for the same Google Cloud project, with billing enabled
-   (pictures have no free tier). **The key stored as `GEMINI_API_KEY` on 2026-12-06 is on the Free tier**: it belongs
-   to a project without billing (not `dynamic-adventure`, whose only key is the Firebase browser key), so every picture
-   and every theme fails with `429 ... limit: 0 ... Free Tier`, and the story model is deprioritised (503 "high demand",
-   minutes per call). Fix before deploying: in AI Studio > Projects, import `dynamic-adventure` (billing is enabled
-   there) and create the key in it, or set up billing for the key's own project; the Projects page must show
-   **Tier 1** or higher. Then set the secret again. Free-tier prompts may also be used to improve Google's products.
+3. Gemini API key from https://aistudio.google.com/apikey with billing enabled (pictures and music have no free tier).
+   On a Free-tier key every picture and theme fails with `429 ... limit: 0 ... Free Tier` and the story model is
+   deprioritised (503 "high demand", minutes per call); that is what the stored key did until billing was turned on for
+   it on 2026-12-06. Check that AI Studio > Projects shows **Tier 1** or higher for the key's project.
    Then:
    ```sh
    firebase login
@@ -461,41 +458,45 @@ errors after each step.
 
 ## Never verified against the real API
 
-The game was built against `MockGemini` and the emulators. On **2026-12-06** a first real-model smoke test ran the
-real provider (provider-level scripts and two browser drives on the emulators with `GEMINI_PROVIDER=real`). The key
-was on the **Free tier** (see [First deploy checklist](#first-deploy-checklist) step 3), so pictures and music could
-not be generated. Details and timings: `.planning/NOTES-FOR-USER.md`, "Real-model smoke test".
+The game was built against `MockGemini` and the emulators. On **2026-12-06** a real-model smoke test ran the real
+provider: provider-level scripts and three browser drives on the emulators with `GEMINI_PROVIDER=real`, the last one on a
+billed key. Details and timings: `.planning/NOTES-FOR-USER.md`, "Real-model smoke test".
 
 **Verified live (2026-12-06)**, after fixes:
 
 - Model ids: all five exist (`v1beta` ListModels). The SDK must talk to `v1beta` (`GEMINI_API_VERSION`).
 - **JSON-mode setup**: the schema is accepted once value bounds are left out (`simplifyJsonSchema`); the reply passes
-  zod; good three-act outlines, hotspots inside the portrait band, modest starting items.
+  zod; good three-act outlines, hotspots inside the portrait band, modest starting items. About 15 s on
+  `gemini-3.8-flash`.
 - **Function calling**: all 23 tool declarations accepted; multi-round turns with call ids and thought signatures echoed
-  back; sensible tool use (create_room + move, spawn_character + speak, skill_check, use_item with failure damage,
-  item on a hotspot, update_character_memory). Narrator, memory summaries and crafting (JSON, including a refusal)
-  work. The story model's thinking level is set to low, and a fallback model takes over when it is overloaded.
+  back; sensible tool use (create_room + move, spawn_character + speak, skill_check, use_item with item tags, item on a
+  hotspot, attack and a fight, update_character_memory). Narrator, memory summaries and crafting (JSON, including a
+  refusal) work. With low thinking, whole turns take 7–22 s on `gemini-3.8-flash`; a fallback model takes over when
+  it is overloaded.
+- **Pictures**: backgrounds in both orientations, character sprites, item icons, a scar edit and a wounded-variant
+  edit, 11–15 s each, JPEG at the documented 1K sizes. Chroma keying of real sprites and icons is clean (no visible
+  fringe, a handful of leftover key-colour pixels out of about 120,000). Edits keep the scene and the character
+  unchanged apart from the requested change. In the browser: real backgrounds, sprites, speech bubbles, hotspots and
+  hotbar icons at 390×844.
 - **TTS**: request shape (`speechConfig` + `speechMetadata.style`), 24 kHz mono 16-bit WAV, WAV → MP3, about 2 s per
-  line, lines read word for word with the style audible (checked by transcription, not by ear), 12 lines through
+  line, lines read word for word with the style audible (checked by transcription, not by ear), played through
   `speakLine` in the browser.
-- Image and Lyria requests pass validation (aspect ratio, model id, Interactions fields), and a refused picture shows
-  "Some pictures could not be drawn. Try again" in the scene.
+- **Lyria**: one clip in 11 s, 30 s stereo MP3 that decodes cleanly, through the documented response mapping; a
+  listening model heard no vocals.
 
-**Still unverified** (expect to tune these at the first billed run):
+**Still unverified**:
 
-- **Every picture**: real output size and time, `imageConfig.imageSize: '1K'` (not validated before the quota check),
-  edits with an inline source image, **chroma keying** of real sprites and icons (`functions/src/images/chroma.ts`),
-  sprite scale against real backgrounds, and whether pictures show the hotspots where the model placed them (it places
-  them without seeing the picture; the other orientation is a computed guess).
-- **Lyria**: the response mapping (`output_audio.data`, with a fallback to `steps[]` content blocks), decoding the real
-  30 s MP3 with `mpg123-decoder`, vocals despite the prompt, generation time, preview rate limits, and the Interactions
-  API storing requests server-side by default. The Gemini API terms say users must be 18+ and apps must not be directed
-  at under-18s; that applies to the whole game.
-- **`gemini-3.8-flash` on a billed key**: on the Free tier it answered 503 "high demand" or took 3–4 minutes per call,
-  so every browser turn ran on the fallback `gemini-3.5-flash-lite`. The story model's latency, story quality, pacing
-  across acts and epilogues still need a billed run (turn timings are in the Functions logs; a fallback logs
-  "answering with gemini-3.5-flash-lite").
-- Voices by ear (the low/high pitch tags in `shared/src/game/voices.ts`) and the real cost per line.
+- **Hotspot placement** is only roughly right: the model places hotspots without seeing the picture, so some sit on
+  the matching object and some on empty wall; the other orientation is a computed guess. Item hotspots added during
+  play are not in the already-painted background.
+- **Cost per picture**: usage showed more output and thinking tokens than the pricing page's 1120 per 1K picture;
+  check the first bill. In the emulator a new adventure's background and four icons took about 70 s to all appear
+  (about one picture's time each, so they ran one after another); check in production whether they run in parallel.
+- Theme loops by ear (the listening model called the clip's ending abrupt), voices by ear (the low/high pitch tags in
+  `shared/src/game/voices.ts`), preview rate limits for Lyria, and the Interactions API storing requests server-side by
+  default. The Gemini API terms say users must be 18+ and apps must not be directed at under-18s; that applies to the
+  whole game.
+- Story pacing across all three acts and the epilogues (only 7 turns of one adventure were played on the billed key).
 - Safety blocks: no blocked response was seen; a blocked orchestrator call fails the turn (refunded, Retry), a blocked
   narrator falls back to the event summaries.
 - Theme playback on real phones: autoplay after the first tap, pausing in the background (tested only by faking
