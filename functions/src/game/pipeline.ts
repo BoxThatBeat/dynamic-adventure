@@ -466,7 +466,12 @@ export type SetupReply = z.infer<typeof SetupReplySchema>
 
 export const SETUP_JSON_SCHEMA = simplifyJsonSchema(z.toJSONSchema(SetupReplySchema)) as Record<string, unknown>
 
-function parseSetupJson(text: string): { ok: true; value: SetupReply } | { ok: false; error: string } {
+const QuestlessSetupReplySchema = SetupReplySchema.omit({ objective: true })
+
+function parseSetupJson(
+  text: string,
+  dropObjective = false,
+): { ok: true; value: Omit<SetupReply, 'objective'> & { objective?: SetupReply['objective'] } } | { ok: false; error: string } {
   const trimmed = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '')
   let json: unknown
   try {
@@ -474,7 +479,8 @@ function parseSetupJson(text: string): { ok: true; value: SetupReply } | { ok: f
   } catch {
     return { ok: false, error: 'the reply was not valid JSON' }
   }
-  const parsed = SetupReplySchema.safeParse(json)
+  if (dropObjective && json && typeof json === 'object') delete (json as Record<string, unknown>).objective
+  const parsed = dropObjective ? QuestlessSetupReplySchema.safeParse(json) : SetupReplySchema.safeParse(json)
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ') }
   }
@@ -496,10 +502,12 @@ export async function generateSetup(
   let lastError = 'no reply'
   const deadline = Date.now() + STORY_MODEL_BUDGET_MS
   let model: string | undefined
+  let lastText = ''
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0 && deadline - Date.now() < MIN_CALL_MS) break
     const res = await callModel(gemini, { ...(model && { model }), system, messages, responseJsonSchema: SETUP_JSON_SCHEMA, temperature: 1, timeoutMs: timeLeft(deadline), tag: TAGS.setup })
     model ??= res.model
+    lastText = res.text
     const parsed = parseSetupJson(res.text)
     if (parsed.ok) {
       const { opening, ...setup } = parsed.value
@@ -510,6 +518,14 @@ export async function generateSetup(
       { role: 'model', parts: res.modelParts.length ? res.modelParts : [{ text: res.text || '(empty)' }] },
       { role: 'user', parts: [{ text: `That reply could not be used (${lastError}). Reply again with only JSON matching the schema.` }] },
     )
+  }
+  // Last resort: if only the main quest was unusable, start the adventure without one (it then
+  // plays like a pre-M11 save: no journal, no gates) rather than refusing to create it.
+  const questless = parseSetupJson(lastText, true)
+  if (questless.ok) {
+    console.warn(`adventure setup: main quest unusable, starting without one (${lastError})`)
+    const { opening, ...setup } = questless.value
+    return { setup, opening: opening.trim() }
   }
   throw new StorytellerError(`adventure setup was unusable: ${lastError}`)
 }

@@ -173,4 +173,12 @@ describe('generateSetup', () => {
     mock.reset().queueText(MockGemini.textReply('{}'), MockGemini.textReply('{"title": ""}'))
     await expect(generateSetup(mock, 'scifi', undefined)).rejects.toBeInstanceOf(StorytellerError)
   })
+
+  it('starts without a main quest when only the quest is unusable twice', async () => {
+    const bad = JSON.stringify({ ...demoSetup('noir'), objective: { nonsense: true } })
+    mock.queueText(MockGemini.textReply(bad), MockGemini.textReply(bad))
+    const { setup } = await generateSetup(mock, 'noir', undefined)
+    expect(setup.title).toBe('Rain Over Pier Nine')
+    expect(setup.objective).toBeUndefined()
+  })
 })
