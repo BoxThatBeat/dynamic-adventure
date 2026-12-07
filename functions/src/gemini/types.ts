@@ -30,6 +30,8 @@ export interface FunctionDeclaration {
   parameters: Record<string, unknown>
 }
 
+export type ThinkingLevel = 'low' | 'medium' | 'high'
+
 export interface TextRequest {
   /** Defaults to MODELS.text. */
   model?: string
@@ -41,7 +43,15 @@ export interface TextRequest {
   /** Restrict tool choice (only with toolMode 'any'). */
   allowedFunctionNames?: string[]
   temperature?: number
+  /** Note: on thinking models, thought tokens count against this cap too. */
   maxOutputTokens?: number
+  /**
+   * Thinking level for models that think (Gemini 3+ `thinkingConfig.thinkingLevel`). Omit for the
+   * per-model default in config/models.ts `THINKING_LEVELS` (none: the API default).
+   */
+  thinking?: ThinkingLevel
+  /** Give up after this long (retries included); the call then fails with GeminiError. */
+  timeoutMs?: number
   /** Ask for JSON output matching this JSON Schema. */
   responseJsonSchema?: Record<string, unknown>
   /** Free-form label for logs and for routing scripted mock responses. */
@@ -60,6 +70,12 @@ export interface TextResponse {
   modelParts: Part[]
   finishReason?: string
   usage?: { inputTokens: number; outputTokens: number }
+  /**
+   * The model that answered (the real provider may fall back, see config/models.ts
+   * TEXT_FALLBACKS). Continue a function-calling exchange with this model: thought signatures
+   * belong to it.
+   */
+  model?: string
 }
 
 export interface ImageData {
@@ -152,6 +168,8 @@ export class GeminiError extends Error {
     message: string,
     readonly code: 'no_output' | 'blocked' | 'api_error',
     override readonly cause?: unknown,
+    /** Overload, rate limit or timeout: another model may still answer. */
+    readonly transient = false,
   ) {
     super(message)
     this.name = 'GeminiError'

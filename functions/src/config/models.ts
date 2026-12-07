@@ -18,6 +18,13 @@
  *     The image docs do not mention transparent/alpha output: M3 must plan for chroma keying.
  *   - gemini-3.8-flash-lite-tts: faster/cheaper single-speaker TTS, free tier.
  *     gemini-3.8-flash-tts is the higher-fidelity option.
+ *
+ * Live check, 2026-12-06 (first real-model smoke test, v1beta ListModels): all five ids below
+ * exist and support generateContent (lyria-3-clip-preview too, besides the Interactions API).
+ * Text, JSON mode, function calling and TTS were exercised for real; image and music requests
+ * passed request validation (aspect ratio, model id, Interactions fields) but were refused with
+ * 429 "limit: 0 ... Free Tier" because the key's project had no billing, so their output was
+ * never seen.
  */
 export const MODELS = {
   /** Orchestrator: tool proposals and narration. */
@@ -36,6 +43,49 @@ export const MODELS = {
 
 export type ModelRole = keyof typeof MODELS
 
+/**
+ * REST API version the SDK client talks to. @google/genai 3.7 defaults to `v1` for the Gemini
+ * API, but on `v1` (live, 2026-12-06) generateContent rejects `generationConfig.speechConfig`
+ * and `Part.speechMetadata` ("Unknown name ... Cannot find field", so every voice line failed)
+ * and the Interactions API (Lyria) answers 404 "only available in v1beta". Everything we use
+ * works on `v1beta`, the version all of the docs' REST examples use.
+ */
+export const GEMINI_API_VERSION = 'v1beta'
+
+/**
+ * Thinking level sent with every text call to these models unless the request sets its own
+ * (`thinkingConfig.thinkingLevel`). Measured in the first real-model smoke test (2026-12-06,
+ * standard tier): gemini-3.8-flash with the API's default thinking took 77–253 s for a
+ * one-sentence reply (server-timing confirmed it was server-side), far past the 120 s callable
+ * timeout; with LOW it answered in about 1 s and the orchestrator still used the tools well.
+ * MINIMAL is rejected by gemini-3.8-flash ("not supported for this model"). gemini-3.5-flash-lite
+ * does not think by default (≈0.5 s), so it needs no entry.
+ */
+export const THINKING_LEVELS: Partial<Record<string, 'low' | 'medium' | 'high'>> = {
+  [MODELS.text]: 'low',
+}
+
+/**
+ * Text model that answers when the primary is overloaded, rate-limited or too slow (only for
+ * the first call of an exchange: a function-calling turn then stays on whoever answered, as
+ * thought signatures belong to one model). In the smoke test gemini-3.8-flash on an unbilled key
+ * answered 503 "high demand" or took 3-4 minutes per call, while gemini-3.5-flash-lite ran whole
+ * turns (setup, tool rounds, narrator, memory) in about 5 s with valid tool calls and JSON.
+ */
+export const TEXT_FALLBACKS: Partial<Record<string, string>> = {
+  [MODELS.text]: MODELS.textLite,
+}
+
+/** How long the primary text model gets before its fallback is asked instead (see above). */
+export const PRIMARY_TEXT_PATIENCE_MS = 40_000
+
+/**
+ * After the primary failed (overload, quota, timeout), a warm instance sends text calls straight
+ * to the fallback for this long, so a turn does not wait out the patience twice (orchestrator and
+ * narrator) on every turn while the primary is down. Then the primary is tried again.
+ */
+export const PRIMARY_TEXT_COOLDOWN_MS = 5 * 60_000
+
 /** Default prebuilt voice (others listed in the TTS docs: Puck, Zephyr, Charon, Fenrir, Aoede…). */
 export const DEFAULT_TTS_VOICE = 'Kore'
 
@@ -49,6 +99,11 @@ export const DEFAULT_TTS_VOICE = 'Kore'
  *       response is WAV (audio/wav, RIFF header), 24 kHz, mono, 16-bit PCM (streaming gives raw
  *       audio/l16). The `text` is read verbatim: delivery goes in a separate style field
  *       (generateContent: `Part.speechMetadata.style`, SDK 3.7), not in the transcript.
+ *       Verified live 2026-12-06 (on v1beta only, see GEMINI_API_VERSION): audio/wav, 24 kHz mono
+ *       16-bit, 25 audio tokens per second, about 2 s per line; a transcription of the result was
+ *       word for word and the style was audible in it (Algenib "older male, weary", Aoede
+ *       "woman, late 20s, pleading"). The docs now show TTS through the Interactions API
+ *       (`speech_config: [{ voice }]`, a `speech_metadata` annotation); that works too.
  *       Language is detected automatically (100+ languages on Flash-Lite TTS).
  *   - https://aistudio.google.com/docs/pricing
  *       gemini-3.8-flash-lite-tts: free tier; paid $0.50 / 1M text input tokens and $6.00 / 1M
@@ -101,7 +156,11 @@ export const NARRATOR_VOICES = {
  *     twice the price for a short character theme; `lyria-realtime-exp` is a streaming
  *     (WebSocket) model for live music, not for cached clips.
  *   - The Interactions API stores interactions server-side by default; we send exactly the
- *     documented request (model + input) for the first live run. Not verified live.
+ *     documented request (model + input) for the first live run.
+ *   - Live 2026-12-06: needs API version v1beta (v1 answers 404). `{ model, input }` passes
+ *     validation (an unknown field gets 400 "Unknown parameter", a wrong id 404) but the key was
+ *     on the Free tier: 429 "limit: 0 requests per day on Free Tier". No clip was generated, so
+ *     the response mapping, the MP3 decode, vocals and latency are still unverified.
  */
 export const MUSIC_PRICE_PER_CLIP_USD = 0.04
 

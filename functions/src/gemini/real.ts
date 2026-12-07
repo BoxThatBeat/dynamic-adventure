@@ -2,12 +2,13 @@ import {
   FunctionCallingConfigMode,
   GoogleGenAI,
   Modality,
+  ThinkingLevel as GenAIThinkingLevel,
   type Content,
   type GenerateContentParameters,
   type GenerateContentResponse,
   type Part as GenAIPart,
 } from '@google/genai'
-import { DEFAULT_TTS_VOICE, MODELS, capImageSize } from '../config/models'
+import { DEFAULT_TTS_VOICE, GEMINI_API_VERSION, MODELS, PRIMARY_TEXT_COOLDOWN_MS, PRIMARY_TEXT_PATIENCE_MS, TEXT_FALLBACKS, THINKING_LEVELS, capImageSize } from '../config/models'
 import { pcmToWav } from './media'
 import {
   GeminiError,
@@ -22,6 +23,7 @@ import {
   type Part,
   type TextRequest,
   type TextResponse,
+  type ThinkingLevel,
   type TtsRequest,
   type TtsResponse,
 } from './types'
@@ -40,6 +42,12 @@ export interface GenAIClientLike {
   interactions?: { create(params: { model: string; input: string }): Promise<InteractionLike> }
 }
 
+const THINKING_LEVEL: Record<ThinkingLevel, GenAIThinkingLevel> = {
+  low: GenAIThinkingLevel.LOW,
+  medium: GenAIThinkingLevel.MEDIUM,
+  high: GenAIThinkingLevel.HIGH,
+}
+
 const TOOL_MODE: Record<NonNullable<TextRequest['toolMode']>, FunctionCallingConfigMode> = {
   auto: FunctionCallingConfigMode.AUTO,
   any: FunctionCallingConfigMode.ANY,
@@ -55,13 +63,21 @@ const TOOL_MODE: Record<NonNullable<TextRequest['toolMode']>, FunctionCallingCon
 export class RealGemini implements GeminiProvider {
   readonly kind = 'real' as const
   private readonly client: GenAIClientLike
+  private readonly sleep: (ms: number) => Promise<void>
+  private readonly now: () => number
+  /** Primary text model → time until which calls go straight to its fallback (per instance). */
+  private readonly primaryDownUntil = new Map<string, number>()
 
-  constructor(options: { apiKey: string } | { client: GenAIClientLike }) {
+  constructor(options: ({ apiKey: string } | { client: GenAIClientLike }) & { sleep?: (ms: number) => Promise<void>; now?: () => number }) {
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+    this.now = options.now ?? Date.now
     if ('client' in options) {
       this.client = options.client
     } else {
       if (!options.apiKey) throw new GeminiError('GEMINI_API_KEY is empty', 'api_error')
-      const ai = new GoogleGenAI({ apiKey: options.apiKey })
+      // v1beta explicitly: the SDK defaults to v1, which has no speechConfig / speechMetadata
+      // (TTS fails with "Unknown name") and no Interactions API (404). See GEMINI_API_VERSION.
+      const ai = new GoogleGenAI({ apiKey: options.apiKey, apiVersion: GEMINI_API_VERSION })
       this.client = {
         models: ai.models,
         interactions: { create: async (params) => (await ai.interactions.create({ model: params.model, input: params.input })) as InteractionLike },
@@ -69,15 +85,42 @@ export class RealGemini implements GeminiProvider {
     }
   }
 
+  /**
+   * Text call on `req.model` (default MODELS.text). If that model has a fallback
+   * (TEXT_FALLBACKS) and the conversation has no model turn yet, the primary gets
+   * PRIMARY_TEXT_PATIENCE_MS; on overload, rate limit or timeout the fallback answers in the time
+   * left. `model` in the response says who answered, so a function-calling exchange stays on it.
+   */
   async generateText(req: TextRequest): Promise<TextResponse> {
+    const model = req.model ?? MODELS.text
+    const fallback = TEXT_FALLBACKS[model]
+    if (!fallback || req.messages.some((m) => m.role === 'model')) return this.textOn(model, req, req.timeoutMs)
+    // The primary failed recently on this instance: do not make every call wait for it again.
+    if ((this.primaryDownUntil.get(model) ?? 0) > this.now()) return this.textOn(fallback, req, req.timeoutMs)
+    const started = this.now()
+    try {
+      return await this.textOn(model, req, Math.min(req.timeoutMs ?? Infinity, PRIMARY_TEXT_PATIENCE_MS))
+    } catch (err) {
+      const left = req.timeoutMs === undefined ? undefined : req.timeoutMs - (this.now() - started)
+      if (!(err instanceof GeminiError) || !err.transient || (left !== undefined && left < 3000)) throw err
+      this.primaryDownUntil.set(model, this.now() + PRIMARY_TEXT_COOLDOWN_MS)
+      console.warn(`Gemini ${model} unavailable (${err.message.slice(0, 160)}); answering with ${fallback} for the next ${PRIMARY_TEXT_COOLDOWN_MS / 1000} s`)
+      return this.textOn(fallback, req, left)
+    }
+  }
+
+  private async textOn(model: string, req: TextRequest, timeoutMs: number | undefined): Promise<TextResponse> {
     const hasTools = (req.tools?.length ?? 0) > 0
+    const thinking = req.thinking ?? THINKING_LEVELS[model]
     const res = await this.call({
-      model: req.model ?? MODELS.text,
+      model,
       contents: req.messages.map(toContent),
       config: {
         ...(req.system !== undefined && { systemInstruction: req.system }),
         ...(req.temperature !== undefined && { temperature: req.temperature }),
         ...(req.maxOutputTokens !== undefined && { maxOutputTokens: req.maxOutputTokens }),
+        ...(thinking && { thinkingConfig: { thinkingLevel: THINKING_LEVEL[thinking] } }),
+        ...(timeoutMs !== undefined && Number.isFinite(timeoutMs) && { abortSignal: AbortSignal.timeout(Math.max(1, Math.round(timeoutMs))) }),
         ...(hasTools && {
           tools: [
             {
@@ -120,6 +163,7 @@ export class RealGemini implements GeminiProvider {
         inputTokens: res.usageMetadata?.promptTokenCount ?? 0,
         outputTokens: res.usageMetadata?.candidatesTokenCount ?? 0,
       },
+      model,
     }
   }
 
@@ -158,7 +202,9 @@ export class RealGemini implements GeminiProvider {
    * music-generation guide shows (checked 2026-12-06; see config/models.ts):
    *   client.interactions.create({ model: 'lyria-3-clip-preview', input: '<prompt>' })
    * → `output_audio.data` (base64 MP3, always 30 s). The API has no seed / duration /
-   * instrumental switch, so those live in the prompt. Not verified against the live API.
+   * instrumental switch, so those live in the prompt. Live (2026-12-06): the request passes
+   * validation on v1beta; no clip was generated yet (the key was on the Free tier), so this
+   * response mapping is still unverified.
    */
   async generateMusic(req: MusicRequest): Promise<MusicResponse> {
     const interactions = this.client.interactions
@@ -225,13 +271,47 @@ export class RealGemini implements GeminiProvider {
   }
 
   private async call(params: GenerateContentParameters): Promise<GenerateContentResponse> {
-    try {
-      return await this.client.models.generateContent(params)
-    } catch (err) {
-      if (err instanceof GeminiError) throw err
-      throw new GeminiError(`Gemini API call failed: ${err instanceof Error ? err.message : String(err)}`, 'api_error', err)
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.client.models.generateContent(params)
+      } catch (err) {
+        if (err instanceof GeminiError) throw err
+        const signal = params.config?.abortSignal
+        if (signal?.aborted) throw new GeminiError(`Gemini ${params.model} call timed out`, 'api_error', err, true)
+        const delay = RETRY_DELAYS_MS[attempt]
+        if (delay !== undefined && isTransient(err)) {
+          console.warn(`Gemini ${params.model} transient error, retrying in ${delay} ms:`, err instanceof Error ? err.message.slice(0, 200) : err)
+          await this.sleep(delay)
+          continue
+        }
+        throw new GeminiError(`Gemini API call failed: ${err instanceof Error ? err.message : String(err)}`, 'api_error', err, isTransient(err) || isQuota(err))
+      }
     }
   }
+}
+
+/**
+ * Backoff for transient API errors (429/500/503/504). Seen live on 2026-12-06: gemini-3.8-flash
+ * answered 503 "This model is currently experiencing high demand ... try again later" within
+ * 3 s, and the next try worked. Short and bounded, so a turn stays inside its timeout.
+ */
+export const RETRY_DELAYS_MS = [1500, 4000] as const
+
+/** A rate-limit / quota refusal (not worth retrying the same model, but another model may answer). */
+function isQuota(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status
+  return status === 429 || /RESOURCE_EXHAUSTED/.test(err instanceof Error ? err.message : String(err))
+}
+
+function isTransient(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  // A spent daily quota (e.g. "limit: 0 ... per day on Free Tier", retryDelay "23708s") will not
+  // clear in seconds: fail at once instead of making the player wait for the retries.
+  const retryAfterS = Number(/"retryDelay"\s*:\s*"(\d+)/.exec(message)?.[1] ?? 0)
+  if (/per day|PerDay|limit: 0\b/i.test(message) || retryAfterS > 10) return false
+  const status = (err as { status?: unknown } | null)?.status
+  if (typeof status === 'number') return status === 429 || status === 500 || status === 503 || status === 504
+  return /\b(429|500|503|504)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(message)
 }
 
 function toContent(message: Message): Content {
