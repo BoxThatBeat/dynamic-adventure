@@ -73,7 +73,7 @@ vi.mock('../hooks/useSaves', () => ({ useSaves: () => savesState }))
 const recapState = {
   status: 'ready' as const,
   error: null,
-  recap: { turns: [], rooms: {}, characters: {}, scenes: [], stats: { turns: 5, rooms: 3, characters: 2, fights: 1, crafts: 0, deaths: 3 }, epilogue: '' },
+  recap: { turns: [], rooms: {}, characters: {}, stats: { turns: 5, rooms: 3, characters: 2, fights: 1, crafts: 0, deaths: 3 }, epilogue: '' },
 }
 vi.mock('../hooks/useRecap', () => ({ useRecap: () => recapState }))
 
@@ -349,14 +349,19 @@ describe('GameScreen combat (M6)', () => {
     expect(screen.getByTestId('ending-screen')).toBeInTheDocument()
   })
 
-  it('a finished save opened from the saves screen on its postcard', async () => {
+  it('a finished save: the end screen and the ended card open the storybook (M15)', async () => {
     fight({ combat: null, status: 'ended', ending: { outcome: 'victory', summary: 'The bell rang.', turn: 30 } })
-    render(<GameScreen adventureId="adv-1" openPostcard />)
+    window.location.hash = '#/play/adv-1'
+    render(<GameScreen adventureId="adv-1" />)
     await emitPictures()
-    expect(await screen.findByTestId('postcard-dialog')).toBeInTheDocument()
-    expect(screen.queryByTestId('ending-screen')).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Close postcard' }))
-    expect(screen.getByTestId('ending-screen')).toHaveAttribute('data-outcome', 'victory')
+    const end = await screen.findByTestId('ending-screen')
+    expect(end).toHaveAttribute('data-outcome', 'victory')
+    await userEvent.click(screen.getByRole('button', { name: 'Storybook' }))
+    expect(window.location.hash).toBe('#/story/adv-1/from-ending')
+    await userEvent.click(screen.getByRole('button', { name: 'Read the story' }))
+    expect(screen.getByTestId('ended-card')).toHaveTextContent('open its storybook')
+    expect(screen.getByRole('link', { name: 'Storybook' })).toHaveAttribute('href', '#/story/adv-1/from-ending')
+    window.location.hash = ''
   })
 })
 

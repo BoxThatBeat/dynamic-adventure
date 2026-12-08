@@ -3,14 +3,15 @@ import { useState, type FormEvent } from 'react'
 import { timeAgo } from '../lib/time'
 import type { SaveSummary } from '../hooks/useSaves'
 import { ConfirmDialog } from './ConfirmDialog'
+import { BookIcon } from './BookIcon'
 import { AssetThumb } from './scene/AssetThumb'
 import { btn, input } from './ui'
 
 interface Props {
   saves: SaveSummary[]
   onResume: (id: string) => void
-  /** Finished saves (M7): open straight onto their postcard. */
-  onPostcard?: (id: string) => void
+  /** Finished saves (M15): open their storybook. */
+  onStorybook?: (id: string) => void
   onNew: () => void
   onRename: (id: string, title: string) => Promise<void>
   onDelete: (id: string) => Promise<void>
@@ -18,7 +19,7 @@ interface Props {
 }
 
 /** The signed-in home: up to MAX_SAVES slots (with a thumbnail of the current room) plus "New adventure". */
-export function SaveList({ saves, onResume, onPostcard, onNew, onRename, onDelete, now }: Props) {
+export function SaveList({ saves, onResume, onStorybook, onNew, onRename, onDelete, now }: Props) {
   const full = saves.length >= MAX_SAVES
   const [renaming, setRenaming] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<SaveSummary | null>(null)
@@ -72,7 +73,7 @@ export function SaveList({ saves, onResume, onPostcard, onNew, onRename, onDelet
               now={now}
               renaming={renaming === s.id}
               onResume={() => onResume(s.id)}
-              onPostcard={onPostcard ? () => onPostcard(s.id) : undefined}
+              onStorybook={onStorybook ? () => onStorybook(s.id) : undefined}
               onStartRename={() => setRenaming(s.id)}
               onCancelRename={() => setRenaming(null)}
               onRename={async (title) => {
@@ -106,14 +107,14 @@ interface CardProps {
   now?: number
   renaming: boolean
   onResume: () => void
-  onPostcard?: () => void
+  onStorybook?: () => void
   onStartRename: () => void
   onCancelRename: () => void
   onRename: (title: string) => Promise<void>
   onDelete: () => void
 }
 
-function SaveCard({ save, now, renaming, onResume, onPostcard, onStartRename, onCancelRename, onRename, onDelete }: CardProps) {
+function SaveCard({ save, now, renaming, onResume, onStorybook, onStartRename, onCancelRename, onRename, onDelete }: CardProps) {
   const a = save.adventure
   const ended = a.status === 'ended'
   return (
@@ -148,9 +149,10 @@ function SaveCard({ save, now, renaming, onResume, onPostcard, onStartRename, on
           <button type="button" className={`${btn.primary} flex-1`} onClick={onResume}>
             {ended ? 'View ending' : 'Resume'}
           </button>
-          {ended && onPostcard && (
-            <button type="button" className={`${btn.secondary} flex-1`} onClick={onPostcard} aria-label={`Postcard of ${a.title}`}>
-              Postcard
+          {ended && onStorybook && (
+            <button type="button" className={`${btn.secondary} flex-1`} onClick={onStorybook} aria-label={`Storybook of ${a.title}`}>
+              <BookIcon />
+              Storybook
             </button>
           )}
           <button type="button" className={btn.secondary} onClick={onStartRename} aria-label={`Rename ${a.title}`}>

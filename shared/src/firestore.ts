@@ -27,6 +27,8 @@ export const ADVENTURE_SUBCOLLECTIONS = {
   rooms: 'rooms',
   characters: 'characters',
   turns: 'turns',
+  /** M15: `storybook/book` (StorybookDoc), written once by the getStorybook callable. */
+  storybook: 'storybook',
 } as const
 
 /** Field on `adventures/{id}` holding the owner's auth uid. Security rules depend on it. */

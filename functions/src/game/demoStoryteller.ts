@@ -56,7 +56,30 @@ export function demoTextHandler(req: TextRequest): MockTextReply {
   if (req.tag === TAGS.orchestrate) return demoOrchestrate(req.messages)
   if (req.tag === TAGS.memory) return MockGemini.textReply(demoMemory(firstUserText(req.messages)))
   if (req.tag === TAGS.craft) return MockGemini.textReply(JSON.stringify(demoRecipeFromPrompt(firstUserText(req.messages))))
+  if (req.tag === TAGS.storybook) return MockGemini.textReply(JSON.stringify(demoStorybook(firstUserText(req.messages))))
   return MockGemini.textReply('[demo] ok')
+}
+
+/**
+ * M15: a deterministic storybook reply: one short passage per chapter of the prompt's story log,
+ * naming the hero, the place and whoever was met there, and the ending in the last one.
+ */
+export function demoStorybook(prompt: string): { passages: { chapter: number; text: string }[] } {
+  const hero = /<player_name>([^<]*)<\/player_name>/.exec(prompt)?.[1]?.trim() || 'The traveller'
+  const headers = [...prompt.matchAll(/^## Chapter (\d+): (.+)$/gm)]
+  const ended = /THE STORY ENDED here \(([^)]+)\)/.exec(prompt)?.[1]
+  const passages = headers.map((m, i) => {
+    const place = m[2]!.trim()
+    const block = prompt.slice(m.index! + m[0].length, headers[i + 1]?.index ?? prompt.length)
+    const met = [...new Set([...block.matchAll(/\bmet ([^;()]+?)(?: \(a foe\))?[;)]/g)].map((x) => x[1]!.trim()))]
+    const foes = [...new Set([...block.matchAll(/\bovercame ([^;()]+?)[;)]/g)].map((x) => x[1]!.trim()))]
+    const parts = [i === 0 ? `${hero}'s tale began in ${place}, where the air held its breath.` : `Then ${hero} came to ${place}.`]
+    if (met.length) parts.push(`There ${hero} met ${met.join(' and ')}.`)
+    if (foes.length) parts.push(`${hero} stood firm and overcame ${foes.join(' and ')}.`)
+    if (i === headers.length - 1) parts.push(ended ? `And there the story closed, in ${ended}.` : 'And there the story closed.')
+    return { chapter: Number(m[1]), text: parts.join(' ') }
+  })
+  return { passages }
 }
 
 /** Deterministic memory "summary": previous memory plus the gist of each note, bounded. */

@@ -12,6 +12,9 @@ import {
   UpdateSettingsResponseSchema,
   GetAllowancesResponseSchema,
   GetAccessResponseSchema,
+  GetStorybookResponseSchema,
+  type GetStorybookRequest,
+  type GetStorybookResponse,
   type GetAccessResponse,
   type GetAllowancesResponse,
   type CallableName,
@@ -100,3 +103,10 @@ export const getAllowances = (): Promise<GetAllowancesResponse> => invoke(CALLAB
 
 /** Is the signed-in account on the guest list? Never throws for strangers (`allowed: false`). */
 export const getAccess = (): Promise<GetAccessResponse> => invoke(CALLABLES.getAccess, GetAccessResponseSchema, {})
+
+/**
+ * The finished adventure's storybook (M15). The first request has it written by the model (up to
+ * a minute; a second request meanwhile waits for the same book), later ones return it at once.
+ */
+export const getStorybook = (request: GetStorybookRequest): Promise<GetStorybookResponse> =>
+  invoke(CALLABLES.getStorybook, GetStorybookResponseSchema, request, LLM_TIMEOUT_MS)

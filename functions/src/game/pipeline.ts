@@ -51,7 +51,7 @@ import { memorySystemPrompt, memoryUserPrompt, narratorSystemPrompt, orchestrato
  */
 
 /** Mock routing tags (MockGemini and the demo storyteller look at `request.tag`). */
-export const TAGS = { setup: 'setup', orchestrate: 'orchestrate', narrate: 'narrate', memory: 'memory', craft: 'craft' } as const
+export const TAGS = { setup: 'setup', orchestrate: 'orchestrate', narrate: 'narrate', memory: 'memory', craft: 'craft', storybook: 'storybook' } as const
 
 /** The model call itself failed (network, quota, blocked, unusable output). Nothing was saved. */
 export class StorytellerError extends Error {

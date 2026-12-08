@@ -22,6 +22,8 @@ export const CALLABLES = {
   updateSettings: 'updateSettings',
   getAllowances: 'getAllowances',
   getAccess: 'getAccess',
+  /** M15: the finished adventure's storybook (written once by the model, then cached). */
+  getStorybook: 'getStorybook',
 } as const
 
 export type CallableName = (typeof CALLABLES)[keyof typeof CALLABLES]
@@ -320,5 +322,9 @@ export const ERROR_REASONS = {
   storyteller: 'storyteller_unavailable',
   /** The caller's Google account is not on the allowlist (or cannot be matched to it). */
   notInvited: 'not_invited',
+  /** M15: the storybook is only written for a finished adventure. */
+  notEnded: 'adventure_not_ended',
+  /** M15: another request is still writing this storybook (try again shortly). */
+  storybookBusy: 'storybook_busy',
 } as const
 export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS]

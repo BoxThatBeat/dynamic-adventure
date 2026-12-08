@@ -34,6 +34,7 @@ beforeAll(async () => {
     await setDoc(doc(db, 'adventures/a1/rooms/r1'), { name: 'Hall' })
     await setDoc(doc(db, 'adventures/a1/turns/1'), { n: 1, input: 'look' })
     await setDoc(doc(db, 'adventures/a1/characters/c1'), { roomId: 'r1', name: 'Guard' })
+    await setDoc(doc(db, 'adventures/a1/storybook/book'), { status: 'ready', passages: [] })
     await setDoc(doc(db, 'adventures/b1'), { ownerUid: 'bob' })
     await setDoc(doc(db, 'assets/h1'), { status: 'ready' })
     await setDoc(doc(db, 'recipes/a+b'), { result: 'c' })
@@ -142,6 +143,19 @@ describe('firestore rules, final layout (M8)', () => {
   it('theme files under assets/themes/ are public-read and not client-writable (M9)', async () => {
     await assertSucceeds(getBytes(ref(env.unauthenticatedContext().storage(), 'assets/themes/th1.mp3')))
     await assertFails(uploadString(ref(as('alice').storage(), 'assets/themes/evil.mp3'), 'x'))
+  })
+
+  it('the storybook (M15): the owner may read it; nobody else; nobody writes or claims it from the client', async () => {
+    const alice = as('alice').firestore()
+    await assertSucceeds(getDoc(doc(alice, 'adventures/a1/storybook/book')))
+    await assertFails(getDoc(doc(as('bob').firestore(), 'adventures/a1/storybook/book')))
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), 'adventures/a1/storybook/book')))
+    await assertFails(getDoc(doc(as('stranger').firestore(), 'adventures/a1/storybook/book')))
+    // Not even the owner may write, overwrite, claim or delete it: only the getStorybook callable does.
+    await assertFails(setDoc(doc(alice, 'adventures/a1/storybook/book'), { status: 'ready', passages: [{ text: 'forged' }] }))
+    await assertFails(setDoc(doc(alice, 'adventures/a1/storybook/book'), { status: 'generating', claim: { token: 't', atMs: 1 } }, { merge: true }))
+    await assertFails(deleteDoc(doc(alice, 'adventures/a1/storybook/book')))
+    await assertFails(setDoc(doc(alice, 'adventures/b1/storybook/book'), { status: 'ready' }))
   })
 
   it('anonymous callers read nothing at all', async () => {

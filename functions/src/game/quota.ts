@@ -1,4 +1,4 @@
-import { DAILY_IMAGE_LIMIT, DAILY_MUSIC_LIMIT, DAILY_TTS_LIMIT, DAILY_TURN_LIMIT } from '../config/limits'
+import { DAILY_IMAGE_LIMIT, DAILY_MUSIC_LIMIT, DAILY_STORYBOOK_LIMIT, DAILY_TTS_LIMIT, DAILY_TURN_LIMIT } from '../config/limits'
 
 /** `users/{uid}.quota`: LLM-backed actions taken on one UTC day. */
 export interface TurnQuota {
@@ -112,7 +112,7 @@ export interface MusicQuota {
   count: number
 }
 
-function readCounter(raw: unknown, key: 'images' | 'tts' | 'music'): { day: string; count: number } | null {
+function readCounter(raw: unknown, key: 'images' | 'tts' | 'music' | 'storybooks'): { day: string; count: number } | null {
   if (!raw || typeof raw !== 'object') return null
   const c = (raw as Record<string, Partial<MusicQuota> | undefined>)[key]
   return c && typeof c.day === 'string' && typeof c.count === 'number' ? { day: c.day, count: c.count } : null
@@ -125,6 +125,30 @@ export function allocateMusic(raw: unknown, nowMs: number, wanted: number, limit
   const used = current && current.day === day ? current.count : 0
   const granted = Math.max(0, Math.min(wanted, limit - used))
   return { granted, quota: granted > 0 ? { day, count: used + granted } : null }
+}
+
+// ---------------------------------------------------------------- storybooks (M15)
+
+/** `users/{uid}.quota.storybooks`: new storybooks written on one UTC day. */
+export interface StorybookQuota {
+  day: string
+  count: number
+}
+
+/** Take one storybook for today, or report the daily limit. `quota` is what to store when granted. */
+export function allocateStorybook(raw: unknown, nowMs: number, limit = DAILY_STORYBOOK_LIMIT): { granted: boolean; quota: StorybookQuota } {
+  const day = utcDay(nowMs)
+  const current = readCounter(raw, 'storybooks')
+  const used = current && current.day === day ? current.count : 0
+  if (used >= limit) return { granted: false, quota: { day, count: used } }
+  return { granted: true, quota: { day, count: used + 1 } }
+}
+
+/** Give a storybook back after a failed model call (same UTC day only). */
+export function refundStorybook(raw: unknown, day: string): StorybookQuota | null {
+  const current = readCounter(raw, 'storybooks')
+  if (!current || current.day !== day || current.count <= 0) return null
+  return { day, count: current.count - 1 }
 }
 
 /** Used today, per daily counter, for a raw `users/{uid}.quota` (settings screen, M9). */

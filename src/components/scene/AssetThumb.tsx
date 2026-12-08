@@ -3,7 +3,7 @@ import { useAsset } from '../../hooks/useAsset'
 import { SCENE_TINTS } from './tints'
 
 /**
- * Small room picture (saves screen; M7 postcards can reuse it). Uses the background's server-made
+ * Small room picture (saves screen, end screen). Uses the background's server-made
  * thumbnail (~360 px WebP) when there is one, so the saves list stays light on mobile data.
  */
 export function AssetThumb({ assetId, preset, className = '' }: { assetId: string | null; preset: Preset; className?: string }) {

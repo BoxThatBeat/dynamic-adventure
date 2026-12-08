@@ -43,6 +43,7 @@ service cloud.firestore {
       allow read: if player() && resource.data.ownerUid == request.auth.uid;
       allow write: if false;
 
+      // rooms, characters, turns and (M15) storybook/book: the owner reads; only Functions write.
       match /{subcollection}/{document=**} {
         allow read: if ownsAdventure(adventureId);
         allow write: if false;

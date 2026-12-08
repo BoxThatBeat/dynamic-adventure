@@ -9,13 +9,10 @@ import { decodeState, requestDecode, useDecodeVersion } from '../../lib/preload'
 import { terminalStatus } from '../../lib/sceneGate'
 import { Spinner } from '../Spinner'
 import { toCallError } from '../../lib/errors'
-import { useOrientation } from '../../lib/orientation'
-import { firestoreAssetSource } from '../../lib/postcard/source'
 import { navigate } from '../../lib/route'
 import { EndingScreen } from './EndingScreen'
-import { PostcardDialog } from './PostcardDialog'
 
-export type EndView = 'ending' | 'postcard' | null
+export type EndView = 'ending' | null
 
 /**
  * Longest wait for the end screen's numbers and picture before it opens anyway (M14). The story is
@@ -59,8 +56,9 @@ export function EndingVeil() {
 }
 
 /**
- * Everything shown once an adventure has ended (M7): the end screen and the postcard, with the
- * whole story read once for stats and key scenes, and the saves list for the slot count.
+ * Everything shown once an adventure has ended (M7): the end screen, with the whole story read
+ * once for its numbers, and the saves list for the slot count. Its Storybook button opens the
+ * storybook screen (M15, its own route and code chunk).
  * Rendered by GameScreen only for ended adventures.
  */
 export function EndingFlow({
@@ -80,7 +78,6 @@ export function EndingFlow({
   const { user } = useAuth()
   const { saves, loading } = useSaves(user?.uid ?? '')
   const recap = useRecap(adventureId, adventure, true)
-  const orientation = useOrientation()
   const ready = useEndingReady(adventure, recap.status === 'ready' || recap.status === 'error')
   const epilogue = endingEntry(turns)?.narration?.trim() || (recap.status === 'ready' ? recap.recap.epilogue : '') || adventure.ending?.summary || ''
 
@@ -103,12 +100,11 @@ export function EndingFlow({
           recap={recap}
           savesUsed={loading ? null : saves.length}
           onClose={() => onView(null)}
-          onPostcard={() => onView('postcard')}
+          onStorybook={() => navigate({ name: 'storybook', adventureId, from: 'ending' })}
           onNewAdventure={() => navigate({ name: 'new' })}
           onDelete={remove}
         />
       )}
-      {view === 'postcard' && <PostcardDialog adventure={adventure} recap={recap} initialFormat={orientation} source={firestoreAssetSource} onClose={() => onView('ending')} />}
     </>
   )
 }

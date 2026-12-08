@@ -98,6 +98,8 @@ export const RATE_LIMITS = {
   settings: { burst: 20, refillMs: 500 },
   /** getAllowances (settings screen, read-only). */
   allowances: { burst: 6, refillMs: 5_000 },
+  /** getStorybook (M15; a stored book answers without a model call, a new one is also capped per day). */
+  storybook: { burst: 4, refillMs: 10_000 },
 } as const satisfies Record<string, { burst: number; refillMs: number }>
 
 export type RateLimitName = keyof typeof RATE_LIMITS
@@ -169,3 +171,39 @@ export const THEME_TRIGGER_TIMEOUT_SECONDS = 300
  * 2 (M14): ~3 s character-specific stings, so no 30 s loop from version 1 is ever reused.
  */
 export const MUSIC_PIPELINE_VERSION = THEME_PIPELINE_VERSION
+
+// ---------------------------------------------------------------- storybook (M15)
+
+/**
+ * New storybooks (model retellings) one player may have written per UTC day
+ * (`users/{uid}.quota.storybooks`). A storybook is written once per finished adventure and then
+ * read from its stored copy for free, and a player has at most MAX_SAVES (5) adventures, so 5 a
+ * day is more than normal play needs. One storybook is one text call (a second only if the first
+ * reply is unusable) of about 10–15k input and 3–5k output tokens on MODELS.text: about $0.02–0.03
+ * at the 2026 list price ($0.75 / $3.75 per 1M), $0.05 from 2027; worst case for the cap ≈ $0.25
+ * a day per player ($0.50 from 2027). A failed model call is refunded.
+ */
+export const DAILY_STORYBOOK_LIMIT = 5
+
+/**
+ * Characters of stored narration given to the model across the whole story (one passage per
+ * place). Each log entry gets an equal share (at least STORYBOOK_MIN_ENTRY_CHARS, at most
+ * STORYBOOK_MAX_ENTRY_CHARS), cut at a sentence end; the epilogue gets STORYBOOK_EPILOGUE_CHARS.
+ * 36k characters is about 9k tokens: one call even for a 100-turn adventure.
+ */
+export const STORYBOOK_INPUT_BUDGET_CHARS = 36_000
+export const STORYBOOK_MIN_ENTRY_CHARS = 160
+export const STORYBOOK_MAX_ENTRY_CHARS = 1_200
+export const STORYBOOK_EPILOGUE_CHARS = 2_000
+
+/** Output cap for the storybook call (thinking tokens count against it; low thinking). */
+export const STORYBOOK_MAX_OUTPUT_TOKENS = 12_000
+
+/** A `generating` storybook claim older than this is abandoned (crashed instance) and may be taken over. */
+export const STORYBOOK_CLAIM_TTL_MS = 150_000
+
+/** How long a second request waits for the one already writing the same storybook. */
+export const STORYBOOK_WAIT_MS = 100_000
+
+/** How often that waiting request looks again. */
+export const STORYBOOK_POLL_MS = 750

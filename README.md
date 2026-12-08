@@ -5,7 +5,8 @@ runs a three-act story while a deterministic rules engine keeps score: rooms, ch
 checks, combat, deaths, quests and the ending. A main quest with one chapter per act (and side quests characters ask
 for) is kept in a journal; the storyteller proposes quests, but only the rules engine ticks, completes or fails them. Every room, character and item gets a generated picture, characters talk in speech
 bubbles (and, by default, out loud), named characters get their own short theme tune, the world keeps scars of what you
-did, and a finished story becomes a postcard you can share.
+did, and a finished story becomes a storybook: the storyteller retells your adventure, with a picture of every place
+you saw between its passages.
 
 - Web app: React 19 + Vite + Tailwind, phone first (portrait and landscape art), installable as a PWA.
 - Backend: Firebase Auth (Google), Firestore, Storage, Cloud Functions v2 (Node 22), Hosting.
@@ -85,6 +86,19 @@ allow reads of your own adventures, shared assets/recipes and your own settings 
    immutable. A tab opened before a deploy that asks for a chunk the new deploy no longer has reloads itself once
    (`src/lib/chunkReload.ts`, guarded by a sessionStorage timestamp for 60 s); if that does not help, a "A new version is
    ready" screen offers Reload.
+
+9. Storybook (M15): a finished adventure's **Storybook** button (end screen, finished saves) opens `#/story/<id>`, its
+   own lazy chunk. The `getStorybook` callable checks the owner and that the adventure has ended, then makes **one**
+   text call: the turn log (budgeted to ~36,000 characters) grouped into one chapter per place in the order you first
+   saw them (`shared/src/storybook.ts` `storyVisits`, which also works for old saves without `firstVisits`), retold as
+   JSON passages keyed to those chapters (`functions/src/storybook/storybook.ts`). Every visited place appears exactly
+   once and in order: a missing or unusable passage is filled from the stored narration, a failed reply is retried once
+   with the validation error, and a blocked or empty reply gives a book told entirely from the log. The book is stored
+   once at `adventures/{id}/storybook/book` (clients may only read it) and every later request returns it with no model
+   call; a transactional claim makes a double tap wait for the first request instead of paying twice. Pictures are
+   never generated for it: each chapter shows the place's newest ready background (its final scarred state) in the
+   current orientation, else the other orientation's picture whole, else no picture. Daily cap
+   `DAILY_STORYBOOK_LIMIT` (5 new books per player; cached reads are free).
 
 Player settings (sound, display, play, optional pictures) live at `users/{uid}/private/settings`, are read by the client
 with a listener and written only through the `updateSettings` callable, which validates them with zod (unknown keys
@@ -271,7 +285,7 @@ re-run against long-running emulators. Specs in `e2e/` (shared helpers in `e2e/f
 | `combat.spec.ts` | a fight: Defend, drink the tonic, Attack until victory, take the loot; dying to the Pit Champion, "You fell", Get up, not shown again after reload; a burnt room and an armoured character still look that way after leaving, returning and reloading |
 | `objectives.spec.ts` | the main quest shown once after the loading screen, the journal (open/close, ticks, warning, focus back), a quest toast, a quest item without Drop/Combine, one player health bar in and out of a fight, no tension display; losing the main quest: "The quest is lost", a life spent, then the defeat ending "Your quest was lost for good." (`E2E_SHOTS_DIR=<dir>` keeps screenshots of the journal and the HUD) |
 | `player.spec.ts` | M12: the name field and its dice on the new-adventure screen, a typed name used in the game; gold and lives left of the health bar, Look / Journal / You together; the player view (every number with its explanation); a rejected input (exact toast, no entry, text kept); earned growth (violet toast, notice, new value); buying names price and seller (`E2E_SHOTS_DIR=<dir>` keeps screenshots of the header and the player view) |
-| `ending.spec.ts` | play to the victory ending, end screen with stats and the completed quests, postcard downloaded in both shapes (PNG checked: 1080×1920 and 1920×1080), read-only finished story, Finished badge, View ending, postcard from the saves screen |
+| `ending.spec.ts` | play to the victory ending, end screen with stats and the completed quests, storybook from the end screen (title page, hero, Victory, one chapter per visited place in order with its picture and alt text, first picture decoded, frames keep their size while scrolling, stored at `storybook/book`), read-only finished story, Finished badge, View ending, storybook again from the saves screen |
 | `audio.spec.ts` | voices: clip made (`speakLine`) and played after the first gesture, bubble play/stop, the off switch stops requests; themes: a short sting on meeting Pedlar Quill, played once (never looped, under 3.5 s, not repeated in the same meeting), again on the next meeting, off switch, nothing before the first tap after a reload, pause in the background |
 | `settings.spec.ts` | every setting saved to the account (checked after a reload with local storage cleared) and its effect in the game: text size, reduced motion, panel opacity, dice, no tension switch (M11), outlined hotspots, drop without asking, default world, no redraw with room/character changes off, volumes, mute, narration, background pause; Reset to defaults |
 
@@ -320,6 +334,8 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Daily story turns per player | `functions/src/config/limits.ts` `DAILY_TURN_LIMIT` | 300 (UTC day; failed turns refunded; combat buttons and drops free) |
 | Daily image generations per player | `limits.ts` `DAILY_IMAGE_LIMIT` | 100 (cache misses only; one long adventure ≈ 72) |
 | Daily voice units per player | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` | 300 units; a line is 1 unit, narration 1 per started 500 chars; cache hits free |
+| New storybooks per player per day (M15) | `limits.ts` `DAILY_STORYBOOK_LIMIT` | 5 (a stored book is free to reopen; a failed call is refunded) |
+| Storybook input budget and timing (M15) | `limits.ts` `STORYBOOK_*` | ~36,000 characters of log, 12,000 output tokens, 150 s claim, a second request waits up to 100 s |
 | Short-window rate limits | `limits.ts` `RATE_LIMITS` | e.g. turns: 5 at once then 1 per 3 s; see the file |
 | Turn lock timeout, function timeouts | `limits.ts` `TURN_LOCK_TTL_MS`, `LLM_CALLABLE_TIMEOUT_SECONDS` | 150 s, 120 s |
 | Asset retries | `limits.ts` `MAX_ASSET_ATTEMPTS`, `ASSET_RETRY_COOLDOWN_MS`, `ASSET_CLAIM_TTL_MS` | 3 attempts, 6 h cooldown, 6 min stuck claim |
@@ -383,6 +399,8 @@ List prices from https://aistudio.google.com/docs/pricing, checked 2026-12-06. N
 | Spoken line (Flash-Lite TTS, 25 audio tokens/s at $6.00/1M until 2026-12-31) | typical 3–6 s line $0.0005–0.001; 10 s ≈ $0.0015 |
 | Spoken line from 2027-01-01 ($12.00/1M audio tokens) | double: 10 s ≈ $0.003 |
 | Character theme (Lyria 3 Clip, one 30 s clip per request, trimmed to 3 s before storing) | $0.04; **no free tier** |
+| Storybook (M15, one `gemini-3.8-flash` call, ~10–15k input and ~3–5k output tokens incl. thinking, at $0.75 / $3.75 per 1M until 2026-12-31) | ~$0.02–0.03; ~$0.05 from 2027 ($1.50 / $7.50 per 1M); no pictures |
+| Reopening a storybook | free (stored) |
 | Cached picture, line or theme (anyone already made it) | free |
 
 - A new adventure usually needs 3–6 pictures; each new room adds 1, each drawn scar or new look 1 (scars twice if you
@@ -392,7 +410,8 @@ List prices from https://aistudio.google.com/docs/pricing, checked 2026-12-06. N
   Before M13 it was about 36 ≈ $1.22. The engine's own foes and pedlars use one prompt per preset, so they are mostly cache hits.
 - **Worst case per player per day**: pictures 100 × $0.034–0.035 ≈ $3.50; voices 300 units, worst unit ≈ 500 characters ≈ 30 s
   ≈ $0.0045, so ≈ $1.35 (≈ $2.70 from 2027), typically far less because most lines are short and repeated lines are cached;
-  text turns 300 × the text model price (not estimated here; see the pricing page for `gemini-3.8-flash`).
+  text turns 300 × the text model price (not estimated here; see the pricing page for `gemini-3.8-flash`); storybooks
+  5 × ~$0.03 ≈ $0.15 (worst case with a retry ≈ $0.25; double from 2027).
 - **Themes**: at most 8 new themes per adventure ($0.32) and 10 per player per day ($0.40). A theme is shared by every
   player whose character gets the same prompt, so popular characters (the demo's merchant, recurring boss types) are paid
   once. Players who switch themes off cost nothing: the server then requests none.
@@ -424,11 +443,12 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    firebase use dynamic-adventure
    firebase functions:secrets:set GEMINI_API_KEY      # paste the key; it never goes into the repo or the client
    ```
-4. Storage CORS, needed for postcards to include pictures (the canvas must be allowed to read them):
+4. Storage CORS: **no longer required** since M15 removed the postcard (the only code that drew pictures onto a canvas;
+   the storybook uses plain `<img>`, audio uses plain media elements). `cors.json` is kept and is harmless; it was
+   already applied to the live bucket. Only if a future feature reads Storage files from script again:
    ```sh
    gcloud storage buckets update gs://dynamic-adventure.firebasestorage.app --cors-file=cors.json
    ```
-   Add any custom domain to `cors.json` first.
 5. **Budget alert**: Google Cloud console > Billing > Budgets & alerts: a monthly budget (e.g. $20) with email alerts at
    50/90/100 %. Budgets alert; they do not stop spending. The daily per-player caps above are the hard limits.
 6. **Add your own email to the guest list BEFORE deploying (or right after), or you will lock yourself out**: after the
@@ -452,6 +472,13 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    (signed-in read, no client writes); all are part of the same `firebase deploy`. Lyria uses the same `GEMINI_API_KEY`;
    check in AI Studio that `lyria-3-clip-preview` is available for the key's project (preview models can have tighter
    rate limits, shown only in the dashboard).
+   M15 adds the callable `getStorybook` (Cloud Run service `getstorybook`) and removes nothing else; the rules file only
+   changed a comment (`storybook/book` is covered by the existing subcollection rule). A callable needs the public
+   invoker binding: if the storybook fails with an HTML "403 Forbidden" (see `.planning/NOTES-FOR-USER.md`, "First
+   deploy"), run
+   ```sh
+   gcloud run services add-iam-policy-binding getstorybook --region northamerica-northeast1 --member=allUsers --role=roles/run.invoker
+   ```
 8. Optional, **App Check** (not built in): it would make it harder for scripts outside the web app to call the
    functions. To add it: register the web app with reCAPTCHA Enterprise in the console's App Check page, call
    `initializeAppCheck` in `src/firebase.ts`, and set `enforceAppCheck: true` on the callables (in
@@ -492,8 +519,10 @@ errors after each step.
    "Reset to defaults".
 7. Rotate the phone once (other orientation picture), reload the page (state survives), check the saves screen
    thumbnail.
-8. Play to an ending (or delete the save) and make a postcard: the pictures must appear in it (if not, the CORS step is
-   missing).
+8. Play to an ending and open the **Storybook**: one calm loading screen (up to about a minute), then a title page and
+   one chapter per place you visited, in order, each with its picture (the scarred one where you left a scar). Read the
+   prose: in the story's voice, uses your name, no numbers or game terms? Go back and open it again from the saves list:
+   it opens at once (stored; check `adventures/{id}/storybook/book` in Firestore, `source: "model"`).
 9. Check the Firestore console: `ttsClips`, `assets` and `themes` docs are `ready`; `users/{uid}` shows quota counts.
    Check the bill in a day.
 
@@ -543,7 +572,7 @@ billed key. Details and timings: `.planning/NOTES-FOR-USER.md`, "Real-model smok
   narrator falls back to the event summaries.
 - Theme playback on real phones: autoplay after the first tap, pausing in the background (tested only by faking
   `visibilityState` in headless Chromium, where audio is silent), ducking under voices by ear.
-- Web Share with files on a real phone (only the download fallback was exercised), the bucket CORS command, Hosting
-  headers on the real CDN.
+- The storybook with the real model (M15): prose quality, the JSON reply passing on the first try, length and time
+  per call (only the demo storyteller wrote books). Hosting headers on the real CDN.
 
 More decisions, defaults and known gaps: `.planning/NOTES-FOR-USER.md`.

@@ -1,39 +1,57 @@
-import { readFile } from 'node:fs/promises'
-import { expect, test, type Game } from './fixtures'
+import { expect, firestoreDocExists, test, type Game } from './fixtures'
 
-/** Width and height from a PNG's IHDR chunk. */
-function pngSize(buf: Buffer): { width: number; height: number } {
-  expect(buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), 'PNG signature').toBe(true)
-  expect(buf.subarray(12, 16).toString('ascii')).toBe('IHDR')
-  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
+const shot = async (game: Game, name: string) => {
+  if (process.env.E2E_SHOTS_DIR) await game.page.screenshot({ path: `${process.env.E2E_SHOTS_DIR}/${test.info().project.name}-${name}.png` })
 }
 
-/** Download the postcard in one shape and check the file. */
-async function downloadPostcard(game: Game, shape: 'Phone' | 'Wide') {
+/**
+ * The storybook (M15): written once (demo storyteller), one chapter per place with its picture,
+ * opened complete (no half-loaded book), and every frame sized before its picture arrives.
+ */
+async function readStorybook(game: Game, opts: { minChapters: number }) {
   const { page } = game
-  const dialog = page.getByTestId('postcard-dialog')
-  await game.tap(dialog.getByRole('radio', { name: shape }))
-  await expect(dialog.getByRole('radio', { name: shape })).toHaveAttribute('aria-checked', 'true')
-  // The postcard is painted on a canvas from the story's pictures.
-  await expect(page.getByTestId('postcard-preview')).toBeVisible({ timeout: 60_000 })
-  const downloadPromise = page.waitForEvent('download')
-  await game.tap(dialog.getByRole('button', { name: 'Download PNG' }))
-  const download = await downloadPromise
-  const suffix = shape === 'Phone' ? 'phone' : 'wide'
-  expect(download.suggestedFilename()).toBe(`the-lantern-of-hollowmere-postcard-${suffix}.png`)
-  await expect(dialog.getByRole('status')).toHaveText(`Saved as the-lantern-of-hollowmere-postcard-${suffix}.png.`)
-  const size = pngSize(await readFile(await download.path()))
-  expect(size).toEqual(shape === 'Phone' ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 })
-  // The preview is the same picture.
-  const preview = await page.getByTestId('postcard-preview').evaluate((img: HTMLImageElement) => ({ width: img.naturalWidth, height: img.naturalHeight }))
-  expect(preview).toEqual(size)
+  const book = page.getByTestId('storybook')
+  // One calm loading state, then the whole book at once.
+  await expect(book).toBeVisible({ timeout: 90_000 })
+  await expect(page.getByTestId('storybook-loading')).toHaveCount(0)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Lantern of Hollowmere')
+  await expect(page.getByTestId('storybook-hero')).toHaveText(/^The tale of \S/)
+  await expect(page.getByTestId('storybook-outcome')).toContainText('Victory')
+  const chapters = book.getByTestId('storybook-passage')
+  const count = await chapters.count()
+  expect(count).toBeGreaterThanOrEqual(opts.minChapters)
+  // Every place once; its name heads the chapter and is the picture's alt text.
+  const ids = await chapters.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.roomId))
+  expect(new Set(ids).size).toBe(count)
+  await expect(page.getByRole('heading', { level: 2 })).toHaveCount(count)
+  const first = chapters.first()
+  const firstName = (await first.getByRole('heading', { level: 2 }).innerText()).split('\n').at(-1)!.trim()
+  await expect(first.getByTestId('storybook-picture')).toHaveAttribute('alt', firstName)
+  // The demo storyteller wrote every passage (named hero, no numbers), the last one with the ending.
+  await expect(chapters.last()).toContainText('the story closed')
+  // The first pictures were decoded before the book opened.
+  const firstPicture = await first.getByTestId('storybook-picture').evaluate((img: HTMLImageElement) => ({ complete: img.complete, w: img.naturalWidth }))
+  expect(firstPicture.complete && firstPicture.w > 0).toBe(true)
+  await shot(game, 'storybook-title')
+  // Scroll through: frames keep the size they had before their pictures loaded (no layout jumps).
+  const frames = book.getByTestId('storybook-frame')
+  const before = await frames.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)))
+  expect(before.length).toBeGreaterThanOrEqual(Math.ceil(count / 2))
+  expect(before.every((h) => h > 100)).toBe(true)
+  await first.scrollIntoViewIfNeeded()
+  await shot(game, 'storybook-chapter')
+  await chapters.last().scrollIntoViewIfNeeded()
+  await expect.poll(() => frames.last().getByRole('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0), { timeout: 30_000 }).toBe(true)
+  const after = await frames.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)))
+  expect(after).toEqual(before)
+  await shot(game, 'storybook-end')
 }
 
 test.describe('the ending', () => {
-  test('play to the end: end screen, postcards in both shapes, a read-only finished save', async ({ game, page }) => {
+  test('play to the end: end screen, the storybook, a read-only finished save', async ({ game, page }) => {
     test.slow() // about 50 turns to an ending the pacing rules allow (M13)
     await game.newAdventure()
-    await game.turn('hello, is anyone there?') // someone to remember on the postcard
+    await game.turn('hello, is anyone there?') // someone for the storybook to remember
     const end = page.getByTestId('ending-screen')
     // "finish the quest" pushes the story through the acts; the ending comes when the pacing allows.
     // (The ended card shows at once; the end screen itself is loaded on demand a moment later.)
@@ -58,13 +76,14 @@ test.describe('the ending', () => {
     // M11: "finish" worked through the main quest on the way; the end screen lists it.
     await expect(end.getByTestId('end-quests')).toContainText('Relight the great lantern')
 
-    // Postcard in both shapes, each downloaded as a PNG of the right size.
-    await game.tap(end.getByRole('button', { name: 'Postcard' }))
-    await expect(page.getByTestId('postcard-dialog')).toBeVisible()
-    await downloadPostcard(game, 'Phone')
-    await downloadPostcard(game, 'Wide')
-    await game.tap(page.getByRole('button', { name: 'Close postcard' }))
-    await expect(page.getByTestId('postcard-dialog')).toHaveCount(0)
+    // M15: the storybook, from the end screen; closing it returns to the end screen.
+    await game.tap(end.getByRole('button', { name: 'Storybook' }))
+    await expect(page).toHaveURL(/#\/story\/[A-Za-z0-9_-]+\/from-ending$/)
+    const adventureId = /#\/story\/([A-Za-z0-9_-]+)/.exec(page.url())![1]!
+    await readStorybook(game, { minChapters: 10 })
+    expect(await firestoreDocExists(`adventures/${adventureId}/storybook/book`)).toBe(true)
+    await game.tap(page.getByRole('button', { name: 'Back to the ending' }).first())
+    await expect(end).toBeVisible({ timeout: 30_000 })
 
     // "Read the story": the log stays readable; nothing can be played any more.
     await game.tap(end.getByRole('button', { name: 'Read the story' }))
@@ -90,10 +109,13 @@ test.describe('the ending', () => {
     await expect(page.getByTestId('ended-card')).toBeVisible()
     await expect(game.input).toHaveCount(0)
 
-    // The postcard straight from the saves screen.
+    // The storybook straight from the saves screen: the stored book opens.
     await game.tap(page.getByTestId('ended-card').getByRole('link', { name: 'Back to your adventures' }))
-    await game.tap(card.getByRole('button', { name: 'Postcard of The Lantern of Hollowmere' }))
-    await expect(page.getByTestId('postcard-dialog')).toBeVisible()
-    await expect(page.getByTestId('postcard-preview')).toBeVisible({ timeout: 60_000 })
+    await game.tap(card.getByRole('button', { name: 'Storybook of The Lantern of Hollowmere' }))
+    await expect(page).toHaveURL(/#\/story\/[A-Za-z0-9_-]+$/)
+    await expect(page.getByTestId('storybook')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId('storybook').getByTestId('storybook-passage').first()).toBeVisible()
+    await game.tap(page.getByRole('button', { name: 'Back to your adventures' }).first())
+    await expect(card).toBeVisible()
   })
 })

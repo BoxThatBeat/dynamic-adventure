@@ -13,6 +13,10 @@ rooms offer 3–5 things to look at. Saves made before M13 keep the old, shorter
 **M14** (2026-12-08, not deployed): the opening is read on the loading screen with a Start playing button, nothing (fight
 controls, numbers, the end screen) shows before its scene, bubbles wait for their voice, dialogue is never cut off, and
 character themes are a 3-second sting played once, written for each character. Details: section "M14" at the end.
+**M15** (2026-12-08, not deployed): the postcard is gone. A finished adventure has a **Storybook** button (end screen
+and saves list): one text call retells the adventure in passages with the picture of every place you saw between them,
+stored so reopening it is free. No new pictures are drawn. Deploy note: the new callable `getStorybook` needs the public
+invoker binding like the others. Details: section "M15" at the end.
 
 Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm run test:integration` and (since
 2026-12-06) `npm run test:e2e`, a Playwright browser suite of the whole app on the emulators (README "Browser end-to-end
@@ -34,7 +38,8 @@ README "Access control (guest list)".
 3. Gemini API key with billing on. The stored `GEMINI_API_KEY` was on the Free tier until billing was turned on for it
    on 2026-12-06 (pictures and music then worked); AI Studio > Projects should show Tier 1 or higher. To replace it:
    `firebase use dynamic-adventure && firebase functions:secrets:set GEMINI_API_KEY`.
-4. Bucket CORS for postcards: `gcloud storage buckets update gs://dynamic-adventure.firebasestorage.app --cors-file=cors.json`.
+4. ~~Bucket CORS for postcards~~ **(obsolete since M15)**: no code reads Storage files from script any more, so CORS is
+   not needed. `cors.json` is kept (already applied to the live bucket; harmless).
 5. A **budget alert** in Google Cloud Billing (alerts only; the per-player daily caps are the hard limits).
 5a. **Add your own email to the allowlist before deploying (or right after), or you will lock yourself out**: console >
    Firestore > collection `allowlist` > document id = your Google address in lower case (no fields needed), or
@@ -44,6 +49,9 @@ README "Access control (guest list)".
    steps build both bundles). Accept the Artifact Registry cleanup policy prompt.
    M9 added the `generateTheme` trigger, the `getAllowances` callable and a rules block for `themes`; the same deploy
    ships them. Check in AI Studio that `lyria-3-clip-preview` is available to the key (preview model, no free tier).
+   M15 adds the `getStorybook` callable (same deploy). If it answers with an HTML "403 Forbidden", give it the public
+   invoker: `gcloud run services add-iam-policy-binding getstorybook --region northamerica-northeast1 --member=allUsers --role=roles/run.invoker`
+   (see "First deploy" below).
 7. Run the live smoke test in the README (about 20 minutes, under a dollar) with the Functions logs open; it now includes
    a theme (step 5), the settings screen (step 6) and a sign-in with an account that is not on the guest list (step 1).
 8. Optional afterwards: App Check (not built; how-to in the README), promote the report-only CSP header in
@@ -66,8 +74,9 @@ to check:
 - Safety blocks: none was seen.
 - Theme playback on real phones (autoplay after the first tap, background pause, ducking by ear): only checked through the
   audio engine's state in headless Chromium, where nothing can be heard.
-- Also never exercised for real: Web Share with files on a phone, the bucket CORS command, Hosting headers on the CDN,
-  Google sign-in on the real domain (popup and redirect fallback).
+- The storybook (M15) with the real model: prose quality, the JSON reply passing first time, its length and time.
+- Also never exercised for real: Hosting headers on the CDN, Google sign-in on the real domain (popup and redirect
+  fallback).
 
 ### (c) Game-design defaults and where they live
 
@@ -103,7 +112,8 @@ to check:
 | Art style fixed per preset (better cache hits) | | `functions/src/game/prompts.ts` |
 | Recipes shared by everyone, keyed by the two item names | | `shared/src/game/crafting.ts` `recipePairKey` |
 | Picture size cap | 1K | `models.ts` `MAX_IMAGE_SIZE` |
-| Postcard sizes and key-scene choice | 1080×1920, 1920×1080; 6 scenes | `src/lib/postcard/layout.ts`, `shared/src/recap.ts` |
+| Storybook (M15): new books per player per day (reopening free, failures refunded); log budget for the one call | 5 (≈ $0.15, ≈ $0.25 worst case); ~36,000 characters | `limits.ts` `DAILY_STORYBOOK_LIMIT`, `STORYBOOK_*` |
+| Storybook opens once its text is there and its first 2 pictures are decoded (20 s safety timeout) | | `src/lib/storybook.ts` |
 | Story log: newest 60 entries live, older ones 40 at a time | | `src/hooks/useAdventureLive.ts` `LOG_WINDOW`, `LOG_PAGE` |
 
 ### (d) Known gaps (not built)
@@ -361,6 +371,8 @@ All numbers below live in `shared/src/game/balance.ts`; change values there, not
     the scar again.
 
 ## M7 — endings and postcards
+
+**(postcards obsolete since M15: replaced by the storybook; the CORS step and key-scene choice below no longer apply.)**
 
 - **Story length**: the storyteller is told to tell a three-act story over about 25–40 turns. The engine still decides when an
   act may change and when the story may end (act 3, at least 4 turns in it, turn 25 or later). Acts are pushed on if the story
@@ -1010,3 +1022,69 @@ read on the web; no request was sent).
   - Themes by ear: does each sting start right away on a musical phrase and fade cleanly? Do two characters sound
     clearly different? Is 3 s enough to be recognisable?
   - After the next deploy, keep an old tab open, deploy, then open the end screen there: it should reload once and work.
+
+## M15 — the storybook replaces the postcard (2026-12-08, not deployed)
+
+- **Removed:** the postcard dialog, the canvas drawing code (`src/lib/postcard/`), its tests, the key-scene choice in
+  `shared/src/recap.ts` (the stats stay) and every mention in the docs. An old `#/play/<id>/postcard` link now opens
+  that adventure's storybook. `cors.json` is kept, but bucket CORS is **no longer needed**: nothing reads Storage files
+  from script any more (the storybook uses plain `<img>`, audio plain media elements).
+- **What you see:** a **Storybook** button on the end screen (first button), on the "story has ended" card in a finished
+  game, and on every finished save in the saves list. It opens `#/story/<id>`: one calm "Binding your storybook…"
+  screen, then a title page (the adventure's title, "The tale of <your name>", how it ended), then one chapter per place
+  you saw, in the order you first saw it: "Chapter IV" + the place's name, its picture full width, the passage. Serif
+  text at a comfortable width on a desktop, vertical scroll everywhere, "The End" and a way back at the bottom. Escape
+  or the arrow at the top goes back.
+- **How it is written:** the `getStorybook` callable (owner only, finished adventures only) makes **one** text call on
+  the story model (`gemini-3.8-flash`, low thinking, the usual fallback model when overloaded). The input is the turn log
+  grouped into chapters, one per place: a chapter covers everything from your first arrival there until you reach the
+  next new place, so returns to earlier places stay in order. The stored narration is shared out so the whole log fits
+  in ~36,000 characters (~9k tokens) even for a 100-turn adventure, cut at sentence ends; the epilogue gets 2,000. Your
+  typed words are fenced as untrusted text, the prompt has the usual "stay in the fiction" rule, and the model is told
+  your name and to write in third person. The reply is flat JSON (`passages: [{chapter, text}]`) checked with zod.
+- **Every place exactly once, in order:** passages are matched to chapters by number (a zero-based reply is shifted;
+  duplicates, unknown numbers, empty or game-term-laden passages are dropped). A place with no usable passage gets one
+  from the stored narration of that chapter (in second person, as you played it). If the reply cannot be parsed, or
+  fewer than half the chapters came back usable, the model is asked once more with the problem stated. A blocked or
+  empty reply gives a book told entirely from the log (the last page says so).
+- **Stored once:** the book is saved at `adventures/{id}/storybook/book` (`version`, `status` generating/ready, a claim,
+  `passages: [{roomId, roomName, text, filled}]`, `source` model/fallback, `model`, `logSeq`, times). Clients may only
+  read it (rules test). Every later request returns it with no model call; it is deleted with the adventure. A double tap
+  (or two tabs) cannot pay twice: the first request claims the book in a transaction, the second waits for it (up to
+  100 s); a claim left by a crashed request is taken over after 150 s.
+- **Pictures:** never generated, never waited for while being drawn. For each place the book shows its newest ready
+  background in the orientation you are holding the device (its final scarred state; if that edit was never drawn, the
+  newest earlier one, down to the plain picture). If that orientation was never drawn, the other one is shown whole at
+  its own shape (on a phone a wide picture sits full width; nothing is cropped). If neither exists, the chapter has no
+  picture. Each frame has its final size before the picture loads, so nothing jumps; the first 2 pictures are loaded
+  before the book opens (M14 rule, 20 s safety timeout), the rest as you scroll.
+- **Cap and cost:** `DAILY_STORYBOOK_LIMIT` = 5 new books per player per UTC day (`users/{uid}.quota.storybooks`);
+  reopening is free; a failed call (network, quota, timeout) stores nothing and is refunded, so Try again works.
+  Rate limit: 4 at once, then 1 per 10 s. **Estimated** (not billed) cost of one book: ~10–15k input tokens and ~3–5k
+  output tokens (thinking included) ≈ **$0.02–0.03** at $0.75 / $3.75 per 1M until 2026-12-31, ≈ $0.05 from 2027.
+  Worst case per player per day (5 books, each with a retry) ≈ $0.25 ($0.50 from 2027).
+- **Assumptions and decisions:**
+  - **Only finished adventures get a storybook** (default kept). An unfinished one answers "This story is not over yet";
+    there is no button for it.
+  - A book is final once written, including one told from the log after a blocked reply; it is not rewritten later.
+  - Old saves without `firstVisits` work: the order comes from the log (start room, moves, checkpoint returns), with
+    `firstVisits` and visited rooms filled in where the log is incomplete.
+  - Pictures are chosen when the book is opened (from the current room docs), not stored in the book, so a picture
+    drawn later (for example the other orientation) shows up next time.
+- **Deviations:**
+  - The allowances list in Settings (`getAllowances`) does not show storybooks left today; the cap is only shown when
+    reached ("No more new storybooks today").
+  - Fallback passages are the stored narration in second person ("You…"), while model passages are in third person.
+- **At deploy time:** the deploy adds the `getStorybook` callable. If the storybook fails with an HTML "403 Forbidden",
+  give it the public invoker:
+  `gcloud run services add-iam-policy-binding getstorybook --region northamerica-northeast1 --member=allUsers --role=roles/run.invoker`.
+  No rules change beyond a comment, no new index, no CORS step.
+- **Please check when playing:**
+  - Finish an adventure and open the storybook: is the wait acceptable (one call, typically well under a minute)?
+  - Read it: does it sound like the story's voice, use your name, stay free of numbers and game terms, and keep every
+    place in the right order? Does the ending chapter match how it ended?
+  - Pictures: the scarred version where you left a scar; on a phone held upright, places only drawn wide should sit full
+    width, uncropped.
+  - Open it a second time (from the saves list): it should open at once. In Firestore, `storybook/book` should say
+    `source: "model"`; `"fallback"` means the model's reply was blocked or empty (check the Functions logs for
+    "storybook").

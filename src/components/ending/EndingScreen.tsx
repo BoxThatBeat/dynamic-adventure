@@ -1,24 +1,18 @@
 import { MAX_SAVES, OUTCOME_TITLES, PRESET_INFO, type AdventureDoc, type EndingOutcome } from '@adventure/shared'
 import { useEffect, useRef, useState } from 'react'
 import type { RecapState } from '../../hooks/useRecap'
-import { statItems } from '../../lib/postcard/render'
+import { ENDING_TONE as TONE, statItems } from '../../lib/ending'
+import { BookIcon } from '../BookIcon'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { AssetThumb } from '../scene/AssetThumb'
 import { btn } from '../ui'
 import { useFocusTrap } from '../../lib/focusTrap'
 
 /**
- * The end screen (M7) for every outcome: the epilogue, a few stats and what to do next (postcard,
- * read the story, back to the saves, a new adventure). A finished save still uses a slot until it
+ * The end screen (M7) for every outcome: the epilogue, a few stats and what to do next (the
+ * storybook (M15), read the story, back to the saves, a new adventure). A finished save still uses a slot until it
  * is deleted, so the screen offers the delete here, and leads with it when all slots are full.
  */
-
-const TONE: Record<EndingOutcome, { ring: string; title: string; line: string }> = {
-  victory: { ring: 'border-amber-400/60', title: 'text-amber-200', line: 'You did it.' },
-  bittersweet: { ring: 'border-violet-400/60', title: 'text-violet-200', line: 'It is over, and it cost something.' },
-  tragedy: { ring: 'border-sky-400/50', title: 'text-sky-200', line: 'Not every story ends well.' },
-  defeat: { ring: 'border-red-500/60', title: 'text-red-300', line: 'You fell for the last time.' },
-}
 
 function OutcomeIcon({ outcome }: { outcome: EndingOutcome }) {
   const common = { 'aria-hidden': true, viewBox: '0 0 24 24', className: `h-9 w-9 ${TONE[outcome].title}` } as const
@@ -58,13 +52,14 @@ export interface EndingScreenProps {
   /** Saves the player has (this finished one included); null while unknown. */
   savesUsed: number | null
   onClose: () => void
-  onPostcard: () => void
+  /** Open the storybook (M15). */
+  onStorybook: () => void
   onNewAdventure: () => void
   /** Delete this adventure; `thenNew` starts a new one afterwards. */
   onDelete: (thenNew: boolean) => Promise<void>
 }
 
-export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, onPostcard, onNewAdventure, onDelete }: EndingScreenProps) {
+export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, onStorybook, onNewAdventure, onDelete }: EndingScreenProps) {
   const outcome: EndingOutcome = adventure.ending?.outcome ?? 'defeat'
   const tone = TONE[outcome]
   const full = savesUsed !== null && savesUsed >= MAX_SAVES
@@ -188,13 +183,9 @@ export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, o
             )}
 
             <div className="flex flex-col gap-2 sm:flex-row">
-              <button type="button" className={`${btn.primary} flex-1`} onClick={onPostcard} data-autofocus>
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="3" y="5" width="18" height="14" rx="2" />
-                  <path d="M3 15l5-4 4 3 3-2 6 4" />
-                  <circle cx="16" cy="9" r="1.5" />
-                </svg>
-                Postcard
+              <button type="button" className={`${btn.primary} flex-1`} onClick={onStorybook} data-autofocus>
+                <BookIcon />
+                Storybook
               </button>
               <button type="button" className={`${btn.secondary} flex-1`} onClick={onClose}>
                 Read the story
@@ -204,7 +195,7 @@ export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, o
             {full ? (
               <div className="flex flex-col gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3" data-testid="saves-full">
                 <p className="text-sm text-amber-100">
-                  All {MAX_SAVES} save slots are in use. This finished adventure still takes one until you delete it (make a postcard first if you want to keep it).
+                  All {MAX_SAVES} save slots are in use. This finished adventure still takes one until you delete it (read its storybook first if you want to: it goes with it).
                 </p>
                 <button type="button" className={btn.danger} onClick={() => setConfirm({ thenNew: true })}>
                   Delete it and start a new adventure
@@ -237,7 +228,7 @@ export function EndingScreen({ adventure, epilogue, recap, savesUsed, onClose, o
           onConfirm={() => void remove()}
           onCancel={() => setConfirm(null)}
         >
-          <p>“{adventure.title}” and its whole story will be gone for good, postcard included. Save the postcard first if you want to keep it.</p>
+          <p>“{adventure.title}” and its whole story will be gone for good, storybook included.</p>
         </ConfirmDialog>
       )}
     </div>

@@ -43,6 +43,7 @@ const VALID_INPUT: Record<string, unknown> = {
   speakLine: { adventureId: 'adv1', n: 0, kind: 'narration' },
   updateSettings: { patch: { voice: { characters: false } } },
   getAllowances: {},
+  getStorybook: { adventureId: 'adv1' },
 }
 
 const getAccess = exported.getAccess

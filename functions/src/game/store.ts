@@ -8,6 +8,7 @@ import {
   OWNER_FIELD,
   USER_PRIVATE,
   RoomSchema,
+  STORYBOOK_DOC_ID,
   TurnRecordSchema,
   allowlistId,
   assetIdAt,
@@ -29,7 +30,8 @@ import { effectiveRule, takeToken, waitPhrase } from './rateLimit'
  *   adventures/{id}/rooms/{roomId}   Room
  *   adventures/{id}/characters/{id}  Character
  *   adventures/{id}/turns/{n}        TurnRecord (n = log sequence)
- *   users/{uid}                      { quota: { day, turns, images: { day, count }, tts: { day, count } }, rate: { <name>: { tokens, atMs } }, lastCreatedAtMs? }
+ *   adventures/{id}/storybook/book   StorybookDoc (M15, callables/storybook.ts)
+ *   users/{uid}                      { quota: { day, turns, images: { day, count }, tts: { day, count }, music, storybooks: { day, count } }, rate: { <name>: { tokens, atMs } }, lastCreatedAtMs? }
  *   users/{uid}/private/settings     SettingsDoc (owner-readable; written by updateSettings)
  *   ttsClips/{hash}                  voice clip cache (M8, server-only: callables/speech.ts)
  *   themes/{hash}                    ThemeDoc (global character-theme cache, M9: functions/src/music/)
@@ -44,6 +46,8 @@ export const refs = {
   rooms: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.rooms),
   characters: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.characters),
   turns: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.turns),
+  /** M15: the adventure's storybook (one doc, written by the getStorybook callable). */
+  storybook: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.storybook).doc(STORYBOOK_DOC_ID),
   assets: () => db().collection(COLLECTIONS.assets),
   asset: (id: string) => db().collection(COLLECTIONS.assets).doc(id),
   recipe: (pairKey: string) => db().collection(COLLECTIONS.recipes).doc(pairKey),

@@ -12,11 +12,12 @@ import { DisplayBridge } from './settings/DisplayBridge'
 import { SettingsProvider } from './settings/SettingsProvider'
 import { SavesScreen } from './screens/SavesScreen'
 
-// Code-split (M8): the game screen (scene, combat, postcards) and the new-game form load on demand,
+// Code-split (M8): the game screen (scene, combat, ending), the storybook (M15) and the new-game form load on demand,
 // so the saves screen (the signed-in home) starts fast on a phone. M14: a chunk that a newer deploy
 // removed reloads the page once (lib/chunkReload.ts).
 const GameScreen = lazyWithReload(() => import('./screens/GameScreen').then((m) => ({ default: m.GameScreen })))
 const NewGameScreen = lazyWithReload(() => import('./screens/NewGameScreen').then((m) => ({ default: m.NewGameScreen })))
+const StorybookScreen = lazyWithReload(() => import('./screens/StorybookScreen').then((m) => ({ default: m.StorybookScreen })))
 const SettingsScreen = lazyWithReload(() => import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })))
 
 function Loading() {
@@ -37,7 +38,9 @@ function Screens() {
       <div className="min-h-dvh bg-slate-950 text-slate-100">
         <Suspense fallback={<Loading />}>
           {route.name === 'play' ? (
-            <GameScreen key={route.adventureId} adventureId={route.adventureId} openPostcard={!!route.postcard} />
+            <GameScreen key={route.adventureId} adventureId={route.adventureId} />
+          ) : route.name === 'storybook' ? (
+            <StorybookScreen key={route.adventureId} adventureId={route.adventureId} from={route.from} />
           ) : route.name === 'new' ? (
             <NewGameScreen />
           ) : route.name === 'settings' ? (

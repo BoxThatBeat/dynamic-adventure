@@ -7,7 +7,7 @@ import {
   ROOMS,
   TurnRecordSchema,
   seedRng,
-  selectKeyScenes,
+  storyVisits,
   adventureStats,
   RoomSchema,
   CharacterSchema,
@@ -103,15 +103,14 @@ describe('endings (M7)', () => {
     expect(endEntry.events.some((e) => e.type === 'adventure_ended' && e.outcome === 'victory')).toBe(true)
     // The demo's epilogue narration closes the story.
     expect(endEntry.narration).toContain('the story closes')
-    // Key scenes and stats come out of the stored data alone.
+    // Stats and the storybook's places come out of the stored data alone (M15: the visit order
+    // from the log matches M13's firstVisits, and every place the player stood in is there once).
     const rooms = Object.fromEntries((await db().collection(`adventures/${id}/rooms`).get()).docs.map((d) => [d.id, RoomSchema.parse(d.data())])) as Record<string, Room>
     const characters = Object.fromEntries((await db().collection(`adventures/${id}/characters`).get()).docs.map((d) => [d.id, CharacterSchema.parse(d.data())])) as Record<string, Character>
-    const scenes = selectKeyScenes({ adventure: adv, turns: records, rooms, characters })
-    const kinds = scenes.map((s) => s.kind)
-    expect(kinds[0]).toBe('opening')
-    expect(kinds.at(-1)).toBe('ending')
-    expect(kinds.filter((k) => k === 'act')).toHaveLength(2)
-    expect(scenes.every((s) => !s.approximate)).toBe(true)
+    const visits = storyVisits(adv, records, rooms)
+    expect(visits.map((v) => v.roomId)).toEqual(adv.firstVisits.map((v) => v.roomId))
+    expect(visits.every((v) => v.n !== null)).toBe(true)
+    expect(new Set(visits.map((v) => v.roomId))).toEqual(new Set(Object.values(rooms).filter((r) => r.visits > 0).map((r) => r.id)))
     // M11 + M13: "finish" worked through the main quest and the places each act needs, met the
     // trader and fought the act's fights on the way (other engine events may join: no exact lists).
     const stats = adventureStats(adv, records, rooms, characters)

@@ -6,11 +6,9 @@ import {
   TurnRecordSchema,
   adventureStats,
   endingEntry,
-  selectKeyScenes,
   type AdventureDoc,
   type AdventureStats,
   type Character,
-  type KeyScene,
   type Room,
   type TurnRecord,
 } from '@adventure/shared'
@@ -21,8 +19,8 @@ import { errorText } from '../lib/errors'
 
 /**
  * The whole story of a finished adventure, read once (M7): every log entry, room and character.
- * The live game view only keeps the last 60 log entries; the end screen's stats and the
- * postcard's key scenes need all of them. A finished adventure never changes, so the result is
+ * The live game view only keeps the last 60 log entries; the end screen's stats need all of
+ * them. A finished adventure never changes, so the result is
  * cached per adventure and log length for the session.
  */
 
@@ -33,7 +31,6 @@ export interface RecapData {
 }
 
 export interface Recap extends RecapData {
-  scenes: KeyScene[]
   stats: AdventureStats
   /** The final turn's narration (the epilogue), else the ending summary. */
   epilogue: string
@@ -84,10 +81,9 @@ export function loadRecapData(adventureId: string, logSeq: number): Promise<Reca
 
 /** Build the recap (pure) from loaded data. */
 export function buildRecap(adventure: AdventureDoc, data: RecapData): Recap {
-  const scenes = selectKeyScenes({ adventure, turns: data.turns, rooms: data.rooms, characters: data.characters })
   const stats = adventureStats(adventure, data.turns, data.rooms, data.characters)
   const epilogue = endingEntry(data.turns)?.narration?.trim() || adventure.ending?.summary || ''
-  return { ...data, scenes, stats, epilogue }
+  return { ...data, stats, epilogue }
 }
 
 export function useRecap(adventureId: string, adventure: AdventureDoc | null, enabled: boolean): RecapState {

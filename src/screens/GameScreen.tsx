@@ -60,7 +60,7 @@ import { useSettings } from '../settings/settingsContext'
 /** Room name chip under the header: hotspot labels go below hotspots that reach into it. */
 const ROOM_NAME_CHIP_PX = 40
 
-// The end screen and postcard (canvas drawing) load only when an adventure has ended (M8 code-split).
+// The end screen loads only when an adventure has ended (M8 code-split).
 const EndingFlow = lazyWithReload(() => import('../components/ending/EndingFlow').then((m) => ({ default: m.EndingFlow })))
 
 const LOG_PREF_KEY = 'fyoa.logOpen'
@@ -86,7 +86,7 @@ const ACTION_LABELS: Partial<Record<ClientPlayerAction['kind'], string>> = {
 const HIT_FEEDBACK_MS = 1600
 type Failure = { error: CallError; retry: (() => void) | null } | null
 
-export function GameScreen({ adventureId, openPostcard = false }: { adventureId: string; openPostcard?: boolean }) {
+export function GameScreen({ adventureId }: { adventureId: string }) {
   const live = useAdventureLive(adventureId)
   const orientation = useOrientation()
   const [text, setText] = useState('')
@@ -167,7 +167,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const [dismissedEntry, setDismissedEntry] = useState<number | null>(() => readDismissed(adventureId))
   // M7: the end screen opens by itself on an ended adventure (also when resumed from the saves);
   // closing it leaves the story readable with a small ended card in the sheet.
-  const [endView, setEndView] = useState<EndView>(openPostcard ? 'postcard' : 'ending')
+  const [endView, setEndView] = useState<EndView>('ending')
   const enemyIds = useMemo(() => new Set(enemies.map((e) => e.id)), [enemies])
   const charNames = useMemo(() => Object.fromEntries([...characters, ...fallen].map((c) => [c.id, c.name])), [characters, fallen])
   // M8 character voices: new lines are read aloud in order (a brand-new adventure's opening too),
@@ -614,14 +614,14 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
                 <p className="font-semibold text-amber-200">
                   The adventure has ended{adventure.ending ? ` — ${OUTCOME_TITLES[adventure.ending.outcome].toLowerCase()}` : ''}.
                 </p>
-                <p className="mt-1 text-sm text-slate-300">This story is finished and can no longer be played. You can still read it, make its postcard or delete it.</p>
+                <p className="mt-1 text-sm text-slate-300">This story is finished and can no longer be played. You can still read it, open its storybook or delete it.</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button type="button" className={btn.primary} onClick={() => setEndView('ending')}>
                     See the ending
                   </button>
-                  <button type="button" className={btn.secondary} onClick={() => setEndView('postcard')}>
-                    Postcard
-                  </button>
+                  <a href={hrefFor({ name: 'storybook', adventureId, from: 'ending' })} className={btn.secondary}>
+                    Storybook
+                  </a>
                   <a href="#/" className={btn.secondary}>
                     Back to your adventures
                   </a>

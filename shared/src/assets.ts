@@ -51,7 +51,7 @@ export const AssetDocSchema = z.object({
   parentId: z.string().nullable(),
   /** Main image (WebP; alpha for transparent kinds). Set when ready. */
   file: AssetFileSchema.nullable(),
-  /** Small preview (backgrounds only: saves screen, postcards). */
+  /** Small preview (backgrounds only: saves screen, end screen). */
   thumb: AssetFileSchema.nullable(),
   /** Generation attempts so far (bounded; see MAX_ASSET_ATTEMPTS server-side). */
   attempts: z.int().min(0),
