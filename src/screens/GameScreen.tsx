@@ -1,4 +1,5 @@
 import {
+  MAX_DEATHS,
   OUTCOME_TITLES,
   PLAYER_ID,
   examineCharacterText,
@@ -24,6 +25,7 @@ import { CombatOverlay, HP_PLATE_LIFT } from '../components/combat/CombatOverlay
 import { HpBar } from '../components/combat/HpBar'
 import { JournalButton, JournalSheet, ObjectiveToasts, QuestIntro } from '../components/game/Journal'
 import { PlayerPanel } from '../components/game/PlayerPanel'
+import { LookButton, PlayerButton, PlayerSheet } from '../components/game/PlayerSheet'
 import { ProgressCue } from '../components/game/ProgressCue'
 import { SavedIndicator } from '../components/game/SavedIndicator'
 import { StoryLog } from '../components/game/StoryLog'
@@ -39,7 +41,7 @@ import { useObscuredInsets } from '../components/scene/useObscuredInsets'
 import { btn } from '../components/ui'
 import { useAdventureLive } from '../hooks/useAdventureLive'
 import { useFreshEntry } from '../hooks/useFreshEntry'
-import { useObjectiveToasts } from '../hooks/useObjectiveToasts'
+import { useGameToasts } from '../hooks/useGameToasts'
 import { useSceneGate } from '../hooks/useSceneGate'
 import { useThemeMusic } from '../hooks/useThemeMusic'
 import { useVoiceReader } from '../hooks/useVoiceReader'
@@ -47,6 +49,7 @@ import { activeEnemies, attackWeapon, combatEnding, deathNotice, healingItems, h
 import { currentSpeech } from '../lib/dialogue'
 import { toCallError, type CallError } from '../lib/errors'
 import { IDLE, pruneSelection, usingItem, type HotbarSelection } from '../lib/hotbarSelection'
+import { INPUT_REJECTED_TOAST } from '../lib/notices'
 import { hasObjectives, journalView, neededItems } from '../lib/objectives'
 import { useOrientation } from '../lib/orientation'
 import { hrefFor } from '../lib/route'
@@ -173,7 +176,10 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   // quest shown once on a new adventure's first scene, and the hotbar items a quest needs.
   const [journalOpen, setJournalOpen] = useState(false)
   const closeJournal = useCallback(() => setJournalOpen(false), [])
-  const toasts = useObjectiveToasts(turns, live.status === 'ready' && gate.revealed)
+  // M12: the player view sheet, and toasts for quest changes, number changes, spent items and a rejected input.
+  const [playerOpen, setPlayerOpen] = useState(false)
+  const closePlayer = useCallback(() => setPlayerOpen(false), [])
+  const { toasts, push: pushToast } = useGameToasts(turns, live.status === 'ready' && gate.revealed)
   const needed = useMemo(() => neededItems(adventure), [adventure])
   const [introSeen, setIntroSeen] = useState(() => readFlag(introKey(adventureId)))
   const showIntro =
@@ -217,7 +223,15 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
     setFailure(null)
     setNotice(null)
     try {
-      await takeTurn({ adventureId, text: input, orientation, expectedTurn: adventure.turn, ...(via ? { via } : {}) })
+      const res = await takeTurn({ adventureId, text: input, orientation, expectedTurn: adventure.turn, ...(via ? { via } : {}) })
+      if (res.rejected) {
+        // M12: the storyteller refused the input (it declared an outcome or gave orders). Nothing
+        // changed on the server; the text stays in the box to be reworded, and a tapped hotspot is
+        // offered again.
+        pushToast(INPUT_REJECTED_TOAST, 'warn')
+        if (via?.kind === 'hotspot' && tappedRoom) untapHotspot(`${tappedRoom}:${via.hotspotId}`)
+        return
+      }
       if (via?.kind !== 'hotspot' && via?.kind !== 'examine') setText((current) => (current.trim() === input ? '' : current))
       if (via?.kind === 'reply') setAddresseeId((cur) => (cur === via.characterId ? null : cur))
       // An item use is done once played; the player picks it again for another go.
@@ -227,17 +241,18 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
       const error = toCallError(err)
       setFailure({ error, retry: error.retryable ? () => void submitTurn(input, via) : null })
       // The tapped hotspot was not used after all: offer it again.
-      if (via?.kind === 'hotspot' && tappedRoom) {
-        const key = `${tappedRoom}:${via.hotspotId}`
-        setTappedHotspots((cur) => {
-          const next = new Set(cur)
-          next.delete(key)
-          return next
-        })
-      }
+      if (via?.kind === 'hotspot' && tappedRoom) untapHotspot(`${tappedRoom}:${via.hotspotId}`)
     } finally {
       setPending(null)
     }
+  }
+
+  function untapHotspot(key: string) {
+    setTappedHotspots((cur) => {
+      const next = new Set(cur)
+      next.delete(key)
+      return next
+    })
   }
 
   /**
@@ -352,7 +367,17 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
     writeDismissed(adventureId, newest.n)
   }
   const journal = hasObjectives(adventure) ? journalView(adventure, charNames) : null
-  const journalButton = journal ? <JournalButton onOpen={() => setJournalOpen(true)} compact={!!combat} /> : null
+  // M12: Look, Journal and the player view sit together in the story sheet (the tools row, or the
+  // fight panel's header), within thumb reach.
+  const showLook = !ended && hotspots.length > 0 && !outlineHotspots
+  const tools = (
+    <>
+      {showLook && <LookButton active={lookMode} onToggle={() => setLookMode((v) => !v)} compact={!!combat} />}
+      {journal && <JournalButton onOpen={() => setJournalOpen(true)} compact={!!combat} />}
+      <PlayerButton onOpen={() => setPlayerOpen(true)} name={adventure.player.name} compact={!!combat} />
+    </>
+  )
+  const livesLeft = Math.max(0, MAX_DEATHS - player.deaths)
   const tapCharacter = (c: Character) => {
     if (combat && enemyIds.has(c.id)) {
       setTargetId(c.id)
@@ -389,35 +414,30 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
             Fight · R{combat.round}
           </span>
         )}
-        <span
-          className="flex shrink-0 items-center gap-1.5 rounded-full bg-slate-900/80 px-2 py-1 text-xs ring-1 ring-white/10"
-          data-testid="player-hp"
-          aria-label={`Your health ${player.stats.hp} of ${player.stats.maxHp}`}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" className={`h-3.5 w-3.5 ${player.stats.hp * 4 <= player.stats.maxHp ? 'text-red-400' : 'text-rose-400'}`} fill="currentColor">
-            <path d="M12 21s-7.5-4.6-9.6-9.3C.9 8.2 3 4.5 6.6 4.5c2.1 0 3.5 1.2 5.4 3.2 1.9-2 3.3-3.2 5.4-3.2 3.6 0 5.7 3.7 4.2 7.2C19.5 16.4 12 21 12 21z" />
-          </svg>
-          <HpBar hp={player.stats.hp} maxHp={player.stats.maxHp} className="hidden w-14 sm:block" />
-          <span className="tabular-nums text-slate-100">
-            {player.stats.hp}/{player.stats.maxHp}
-          </span>
-        </span>
-        {!ended && hotspots.length > 0 && !outlineHotspots && (
-          // Reveals the room's hidden hotspots (touch screens have no hover).
-          <button
-            type="button"
-            aria-pressed={lookMode}
-            aria-label={lookMode ? 'Stop looking' : 'Look for things to examine'}
-            onClick={() => setLookMode((v) => !v)}
-            className={`${btn.ghost} ${lookMode ? 'bg-amber-400 text-slate-950 hover:bg-amber-300' : ''}`}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
-              <circle cx="12" cy="12" r="3" />
+        {/* M12: gold and lives sit left of the health bar; one status cluster, shown once. */}
+        <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-slate-900/80 px-1.5 py-1 text-xs ring-1 ring-white/10 sm:gap-2 sm:px-2" data-testid="player-status">
+          <span className="flex items-center gap-1" data-testid="player-gold" aria-label={`Gold ${player.gold}`} role="img">
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 text-amber-300" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 7.5v9M9.5 9.5h4a1.5 1.5 0 010 3h-3a1.5 1.5 0 000 3h4" strokeWidth="1.6" />
             </svg>
-            <span className="hidden sm:inline">Look</span>
-          </button>
-        )}
+            <span className="tabular-nums text-amber-100">{player.gold}</span>
+          </span>
+          <span className="flex items-center gap-[3px]" data-testid="player-lives" aria-label={`Lives ${livesLeft} of ${MAX_DEATHS}`} role="img">
+            {Array.from({ length: MAX_DEATHS }, (_, i) => (
+              <span key={i} aria-hidden="true" className={`block h-2 w-2 rounded-full ${i < livesLeft ? 'bg-sky-300' : 'border border-slate-500'}`} />
+            ))}
+          </span>
+          <span className="flex items-center gap-1.5" data-testid="player-hp" aria-label={`Your health ${player.stats.hp} of ${player.stats.maxHp}`} role="img">
+            <svg aria-hidden="true" viewBox="0 0 24 24" className={`h-3.5 w-3.5 ${player.stats.hp * 4 <= player.stats.maxHp ? 'text-red-400' : 'text-rose-400'}`} fill="currentColor">
+              <path d="M12 21s-7.5-4.6-9.6-9.3C.9 8.2 3 4.5 6.6 4.5c2.1 0 3.5 1.2 5.4 3.2 1.9-2 3.3-3.2 5.4-3.2 3.6 0 5.7 3.7 4.2 7.2C19.5 16.4 12 21 12 21z" />
+            </svg>
+            <HpBar hp={player.stats.hp} maxHp={player.stats.maxHp} className="hidden w-14 sm:block" />
+            <span className="tabular-nums text-slate-100">
+              {player.stats.hp}/{player.stats.maxHp}
+            </span>
+          </span>
+        </div>
         <SoundMenu note={voice.limitNote} playing={!!voice.playingKey} onStop={voice.stop} settingsHref={hrefFor({ name: 'settings', from: adventureId })} />
         <button type="button" className={btn.ghost} aria-pressed={logOpen} aria-label={logOpen ? 'Hide log' : 'Show log'} onClick={() => setLogOpen((v) => !v)}>
           {/* Phones: an icon (the header is full); wider screens keep the words. */}
@@ -598,7 +618,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
                     healing={healing}
                     selectedHealing={selectedHealing}
                     onClearWeapon={() => setSelection(IDLE)}
-                    journal={journalButton}
+                    tools={tools}
                     busy={busy}
                     onAction={(a) => {
                       // A healing item is used up by Use item: drop the selection so Attack falls back to the best weapon.
@@ -628,7 +648,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
                         onClose={() => setIntroSeen(true)}
                       />
                     )}
-                    <PlayerPanel adventure={adventure} room={room} disabled={busy} onSuggest={setText} journal={journalButton} />
+                    <PlayerPanel adventure={adventure} room={room} disabled={busy} onSuggest={setText} tools={tools} />
                     <GroundItems
                       items={(room?.groundItems ?? []).filter((it) => !lootIds.has(it.id))}
                       hotbarFull={hotbar.every((it) => it !== null)}
@@ -680,6 +700,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
 
       {showDeath && death && <DeathScreen notice={death} roomName={room?.name ?? null} onContinue={dismissEntry} />}
       {journalOpen && journal && !ended && <JournalSheet view={journal} onClose={closeJournal} />}
+      {playerOpen && !ended && <PlayerSheet adventure={adventure} onClose={closePlayer} />}
       {ended && (
         <Suspense fallback={null}>
           <EndingFlow adventureId={adventureId} adventure={adventure} turns={turns} view={endView} onView={setEndView} />

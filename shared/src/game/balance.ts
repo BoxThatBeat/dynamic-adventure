@@ -73,8 +73,28 @@ export const PLAYER_START_STATS: StatBlock = {
   damage: { count: 1, sides: 3, bonus: 0 },
 }
 export const PLAYER_START_GOLD = 10
-/** On advancing an act the player gains max HP and is fully healed. */
-export const ACT_ADVANCE_MAX_HP_GAIN = 4
+/** Longest player character name (M12); longer names are cut, see names.ts sanitisePlayerName. */
+export const PLAYER_NAME_MAX = 24
+
+/**
+ * Earned growth (M12, the improve_player tool). Nothing changes merely because the act changed
+ * (the old +4 max HP and full heal on every act change is gone); the storyteller raises a stat or
+ * max health when the story earns it (training, a hard-won victory, a boon), with a reason the
+ * player reads. The engine clamps the amount, how often and how high:
+ *  - `perAct`: growths allowed in each act;
+ *  - `minTurnsBetween`: story turns between two growths;
+ *  - `statStep` / `maxHpStep`: most one growth can add (might, agility, wits / max health; a max
+ *    health growth raises current health by the same amount);
+ *  - `statCap` / `maxHpCap`: the highest a stat / max health may reach in each act.
+ */
+export const GROWTH = {
+  perAct: { 1: 1, 2: 2, 3: 1 } as Record<Act, number>,
+  minTurnsBetween: 4,
+  statStep: 1,
+  maxHpStep: 4,
+  statCap: { 1: 2, 2: 3, 3: 4 } as Record<Act, number>,
+  maxHpCap: { 1: 24, 2: 30, 3: 34 } as Record<Act, number>,
+} as const
 
 export interface ActBudget {
   /** Spawned characters (enemies and NPCs alike). */

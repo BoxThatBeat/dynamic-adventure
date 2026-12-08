@@ -20,6 +20,7 @@ export function adventureDoc(overrides: Partial<AdventureDoc> = {}): AdventureDo
       hotbar: Array.from({ length: HOTBAR_SIZE }, () => null),
       gold: 10,
       deaths: 0,
+      growth: [],
     },
     currentRoomId: 'room-1-square',
     previousRoomId: null,

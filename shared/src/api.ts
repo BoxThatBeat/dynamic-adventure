@@ -31,6 +31,8 @@ export const MAX_INPUT_CHARS = 500
 /** Longest optional premise on the new-game screen. */
 export const MAX_PREMISE_CHARS = 500
 export const MAX_TITLE_CHARS = 100
+/** Longest raw name the createAdventure request accepts (it is then sanitised to PLAYER_NAME_MAX). */
+export const MAX_PLAYER_NAME_INPUT = 60
 
 export const PingRequestSchema = z
   .object({
@@ -66,6 +68,12 @@ export const CreateAdventureRequestSchema = z
     premise: z.string().trim().max(MAX_PREMISE_CHARS).optional(),
     /** Client's orientation class; only that background variant is generated. */
     orientation: OrientationSchema,
+    /**
+     * The player character's name (M12; optional, empty = a random one). Untrusted: the server
+     * keeps only letters, spaces, apostrophes, hyphens and full stops, at most PLAYER_NAME_MAX
+     * (sanitisePlayerName).
+     */
+    playerName: z.string().max(MAX_PLAYER_NAME_INPUT).optional(),
   })
   .strict()
 export type CreateAdventureRequest = z.infer<typeof CreateAdventureRequestSchema>
@@ -117,12 +125,18 @@ export const TakeTurnRequestSchema = z
 export type TakeTurnRequest = z.infer<typeof TakeTurnRequestSchema>
 
 export const TakeTurnResponseSchema = z.object({
-  /** Log entry written (`turns/{n}`). */
-  n: z.int().min(0),
+  /** Log entry written (`turns/{n}`); null when the input was rejected (nothing written). */
+  n: z.int().min(0).nullable(),
   /** Story turn number after this turn. */
   turn: z.int().min(0),
   narration: z.string(),
   status: z.enum(['active', 'ended']),
+  /**
+   * M12: the storyteller rejected the input (reject_input: it declared an outcome, narrated the
+   * world or gave orders instead of attempting something or replying). Nothing changed: no turn
+   * was used, no log entry written, the daily turn is given back. The client keeps the text.
+   */
+  rejected: z.boolean().default(false),
 })
 export type TakeTurnResponse = z.infer<typeof TakeTurnResponseSchema>
 

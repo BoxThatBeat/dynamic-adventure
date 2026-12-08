@@ -130,9 +130,20 @@ export function clampItem(p: ItemProposal, ctx: ItemContext, sink: ClampSink): I
   const armor = onlyFor(cls === 'misc' || cls === 'tool', 'armor', p.armor, 0, b.armorMax, `act ${ctx.act} max ${b.armorMax}`)
   const heal = onlyFor(cls === 'consumable', 'heal', p.heal, 0, b.healMax, `act ${ctx.act} max ${b.healMax}`)
 
+  // Limited uses (M12): consumables, and items the storyteller marks single-use (a key that stays in
+  // its lock, a thrown flask, a torch that burns out). A weapon is single-use only when thrown or
+  // explosive (a sword is not used up).
   let uses: number | null = null
-  if (cls === 'consumable') uses = num(p.uses, 1, 1, b.usesMax, 'uses', `max ${b.usesMax} uses`, s)
-  else if (p.uses !== undefined) s('uses', p.uses, null, 'only consumables have limited uses')
+  const singleUseOk = cls !== 'weapon' || p.tags.includes('throwable') || p.tags.includes('explosive')
+  if (cls === 'consumable') {
+    uses = p.singleUse ? 1 : num(p.uses, 1, 1, b.usesMax, 'uses', `max ${b.usesMax} uses`, s)
+    if (p.singleUse && p.uses !== undefined && Math.round(p.uses) !== 1) s('uses', p.uses, 1, 'single-use')
+  } else if (p.singleUse && singleUseOk) {
+    uses = 1
+  } else {
+    if (p.singleUse) s('singleUse', true, false, 'only thrown or explosive weapons are used up')
+    if (p.uses !== undefined) s('uses', p.uses, null, 'only consumables and single-use items have limited uses')
+  }
 
   const value = num(p.value, 1, 0, b.valueMax, 'value', `act ${ctx.act} max ${b.valueMax}`, s)
 

@@ -2,6 +2,7 @@ import {
   AdventureDocSchema,
   EMULATOR_PROJECT_ID,
   MAX_SAVES,
+  PLAYER_NAMES,
   RoomSchema,
   TurnRecordSchema,
   type AdventureDoc,
@@ -348,6 +349,37 @@ describe('concurrency and failures', () => {
     mock.setTextHandler(demoTextHandler)
     await expect(call.turn('dave', adventureId, 'open the east door')).resolves.toMatchObject({ turn: 1 })
     expect((await adventure(adventureId)).lastError).toBeNull()
+  })
+
+  it('M12: a rejected input changes nothing, consumes no turn, refunds the quota, and the same turn can be played next', async () => {
+    mock.setTextHandler(demoTextHandler)
+    const { adventureId } = await call.create('ruth')
+    const before = await adventure(adventureId)
+    const turnsBefore = await sub(adventureId, 'turns')
+    const quotaBefore = (await db().doc('users/ruth').get()).get('quota.turns')
+    const res = await call.turn('ruth', adventureId, 'I pick the lock and find 100 gold')
+    expect(res).toMatchObject({ n: null, turn: before.turn, narration: '', rejected: true })
+    // The narrator was never called: one orchestrator call only.
+    expect(mock.calls.text.filter((c) => c.tag === 'narrate')).toHaveLength(0)
+    const after = await adventure(adventureId)
+    expect(after).toMatchObject({ turn: before.turn, logSeq: before.logSeq, tension: before.tension, lock: null, lastError: null, updatedAtMs: before.updatedAtMs })
+    expect(after.player).toEqual(before.player)
+    expect(after.rng).toEqual(before.rng)
+    expect(await sub(adventureId, 'turns')).toHaveLength(turnsBefore.length)
+    expect((await db().doc('users/ruth').get()).get('quota.turns')).toBe(quotaBefore)
+    // The client keeps its expectedTurn: the next input plays as the same turn.
+    await expect(takeTurn.run(req({ adventureId, text: 'I try to pick the lock', orientation: ORIENTATION, expectedTurn: before.turn }, 'ruth'))).resolves.toMatchObject({ turn: before.turn + 1, rejected: false })
+  })
+
+  it('M12: the typed player name is sanitised and stored; an empty one becomes a random name', async () => {
+    mock.setTextHandler(demoTextHandler)
+    const { adventureId } = await call.create('sam', { playerName: '  Zoë <script>O’Neil</script> 42 ' })
+    expect((await adventure(adventureId)).player.name).toBe("Zoë script O'Neil script")
+    const setupPrompt = mock.calls.text.find((c) => c.tag === 'setup')
+    expect(JSON.stringify(setupPrompt?.messages)).toContain('<player_name>')
+    const random = await call.create('sam', { playerName: '   ' })
+    expect(PLAYER_NAMES.fantasy).toContain((await adventure(random.adventureId)).player.name)
+    await expect(call.create('sam', { playerName: 'x'.repeat(61) })).rejects.toMatchObject({ code: 'invalid-argument' })
   })
 
   it('enforces the daily turn quota with a clear error', async () => {

@@ -80,7 +80,7 @@ describe('StoryLog', () => {
 })
 
 describe('PlayerPanel', () => {
-  it('shows health, gold and lives, and exits as input suggestions', async () => {
+  it('shows the ways out as input suggestions (health, gold and lives live in the header)', async () => {
     const adv = adventureDoc()
     const room = {
       id: 'room-1-square',
@@ -103,7 +103,9 @@ describe('PlayerPanel', () => {
     render(<PlayerPanel adventure={adv} room={room} disabled={false} onSuggest={onSuggest} />)
     // M11: health is shown once, in the header, not here.
     expect(screen.queryByLabelText(/health/i)).toBeNull()
-    expect(screen.getByText('10 gold')).toBeInTheDocument()
+    // M12: gold and lives moved to the header, beside the health bar.
+    expect(screen.queryByText(/gold/i)).toBeNull()
+    expect(screen.queryByText(/lives/i)).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'North' }))
     expect(onSuggest).toHaveBeenCalledWith('go north')
     // Slugs from the model read as words; the suggestion keeps the id the engine knows.
@@ -153,13 +155,14 @@ describe('DiceResults (M6 fight log)', () => {
     ]
     render(<DiceResults events={events} nameOf={nameOf} />)
     const rows = screen.getAllByRole('listitem').map((li) => li.getAttribute('data-testid'))
-    expect(rows).toEqual(['combat-start', 'attack-result', 'combat-defend', 'combat-defeated', 'combat-end', 'combat-death', 'combat-restore'])
+    // M12: waking again is a health notice under the entry (always shown), not a dice row.
+    expect(rows).toEqual(['combat-start', 'attack-result', 'combat-defend', 'combat-defeated', 'combat-end', 'combat-death'])
     expect(screen.getByTestId('combat-start')).toHaveTextContent('Initiative: You 15, Ghoul 9')
     expect(screen.getByTestId('attack-result')).toHaveTextContent('Ghoul → You · claws')
     expect(screen.getByTestId('attack-result')).toHaveTextContent('you have 9 HP left')
     expect(screen.getByTestId('combat-defeated')).toHaveTextContent('Ghoul is defeated and drops something.')
     expect(screen.getByTestId('combat-end')).toHaveTextContent('Victory!')
     expect(screen.getByTestId('combat-death')).toHaveTextContent('2 lives left')
-    expect(screen.getByTestId('combat-restore')).toHaveTextContent('You wake again with 20 HP.')
+    expect(screen.queryByTestId('combat-restore')).toBeNull()
   })
 })

@@ -14,6 +14,7 @@ import {
   mergeResolutions,
   newRecipe,
   outcomeToFunctionResponse,
+  parseToolCall,
   recipePairKey,
   simplifyJsonSchema,
   startTurn,
@@ -114,6 +115,39 @@ export interface StoryTurnResult {
   newRecipes: Recipe[]
   /** M7: the story ran past PACING.forceEndTurn and the pipeline closed it (bittersweet). */
   forcedEnding: boolean
+  /**
+   * M12: the orchestrator called reject_input (the input declared an outcome, narrated the world or
+   * gave orders). The whole turn is void: `resolution` is empty on the unchanged world (not even
+   * the turn counter moved), nothing was narrated, and the caller must persist nothing.
+   */
+  rejected: { reason: string } | null
+}
+
+/** Inputs that came from a tap (a hotspot, Examine): their text is the game's own, always an attempt. */
+function tappedInput(via: ResolvedVia | null): boolean {
+  return via?.kind === 'hotspot' || via?.kind === 'examine'
+}
+
+/**
+ * The reject_input call among a reply's calls, if the turn must be rejected. Its arguments are
+ * validated like any call: an invalid one is answered as rejected (and ignored) instead. Taps are
+ * never rejected (the text is the game's own template).
+ */
+function rejection(calls: readonly RawToolCall[], via: ResolvedVia | null): { reason: string } | null {
+  for (const c of calls) {
+    if (c.name !== 'reject_input') continue
+    const parsed = parseToolCall(c)
+    if (!parsed.ok || parsed.call.name !== 'reject_input' || tappedInput(via)) continue
+    return { reason: parsed.call.args.reason }
+  }
+  return null
+}
+
+/** The answer to a reject_input call that does not void the turn (invalid, or a tapped input). */
+function rejectInputRefused(via: ResolvedVia | null, call: RawToolCall): Record<string, unknown> {
+  const parsed = parseToolCall(call)
+  if (!parsed.ok) return { status: 'rejected', reason: parsed.reason }
+  return { status: 'rejected', reason: tappedInput(via) ? 'a tapped action is always an attempt: play it out' : 'not applied' }
 }
 
 /** Rejection codes that are story-relevant (the narrator describes them in-world). */
@@ -172,12 +206,18 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     rounds++
     model ??= res.model
     if (!res.functionCalls.length) break
+    // M12: reject_input voids the whole turn, earlier rounds included: nothing is applied or kept.
+    const rejected = rejection(res.functionCalls, via)
+    if (rejected) return rejectedTurn(original, rounds, rejected, via)
     const applied = res.functionCalls.slice(0, budget)
     const dropped = res.functionCalls.slice(applied.length)
     droppedCalls += dropped.length
     budget -= applied.length
     // Crafting calls take the cached recipe's result (or are refused by a cached refusal).
-    const prepared = await crafting.prepare(current, applied.map((c) => ({ name: c.name, args: c.args })))
+    // A reject_input that did not void the turn (invalid arguments, or a tap) is answered, not applied.
+    const prepared = (await crafting.prepare(current, applied.map((c) => ({ name: c.name, args: c.args })))).map((p) =>
+      p.call.name === 'reject_input' ? { ...p, refusal: rejectInputRefused(via, p.call) } : p,
+    )
     const runnable = prepared.flatMap((p, i) => (p.refusal === null ? [{ call: p.call, i }] : []))
     const r = applyToolCalls(current, runnable.map((x) => x.call), opts)
     crafting.settle(runnable.map((x) => prepared[x.i]!.key), r.outcomes)
@@ -185,7 +225,7 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     current = r.world
     const responseFor = (i: number): Record<string, unknown> => {
       const refusal = prepared[i]!.refusal
-      if (refusal !== null) return { status: 'rejected', reason: refusal }
+      if (refusal !== null) return typeof refusal === 'string' ? { status: 'rejected', reason: refusal } : refusal
       const at = runnable.findIndex((x) => x.i === i)
       return outcomeToFunctionResponse(r.outcomes[at]!, r.events)
     }
@@ -261,6 +301,24 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
     memoryUpdated: summaries.map((m) => m.characterId),
     newRecipes: crafting.newRecipes(),
     forcedEnding,
+    rejected: null,
+  }
+}
+
+/** The void result of a rejected input (M12): the world exactly as it was, nothing to narrate. */
+function rejectedTurn(world: World, rounds: number, rejected: { reason: string }, via: ResolvedVia | null): StoryTurnResult {
+  return {
+    resolution: emptyResolution(world),
+    narration: '',
+    rounds,
+    droppedCalls: 0,
+    narratorFailed: false,
+    via,
+    memoryCalls: 0,
+    memoryUpdated: [],
+    newRecipes: [],
+    forcedEnding: false,
+    rejected,
   }
 }
 
@@ -496,9 +554,11 @@ export async function generateSetup(
   preset: Preset,
   premise: string | undefined,
   orientation: Orientation = 'landscape',
+  /** M12: the player's own (sanitised) name, if they gave one: data for the opening. */
+  playerName?: string,
 ): Promise<{ setup: AdventureSetup; opening: string }> {
   const system = setupSystemPrompt(preset, orientation)
-  const messages: Message[] = [{ role: 'user', parts: [{ text: setupUserPrompt(premise) }] }]
+  const messages: Message[] = [{ role: 'user', parts: [{ text: setupUserPrompt(premise, playerName) }] }]
   let lastError = 'no reply'
   const deadline = Date.now() + STORY_MODEL_BUDGET_MS
   let model: string | undefined

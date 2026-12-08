@@ -1,4 +1,4 @@
-import { MAX_PREMISE_CHARS, PRESETS, PRESET_INFO, type Preset } from '@adventure/shared'
+import { MAX_PREMISE_CHARS, PLAYER_NAME_MAX, PRESETS, PRESET_INFO, randomPlayerName, type Preset } from '@adventure/shared'
 import { useState, type FormEvent } from 'react'
 import { createAdventure } from '../api'
 import { AppHeader } from '../components/AppHeader'
@@ -11,6 +11,19 @@ import { currentOrientation } from '../lib/orientation'
 import { navigate } from '../lib/route'
 import { useSettings } from '../settings/settingsContext'
 
+function DiceIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+      <rect x="3.5" y="3.5" width="17" height="17" rx="3.5" />
+      <circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
 interface Props {
   /** Injected in tests. */
   create?: typeof createAdventure
@@ -22,6 +35,8 @@ export function NewGameScreen({ create = createAdventure }: Props) {
   const [picked, setPreset] = useState<Preset | null>(null)
   const preset = picked ?? defaultPreset
   const [premise, setPremise] = useState('')
+  // The player character's name (M12). Empty means the server picks a random one.
+  const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<CallError | null>(null)
 
@@ -31,7 +46,13 @@ export function NewGameScreen({ create = createAdventure }: Props) {
     setError(null)
     try {
       const trimmed = premise.trim()
-      const { adventureId } = await create({ preset, orientation: currentOrientation(), ...(trimmed ? { premise: trimmed } : {}) })
+      const playerName = name.trim()
+      const { adventureId } = await create({
+        preset,
+        orientation: currentOrientation(),
+        ...(trimmed ? { premise: trimmed } : {}),
+        ...(playerName ? { playerName } : {}),
+      })
       rememberNewAdventure(adventureId)
       navigate({ name: 'play', adventureId })
     } catch (err) {
@@ -86,6 +107,41 @@ export function NewGameScreen({ create = createAdventure }: Props) {
               ))}
             </div>
           </fieldset>
+          <div className="flex flex-col gap-2">
+            <label htmlFor="player-name" className="text-sm font-medium text-slate-300">
+              Your name <span className="font-normal text-slate-500">(optional)</span>
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="player-name"
+                data-testid="player-name"
+                className={`${input} min-w-0 flex-1`}
+                placeholder="Leave empty for a random name"
+                value={name}
+                maxLength={PLAYER_NAME_MAX}
+                autoComplete="off"
+                autoCapitalize="words"
+                spellCheck={false}
+                aria-describedby="player-name-hint"
+                onChange={(e) => setName(e.target.value)}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                data-testid="random-name"
+                aria-label="Pick a random name"
+                title="Pick a random name"
+                className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 disabled:opacity-50"
+                onClick={() => setName(randomPlayerName(preset, Math.random, name.trim()))}
+                disabled={busy}
+              >
+                <DiceIcon />
+              </button>
+            </div>
+            <span id="player-name-hint" className="text-xs text-slate-500">
+              Letters, spaces, apostrophes and hyphens. The dice picks one that suits the setting.
+            </span>
+          </div>
           <div className="flex flex-col gap-2">
             <label htmlFor="premise" className="text-sm font-medium text-slate-300">
               Premise <span className="font-normal text-slate-500">(optional)</span>

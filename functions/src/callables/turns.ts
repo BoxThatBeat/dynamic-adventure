@@ -49,6 +49,9 @@ async function lookupRecipe(pairKey: string) {
  *               + turns/{n} in one atomic write, lock cleared, updatedAtMs set.
  * On any failure before the commit: nothing of the turn is written, the lock is released,
  * the input is kept in `lastError` for a retry, and the quota is refunded.
+ * M12: when the storyteller rejects the input (reject_input), nothing of the turn is written either:
+ * the lock is released without an error, the daily turn refunded, and the answer says `rejected`
+ * (the turn counter and the log are unchanged, so the client's expectedTurn stays valid).
  */
 export const takeTurn = playerCallable<TakeTurnResponse>(
   { secrets: GEMINI_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
@@ -88,6 +91,14 @@ export const takeTurn = playerCallable<TakeTurnResponse>(
         recipes: lookupRecipe,
         draw: drawOptionsOf(settings),
       })
+      if (result.rejected) {
+        // Zero side effects: no world, log, hotspot or recipe write. The lock goes (no error to show)
+        // and the daily turn is given back; the rate-limit token stays spent.
+        await releaseTurn(input.adventureId, token, null)
+        await refundQuotaFor(uid, day)
+        console.info('turn input rejected by the storyteller', { adventureId: input.adventureId, reason: result.rejected.reason.slice(0, 200) })
+        return { n: null, turn: world.adventure.turn, narration: '', status: world.adventure.status, rejected: true }
+      }
       // A turn that came from tapping a hotspot uses it up (M10): it is no longer highlighted or
       // tappable in that room, which the turn may have left. Stored on the room, so it survives reloads.
       const final =
@@ -137,7 +148,7 @@ export const takeTurn = playerCallable<TakeTurnResponse>(
         })
         return doc.logSeq
       })
-      return { n, turn: final.world.adventure.turn, narration: result.narration, status: final.world.adventure.status }
+      return { n, turn: final.world.adventure.turn, narration: result.narration, status: final.world.adventure.status, rejected: false }
     } catch (err) {
       const httpsError = toHttpsError(err)
       await releaseTurn(input.adventureId, token, { message: httpsError.message, input: input.text, atMs: Date.now() })
@@ -165,12 +176,13 @@ export function turnInputOf(text: string, via: ResolvedVia | null, tapped = fals
   }
 }
 
-async function releaseTurn(adventureId: string, token: string, lastError: { message: string; input: string; atMs: number }): Promise<void> {
+/** Clear our lock (only if it is still ours); `lastError` null for a turn that ended cleanly without a write. */
+async function releaseTurn(adventureId: string, token: string, lastError: { message: string; input: string; atMs: number } | null): Promise<void> {
   try {
     await db().runTransaction(async (tx) => {
       const ref = refs.adventure(adventureId)
       const snap = await tx.get(ref)
-      if (snap.exists && snap.get('lock.token') === token) tx.update(ref, { lock: null, lastError: { ...lastError, message: lastError.message.slice(0, 500) } })
+      if (snap.exists && snap.get('lock.token') === token) tx.update(ref, { lock: null, lastError: lastError ? { ...lastError, message: lastError.message.slice(0, 500) } : null })
     })
   } catch (err) {
     console.error('failed to release turn lock', adventureId, err)

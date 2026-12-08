@@ -19,7 +19,10 @@ describe('tension and acts', () => {
     const r = apply(at(w, { turn: 7, tension: 40 }), { name: 'advance_act', args: { reason: 'found the tower' } })
     expect(r.rejections).toEqual([])
     expect(r.world.adventure).toMatchObject({ act: 2, actStartedTurn: 7, tension: PACING.acts[2].startTension })
-    expect(r.world.adventure.player.stats).toMatchObject({ maxHp: 24, hp: 24 })
+    // M12: a new act changes no numbers (no max-health gain, no heal); growth is earned in the story.
+    expect(r.world.adventure.player.stats).toEqual(w.adventure.player.stats)
+    expect(r.events.find((e) => e.type === 'act_advanced')).toMatchObject({ maxHpGain: 0 })
+    expect(r.events.some((e) => e.type === 'player_changed')).toBe(false)
     expect(apply(at(w, { turn: 10, tension: 0 }), { name: 'advance_act', args: { reason: 'x' } }).rejections).toEqual([])
     expect(apply(at(w, { act: 3 }), { name: 'advance_act', args: { reason: 'x' } }).rejections[0]).toMatchObject({ code: 'not_allowed' })
   })
@@ -29,6 +32,7 @@ describe('tension and acts', () => {
     const r = startTurn(w, OPTS)
     expect(r.world.adventure.act).toBe(2)
     expect(r.events.find((e) => e.type === 'act_advanced')).toMatchObject({ forced: true })
+    expect(r.world.adventure.player.stats).toEqual(w.adventure.player.stats)
   })
 
   it('rejects a premature ending and accepts one in act 3 after enough turns', () => {

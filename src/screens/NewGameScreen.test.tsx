@@ -1,4 +1,4 @@
-import type { CreateAdventureRequest, CreateAdventureResponse } from '@adventure/shared'
+import { PLAYER_NAMES, PLAYER_NAME_MAX, type CreateAdventureRequest, type CreateAdventureResponse } from '@adventure/shared'
 import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -18,6 +18,25 @@ describe('NewGameScreen', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Begin' }))
     expect(create).toHaveBeenCalledWith({ preset: 'noir', premise: 'a missing singer', orientation: expect.stringMatching(/portrait|landscape/) })
     expect(window.location.hash).toBe('#/play/adv-1')
+  })
+
+  it('M12: sends a trimmed typed name; the dice picks a name from the chosen setting’s list', async () => {
+    const create = vi.fn<CreateFn>(async () => ({ adventureId: 'adv-2' }))
+    renderWithAuth(<NewGameScreen create={create} />, { user: testUser })
+    const name = screen.getByRole('textbox', { name: /Your name/ })
+    expect(name).toHaveAttribute('maxLength', String(PLAYER_NAME_MAX))
+    await userEvent.click(screen.getByRole('radio', { name: 'Noir' }))
+    const dice = screen.getByRole('button', { name: 'Pick a random name' })
+    expect(dice).toHaveTextContent('') // icon only, named by its label
+    await userEvent.click(dice)
+    const first = (name as HTMLInputElement).value
+    expect(PLAYER_NAMES.noir).toContain(first)
+    await userEvent.click(dice)
+    expect((name as HTMLInputElement).value).not.toBe(first) // never the same name twice in a row
+    await userEvent.clear(name)
+    await userEvent.type(name, '  Vera Lane ')
+    await userEvent.click(screen.getByRole('button', { name: 'Begin' }))
+    expect(create).toHaveBeenCalledWith({ preset: 'noir', playerName: 'Vera Lane', orientation: expect.stringMatching(/portrait|landscape/) })
   })
 
   it('shows the server error and offers a retry for transient failures', async () => {

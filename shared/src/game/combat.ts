@@ -13,6 +13,7 @@ import {
   requirePresent,
   spendUse,
 } from './effects'
+import { guardItemRemoval } from './objectives'
 import { PLAYER_ID, type Character, type Item } from './state'
 import { trustChangeSummary, trustTier } from './trust'
 import { characterDefense, charactersInRoom, playerDefense } from './world'
@@ -354,7 +355,9 @@ export function makePeace(ctx: Ctx, c: Character, reason: string): void {
 }
 
 export function applyHealingItem(ctx: Ctx, item: Item, slot: number): void {
-  healPlayer(ctx, item.attributes.heal, item.name)
+  // An item an open quest step needs is not drunk or eaten (M11; spendUse would keep it forever).
+  guardItemRemoval(ctx, item, null)
+  healPlayer(ctx, item.attributes.heal, item.name, 'item')
   const usesLeft = item.attributes.uses === null ? null : item.attributes.uses - 1
   ctx.emit({ type: 'item_used', summary: `${ctx.adv.player.name} uses ${item.name}.`, itemId: item.id, itemName: item.name, effect: 'heal', usesLeft })
   spendUse(ctx, slot)

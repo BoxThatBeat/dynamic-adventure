@@ -55,6 +55,11 @@ export type Clamp = z.infer<typeof ClampSchema>
 const Modifier = z.object({ source: z.string(), value: z.int() })
 const nullableId = z.string().nullable()
 
+/** The player numbers every change of which is announced (M12 player_changed). */
+export const PLAYER_STATS = ['hp', 'maxHp', 'gold', 'might', 'agility', 'wits', 'armor'] as const
+export const PlayerStatSchema = z.enum(PLAYER_STATS)
+export type PlayerStat = z.infer<typeof PlayerStatSchema>
+
 const ev = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
   z.object({ type: z.literal(type), summary: z.string(), ...shape })
 
@@ -197,12 +202,29 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
     detail: z.string(),
   }),
   ev('checkpoint_restored', { roomId: z.string(), hp: z.int() }),
+  /**
+   * M12: one of the player's numbers changed (health, max health, gold, a stat). Every such change
+   * emits exactly this event, with the cause the player reads in a notice ("−3 health: the falling
+   * beam"); the engine guarantees it (engine.ts auditPlayer). `kind` says what caused it:
+   *  harm / healing (health), trade (gold for an item), reward (a quest's gold), restore (waking at
+   *  the checkpoint), growth (improve_player), item (an item's stated effect), story (a change no
+   *  rule announced; the engine's safety net, never expected).
+   */
+  ev('player_changed', {
+    stat: PlayerStatSchema,
+    before: z.int(),
+    after: z.int(),
+    delta: z.int(),
+    cause: z.string(),
+    kind: z.enum(['harm', 'healing', 'trade', 'reward', 'restore', 'growth', 'item', 'story']),
+  }),
   /** drawn: false when the paid-edit caps were used up (text only, no picture edit). */
   ev('room_scarred', { roomId: z.string(), scarId: z.string(), description: z.string(), drawn: z.boolean().default(true) }),
   /** drawn: a new sprite edit was requested (false: text only, or a free switch back to the base sprite). */
   ev('appearance_altered', { characterId: z.string(), variantKey: z.string(), description: z.string(), drawn: z.boolean().default(true) }),
   ev('tension_changed', { before: z.int(), after: z.int(), reason: z.string() }),
-  ev('act_advanced', { from: ActSchema, to: ActSchema, forced: z.boolean(), reason: z.string(), maxHpGain: z.int() }),
+  /** maxHpGain: always 0 since M12 (an act change no longer touches health); older records may show 4. */
+  ev('act_advanced', { from: ActSchema, to: ActSchema, forced: z.boolean(), reason: z.string(), maxHpGain: z.int().default(0) }),
   ev('adventure_ended', { outcome: EndingOutcomeSchema, epilogue: z.string(), turn: z.int() }),
   ev('image_requested', { request: ImageRequestSchema }),
 ])

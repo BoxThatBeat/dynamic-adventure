@@ -156,8 +156,8 @@ function Line({ children, tone = 'text-slate-300', testId }: { children: ReactNo
 /**
  * Visible dice and fight results for a log entry, in the order they happened: skill checks
  * (M5), and for fights (M6) initiative, every attack with its roll, modifiers, defence, outcome
- * and damage, defending, fleeing, defeats and loot, standing down, death and the checkpoint,
- * plus items that broke or were used up.
+ * and damage, defending, fleeing, defeats and loot, standing down and death. (Health after
+ * waking, and items that broke or were spent, are notices: lib/notices.ts.)
  */
 export function DiceResults({ events, nameOf = makeNameOf({}) }: { events: readonly ResolvedEvent[]; nameOf?: NameOf }) {
   const rows: ReactNode[] = []
@@ -223,22 +223,8 @@ export function DiceResults({ events, nameOf = makeNameOf({}) }: { events: reado
           </Line>,
         )
         break
-      case 'checkpoint_restored':
-        rows.push(
-          <Line key={i} tone="text-slate-200" testId="combat-restore">
-            You wake again with {e.hp} HP.
-          </Line>,
-        )
-        break
-      case 'item_removed':
-        if (e.cause === 'broken' || e.cause === 'consumed') {
-          rows.push(
-            <li key={i} className="text-xs text-amber-200 wide:text-[13px]" data-testid="item-lost">
-              {e.cause === 'broken' ? `${e.itemName} broke.` : `${e.itemName} is used up.`}
-            </li>,
-          )
-        }
-        break
+      // M12: waking at the checkpoint (with its health) and spent or broken items are notices now,
+      // shown under every entry whatever the dice setting (StoryLog Notices, lib/notices.ts).
       default:
         break
     }

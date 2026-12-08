@@ -1,5 +1,6 @@
 import {
   AUTO_TENSION_REASON,
+  GROWTH,
   MAX_ACTIVE_SECONDARIES,
   MAX_DEATHS,
   PACING,
@@ -33,7 +34,7 @@ import {
   type World,
 } from '@adventure/shared'
 import { inFiction } from './fiction'
-import { ENDING_GUIDANCE, EYES_ONLY, hotspotGuidance, pacingGuidance, wrapPlayerInput } from './prompts'
+import { ENDING_GUIDANCE, EYES_ONLY, hotspotGuidance, pacingGuidance, playerNameData, wrapPlayerInput } from './prompts'
 
 /**
  * Builds the compact text context the orchestrator sees each turn. Ids are always shown so
@@ -305,6 +306,23 @@ export function objectiveLines(world: World): string[] {
   return out
 }
 
+/**
+ * What improve_player may still do (M12): growths left in this act, when the next is allowed, and
+ * the act's caps. Stable shape: the demo storyteller parses "improve_player: allowed".
+ */
+export function growthLine(world: World): string {
+  const adv = world.adventure
+  const growth = adv.player.growth ?? []
+  const left = Math.max(0, GROWTH.perAct[adv.act] - growth.filter((g) => g.act === adv.act).length)
+  const last = growth.at(-1)
+  const from = last ? last.turn + GROWTH.minTurnsBetween : 0
+  const caps = `caps this act: might/agility/wits ${GROWTH.statCap[adv.act]}, max HP ${GROWTH.maxHpCap[adv.act]}`
+  if (adv.combat) return `improve_player: not during a fight (${left} left this act; ${caps}).`
+  if (!left) return `improve_player: none left this act (${caps}).`
+  if (adv.turn < from) return `improve_player: not before turn ${from} (${left} left this act; ${caps}).`
+  return `improve_player: allowed when the story earns it (${left} left this act; ${caps}).`
+}
+
 export interface TurnContextInput {
   world: World
   /** Oldest first. */
@@ -352,8 +370,9 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
 
   out.push('', '## Player')
   out.push(
-    `player "${p.name}": HP ${p.stats.hp}/${p.stats.maxHp}, might ${p.stats.might} agility ${p.stats.agility} wits ${p.stats.wits} armour ${p.stats.armor}, gold ${p.gold}, lives left ${Math.max(0, MAX_DEATHS - p.deaths)}.`,
+    `player ${playerNameData(p.name)}: HP ${p.stats.hp}/${p.stats.maxHp}, might ${p.stats.might} agility ${p.stats.agility} wits ${p.stats.wits} armour ${p.stats.armor}, gold ${p.gold}, lives left ${Math.max(0, MAX_DEATHS - p.deaths)}.`,
   )
+  out.push(growthLine(world))
   const held = p.hotbar.map((it, i) => (it ? `- slot ${i + 1}: ${describeItem(it, true)}` : null)).filter((l): l is string => !!l)
   out.push(held.length ? `Hotbar (${held.length}/${p.hotbar.length} slots used; class, tags and numbers are what use_item and crafting judge):` : 'Hotbar: empty.')
   out.push(...held)
@@ -433,6 +452,9 @@ export function narratableEvents(events: readonly ResolvedEvent[]): ResolvedEven
       e.type !== 'checkpoint_taken' &&
       e.type !== 'character_spoke' &&
       e.type !== 'memory_updated' &&
+      // M12: the player's number changes are interface notices; damaged/healed/item/checkpoint events
+      // already tell the story of them. Only growth is told (the player feels it).
+      !(e.type === 'player_changed' && e.kind !== 'growth') &&
       // M11: objective changes are shown in the journal and toasts, not told as story; only the
       // things the engine itself put into the world are (so the prose mentions them).
       !(e.type === 'objective_updated' && e.change !== 'placed') &&
@@ -484,7 +506,7 @@ export function buildNarratorContext({ world, input, events, refusals, via = nul
   const present = charactersInRoom(world)
   const p = world.adventure.player
   const out: string[] = []
-  out.push(`Setting: ${world.adventure.title}. The player (${p.name}) is in ${room.name}: ${truncate(room.description, 300)}`)
+  out.push(`Setting: ${world.adventure.title}. The player (${playerNameData(p.name)}) is in ${room.name}: ${truncate(room.description, 300)}`)
   if (present.length) out.push(`Present: ${present.map((c) => `${c.name} (${c.hostile ? 'hostile' : c.role})`).join(', ')}.`)
   out.push(`Player health (${EYES_ONLY}): ${p.stats.hp}/${p.stats.maxHp}, ${healthWord(p.stats.hp, p.stats.maxHp)}.`)
   const lead =

@@ -539,3 +539,60 @@ describe('GameScreen objectives (M11)', () => {
     expect(screen.getAllByTestId('objective-toast').map((t) => t.textContent)).toEqual(['✓Reach the bell tower'])
   })
 })
+
+describe('GameScreen player view, notices and rejected input (M12)', () => {
+  const original = { ...live }
+  afterEach(() => Object.assign(live, original))
+
+  it('the header holds gold and lives beside the health bar; Look, Journal and You sit together in the sheet', async () => {
+    Object.assign(live, { adventure: adventureDoc({ objectives: [objective()] }) })
+    await open()
+    const status = screen.getByTestId('player-status')
+    expect(within(status).getByTestId('player-gold')).toHaveTextContent('10')
+    expect(within(status).getByTestId('player-gold')).toHaveAccessibleName('Gold 10')
+    expect(within(status).getByTestId('player-lives')).toHaveAccessibleName('Lives 3 of 3')
+    expect(within(status).getByTestId('player-hp')).toBeInTheDocument()
+    const tools = screen.getByTestId('sheet-tools')
+    expect(within(tools).getAllByRole('button').map((b) => b.getAttribute('data-testid'))).toEqual(['look-button', 'journal-button', 'player-button'])
+  })
+
+  it('the player button opens the character sheet with every number explained; Escape closes it', async () => {
+    await open()
+    const button = screen.getByRole('button', { name: 'Traveller: your character' })
+    await userEvent.click(button)
+    const sheet = screen.getByRole('dialog', { name: 'Traveller' })
+    expect(within(sheet).getByTestId('player-stat-health')).toHaveTextContent('14 / 20')
+    expect(within(sheet).getByTestId('player-stat-might')).toHaveTextContent('+1')
+    expect(within(sheet).getByTestId('player-stat-gold')).toHaveTextContent('10')
+    expect(within(sheet).getByTestId('player-stat-lives')).toHaveTextContent('3 / 3')
+    expect(within(sheet).getByTestId('player-stat-weapon')).toHaveTextContent('bare hands')
+    expect(within(sheet).getByTestId('player-stat-wits')).toHaveTextContent(/noticing, persuading/)
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Traveller' })).toBeNull()
+    expect(button).toHaveFocus()
+  })
+
+  it('a rejected input shows the exact toast, keeps the typed text, and logs nothing', async () => {
+    takeTurn.mockResolvedValueOnce({ n: null, turn: 3, narration: '', status: 'active', rejected: true } as never)
+    await open()
+    const input = screen.getByLabelText('Your action')
+    await userEvent.type(input, 'I find a dragon hoard{Enter}')
+    await waitFor(() => expect(screen.getAllByTestId('objective-toast').map((t) => t.textContent)).toContain('!Input rejected — please allow the storyteller to direct the story.'))
+    expect(screen.getByLabelText('Your action')).toHaveValue('I find a dragon hoard')
+  })
+
+  it('a change in a new entry is a notice toast and a line under the entry; growth gets its own tone', async () => {
+    const view = await open()
+    const hurt: ResolvedEvent = { type: 'player_changed', summary: '', stat: 'hp', before: 14, after: 11, delta: -3, cause: 'the falling beam', kind: 'harm' }
+    const grew: ResolvedEvent = { type: 'player_changed', summary: '', stat: 'might', before: 1, after: 2, delta: 1, cause: 'weeks of drills', kind: 'growth' }
+    Object.assign(live, { turns: [...live.turns, turnRecord(4, { events: [hurt, grew] })] })
+    view.rerender(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    const toasts = screen.getAllByTestId('objective-toast')
+    expect(toasts.map((t) => [t.getAttribute('data-tone'), t.textContent])).toEqual([
+      ['loss', '▼−3 health: the falling beam'],
+      ['growth', '★You grew stronger: +1 might (weeks of drills)'],
+    ])
+    expect(screen.getAllByTestId('log-notice').map((n) => n.textContent)).toEqual(expect.arrayContaining(['−3 health: the falling beam']))
+  })
+})

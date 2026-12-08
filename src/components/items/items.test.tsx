@@ -209,7 +209,7 @@ describe('select-to-use input and dice results (M5)', () => {
     expect(onClear).toHaveBeenCalled()
   })
 
-  it('shows a skill check with the die, modifiers, total vs DC and the outcome, plus a broken item', () => {
+  it('shows a skill check with the die, modifiers, total vs DC and the outcome, and leaves a broken item to the notices', () => {
     const check: EventOf<'skill_check'> = {
       type: 'skill_check',
       summary: '',
@@ -232,6 +232,7 @@ describe('select-to-use input and dice results (M5)', () => {
     expect(r).toHaveTextContent('9 +3 = 12 vs 15')
     expect(r).toHaveTextContent('Failure')
     expect(r).toHaveTextContent('might +1 · Rusty Hook: metal +2 · hard')
-    expect(screen.getByTestId('item-lost')).toHaveTextContent('Rusty Hook broke.')
+    // M12: a broken item is a notice under the entry (src/lib/notices.ts), not a dice row.
+    expect(screen.queryByTestId('item-lost')).toBeNull()
   })
 })

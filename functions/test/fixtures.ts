@@ -3,7 +3,7 @@ import { demoSetup } from '../src/game/demoStoryteller'
 import { SetupReplySchema } from '../src/game/pipeline'
 import { PRESET_STYLES } from '../src/game/prompts'
 
-/** A fresh world built from the demo setup (validated like a real LLM reply). */
+/** A fresh world built from the demo setup (validated like a real LLM reply), with a typed name (M12). */
 export function demoWorld(preset: Preset = 'fantasy', seed = 'fixture-seed'): World {
   const { opening: _opening, ...setup } = SetupReplySchema.parse(demoSetup(preset))
   return createAdventure(setup, {
@@ -14,5 +14,6 @@ export function demoWorld(preset: Preset = 'fantasy', seed = 'fixture-seed'): Wo
     seed,
     nowMs: 1_700_000_000_000,
     orientation: 'portrait',
+    playerName: 'Traveller',
   }).world
 }

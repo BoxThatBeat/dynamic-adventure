@@ -3,6 +3,7 @@ import {
   BASE_VARIANT_KEY,
   BOSS_MIN_ACT,
   DEBT,
+  GROWTH,
   HOTBAR_SIZE,
   MAX_EXITS_PER_ROOM,
   MAX_CHARACTER_INVENTORY,
@@ -37,6 +38,7 @@ import { rollD20, type DiceRoll } from './dice'
 import {
   addVariant,
   advanceAct,
+  changeGold,
   restoreBaseSprite,
   damageCharacter,
   damagePlayer,
@@ -51,9 +53,11 @@ import {
   requireCharacter,
   requireHotbarItem,
   requirePresent,
+  readPlayerStat,
+  setPlayerStat,
   spendUse,
 } from './effects'
-import type { CallOutcome, RejectionCode, ResolvedEvent } from './events'
+import { PLAYER_STATS, type CallOutcome, type PlayerStat, type RejectionCode, type ResolvedEvent } from './events'
 import {
   acceptProposal,
   bindRefs,
@@ -422,7 +426,7 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
         if (list !== args.price) ctx.clamp('price', args.price, list, `act ${ctx.adv.act} max ${goldMax}`)
         cost = priceFor(list, giver.trust)
         if (cost > ctx.adv.player.gold) reject('insufficient_gold', `${item.name} costs ${cost} gold; the player has ${ctx.adv.player.gold}`)
-        ctx.adv.player.gold -= cost
+        changeGold(ctx, -cost, `${item.name} from ${giver.name}`, 'trade')
       }
     }
     giveToPlayer(ctx, item, from, giver?.id ?? null, cost)
@@ -443,7 +447,7 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     }
     removeFromHotbar(ctx, slot, 'taken', receiver?.id ?? null, payment)
     if (receiver) receiver.inventory.push(item)
-    ctx.adv.player.gold += payment
+    if (receiver && payment > 0) changeGold(ctx, payment, `${receiver.name} paid for ${item.name}`, 'trade')
   },
 
   use_item(ctx, args) {
@@ -461,9 +465,15 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
         item.attributes.keyId !== null
           ? currentRoom(ctx.world).exits.find((e) => e.locked && e.keyId === item.attributes.keyId && (!exit || e.id === exit.id))
           : undefined
+      // An item with limited uses (consumables, single-use items: M12) loses one on every use; an
+      // item an open quest step needs is used without being spent (spendUse).
+      const spends = item.attributes.uses !== null && !isItemProtected(ctx.adv, item.id)
+      const usesLeft = spends ? item.attributes.uses! - 1 : item.attributes.uses
       if (keyExit) {
-        ctx.emit({ type: 'item_used', summary: `${ctx.adv.player.name} uses ${item.name}.`, itemId: item.id, itemName: item.name, effect: 'unlock', usesLeft: item.attributes.uses })
+        ctx.emit({ type: 'item_used', summary: `${ctx.adv.player.name} uses ${item.name}.`, itemId: item.id, itemName: item.name, effect: 'unlock', usesLeft })
         unlockExit(ctx, keyExit.id, item.id)
+        // A single-use key stays in its lock.
+        if (spends) spendUse(ctx, slot)
         return
       }
       const { success, margin } = skillCheck(ctx, {
@@ -474,7 +484,6 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
         helpfulTags: args.helpfulTags ?? [],
         hinderingTags: args.hinderingTags ?? [],
       })
-      const usesLeft = item.class === 'consumable' && item.attributes.uses !== null ? item.attributes.uses - 1 : item.attributes.uses
       ctx.emit({ type: 'item_used', summary: `${ctx.adv.player.name} uses ${item.name}.`, itemId: item.id, itemName: item.name, effect: 'check', usesLeft })
       if (success && exit?.locked) unlockExit(ctx, exit.id, item.id)
       if (!success) {
@@ -486,7 +495,7 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
       if (!success && item.tags.includes('fragile') && margin <= -SKILL.fragileBreakMargin) {
         const idx = ctx.adv.player.hotbar.findIndex((it) => it?.id === item.id)
         if (idx >= 0 && !kept) removeFromHotbar(ctx, idx, 'broken')
-      } else if (item.class === 'consumable' && !kept) {
+      } else if (spends && !kept) {
         const idx = ctx.adv.player.hotbar.findIndex((it) => it?.id === item.id)
         if (idx >= 0) spendUse(ctx, idx)
       }
@@ -658,6 +667,16 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     acceptProposal(ctx, args)
   },
 
+  improve_player(ctx, args) {
+    improvePlayer(ctx, args)
+  },
+
+  reject_input() {
+    // The turn pipeline answers reject_input before the engine sees any call of that reply (the
+    // whole turn is then discarded). Reaching the engine means a caller skipped that step.
+    reject('not_allowed', 'reject_input is decided by the turn pipeline, not applied as a change')
+  },
+
   end_adventure(ctx, { outcome, summary }) {
     if (ctx.adv.combat) reject('in_combat', 'finish the fight before ending the story')
     const check = checkEnd(ctx.adv)
@@ -743,6 +762,74 @@ function applyPlayerActionTo(ctx: Ctx, action: PlayerAction): void {
   }
 }
 
+// ================================================================ the player's numbers (M12)
+
+const GROWTH_WORDS: Record<ToolArgs<'improve_player'>['stat'], string> = { might: 'might', agility: 'agility', wits: 'wits', maxHp: 'max health' }
+
+/**
+ * improve_player: the story earned the player a lasting gain (training, a hard-won victory, a boon).
+ * The engine decides how much (GROWTH.statStep / maxHpStep), how often (GROWTH.perAct per act, at
+ * least GROWTH.minTurnsBetween turns apart) and how high (the act's caps); it needs a reason from
+ * the story and is never part of a fight. A max-health gain raises current health by the same.
+ */
+function improvePlayer(ctx: Ctx, args: ToolArgs<'improve_player'>): void {
+  const adv = ctx.adv
+  const p = adv.player
+  p.growth ??= []
+  const reason = text(ctx, args.reason, 200, 'reason').replace(/\s+/g, ' ').trim()
+  if (reason.length < 3) reject('invalid_args', 'growth needs a reason from the story (what the player did or received)')
+  if (adv.combat) reject('in_combat', 'growth comes after the fight, not during it')
+  const thisAct = p.growth.filter((g) => g.act === adv.act)
+  if (thisAct.length >= GROWTH.perAct[adv.act]) reject('capacity', `the player has already grown ${thisAct.length === 1 ? 'once' : `${thisAct.length} times`} in this act`)
+  const last = p.growth.at(-1)
+  if (last && adv.turn - last.turn < GROWTH.minTurnsBetween) reject('too_early', `the player grew at turn ${last.turn}; growth may come again from turn ${last.turn + GROWTH.minTurnsBetween}`)
+  const hp = args.stat === 'maxHp'
+  const step = hp ? GROWTH.maxHpStep : GROWTH.statStep
+  const requested = args.amount ?? step
+  let amount = clampInt(requested, 1, step)
+  if (amount !== requested) ctx.clamp('amount', requested, amount, `at most ${step} per growth`)
+  const cap = hp ? GROWTH.maxHpCap[adv.act] : GROWTH.statCap[adv.act]
+  const current = hp ? p.stats.maxHp : p.stats[args.stat]
+  if (current >= cap) reject('capacity', `${GROWTH_WORDS[args.stat]} is already as high as act ${adv.act} allows (${cap}); choose another stat or wait for a later act`)
+  if (current + amount > cap) {
+    ctx.clamp('amount', amount, cap - current, `act ${adv.act} cap ${cap}`)
+    amount = cap - current
+  }
+  setPlayerStat(ctx, args.stat, current + amount, reason, 'growth')
+  if (hp) setPlayerStat(ctx, 'hp', p.stats.hp + amount, reason, 'growth')
+  p.growth.push({ turn: adv.turn, act: adv.act, stat: args.stat, amount, reason })
+}
+
+function playerNumbers(ctx: Ctx): Record<PlayerStat, number> {
+  return Object.fromEntries(PLAYER_STATS.map((s) => [s, readPlayerStat(ctx, s)])) as Record<PlayerStat, number>
+}
+
+/**
+ * The engine's guarantee (M12): after every call, each change to the player's health, max health,
+ * gold or a stat must be matched by player_changed events emitted during that call. Every engine
+ * path announces its changes (effects.ts setPlayerStat), so this never fires; it is the safety net.
+ * Max health and stats may only move through growth or an item's stated effect, so an unannounced
+ * change there is undone. An unannounced health or gold change is kept but announced, so the
+ * player is never surprised (kind 'story'; tests assert it never appears).
+ */
+function auditPlayer(ctx: Ctx, before: Record<PlayerStat, number>, fromEvent: number): void {
+  const announced = Object.fromEntries(PLAYER_STATS.map((s) => [s, 0])) as Record<PlayerStat, number>
+  for (const e of ctx.events.slice(fromEvent)) if (e.type === 'player_changed') announced[e.stat] += e.delta
+  for (const stat of PLAYER_STATS) {
+    const now = readPlayerStat(ctx, stat)
+    const expected = before[stat] + announced[stat]
+    if (now === expected) continue
+    if (stat === 'hp' || stat === 'gold') {
+      const p = ctx.adv.player
+      if (stat === 'gold') p.gold = expected
+      else p.stats.hp = expected
+      setPlayerStat(ctx, stat, now, 'the story', 'story')
+    } else {
+      ctx.adv.player.stats[stat] = expected
+    }
+  }
+}
+
 // ================================================================ driver
 
 function diffChanged(before: World, after: World): Resolution['changed'] {
@@ -770,11 +857,14 @@ function runOne(ctx: Ctx, index: number, name: string, body: () => void, preClam
   if (ctx.adv.status !== 'active') return outcome('rejected', 'adventure_over', 'the adventure has ended', ctx.events.length)
   if (ctx.halted) return outcome('rejected', ctx.halted.code, ctx.halted.reason, ctx.events.length)
   const snap = ctx.snapshot()
+  const playerBefore = playerNumbers(ctx)
   ctx.clamps = [...preClamps]
   try {
     body()
     // M11: objectives are checked against the world after every call (the only place they progress).
     updateObjectives(ctx)
+    // M12: no change to the player's numbers without a notice naming its cause.
+    auditPlayer(ctx, playerBefore, snap.events)
     ctx.flushTension()
     return outcome(ctx.clamps.length ? 'clamped' : 'accepted', null, null, snap.events)
   } catch (err) {

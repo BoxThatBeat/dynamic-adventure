@@ -251,6 +251,8 @@ describe('side objectives (propose_objective)', () => {
     const o = r.world.adventure.objectives.find((x) => x.kind === 'secondary')!
     expect(o.status).toBe('completed')
     expect(r.world.adventure.player.gold).toBe(gold + 30)
+    // M12: the reward is announced with its cause (before M12 the gold arrived silently).
+    expect(eventsOf(r.events, 'player_changed')).toEqual([expect.objectContaining({ stat: 'gold', delta: 30, kind: 'reward', cause: 'the reward for The miller’s ring' })])
     expect(r.world.adventure.player.hotbar.some((it) => it?.name === 'Lucky Charm')).toBe(true)
     expect(eventsOf(r.events, 'objective_updated').map((e) => e.change)).toEqual(['progress', 'completed'])
   })

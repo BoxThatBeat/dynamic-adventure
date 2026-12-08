@@ -109,7 +109,7 @@ test.describe('objectives (M11)', () => {
 
     // The last life: the same flow ends the story with a defeat.
     await patchFirestoreDoc(`adventures/${id}`, { player: { mapValue: { fields: { deaths: { integerValue: '2' } } } } }, ['player.deaths'])
-    await expect(page.getByText('Lives 1/3')).toBeVisible()
+    await expect(page.getByTestId('player-lives')).toHaveAccessibleName('Lives 1 of 3')
     await strike()
     const end = page.getByTestId('ending-screen')
     await expect(end).toBeVisible({ timeout: 30_000 })

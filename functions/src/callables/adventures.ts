@@ -7,6 +7,7 @@ import {
   RenameAdventureRequestSchema,
   createAdventure as buildAdventure,
   imageRequestsOf,
+  sanitisePlayerName,
   type CreateAdventureResponse,
   type OkResponse,
   type TurnRecord,
@@ -46,9 +47,12 @@ export const createAdventure = playerCallable<CreateAdventureResponse>(
     const existing = await ownerQuery(uid).count().get()
     if (existing.data().count >= MAX_SAVES) throw fail('failed-precondition', savesFullMessage, ERROR_REASONS.savesFull)
 
+    // M12: untrusted; sanitised here (letters, spaces, ' - . only, PLAYER_NAME_MAX) and again by the
+    // engine. Empty means a name the premise gives, else a random one from the preset's list.
+    const playerName = sanitisePlayerName(input.playerName)
     const day = await db().runTransaction((tx) => consumeQuotaTx(tx, uid, nowMs))
     try {
-      const { setup, opening } = await generateSetup(storyteller(), input.preset, input.premise, input.orientation)
+      const { setup, opening } = await generateSetup(storyteller(), input.preset, input.premise, input.orientation, playerName || undefined)
       const created = buildAdventure(setup, {
         ownerUid: uid,
         preset: input.preset,
@@ -57,6 +61,7 @@ export const createAdventure = playerCallable<CreateAdventureResponse>(
         seed: randomBytes(16).toString('hex'),
         nowMs,
         orientation: input.orientation,
+        playerName,
       })
       const ref = refs.adventures().doc()
       const startRoom = created.world.rooms[created.world.adventure.currentRoomId]!

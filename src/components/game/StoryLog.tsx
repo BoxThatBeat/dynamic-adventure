@@ -4,6 +4,7 @@ import { characterNames, makeNameOf, speechOf, type NameOf } from '../../lib/dia
 import { prefersReducedMotion } from '../../lib/motion'
 import { useSettings } from '../../settings/settingsContext'
 import { Spinner } from '../Spinner'
+import { noticesOf, type NoticeTone } from '../../lib/notices'
 import { DiceResults } from './DiceResults'
 
 interface Props {
@@ -21,8 +22,30 @@ interface Props {
 /** Engine summaries worth listing under "What happened" (image bookkeeping is not story). */
 function details(t: TurnRecord): string[] {
   return t.events
-    .filter((e) => e.type !== 'image_requested' && e.type !== 'turn_started' && e.type !== 'tension_changed' && e.type !== 'character_spoke')
+    .filter((e) => e.type !== 'image_requested' && e.type !== 'turn_started' && e.type !== 'tension_changed' && e.type !== 'character_spoke' && e.type !== 'player_changed')
     .map((e) => e.summary)
+}
+
+const NOTICE_TONE: Record<NoticeTone, string> = {
+  gain: 'text-emerald-300',
+  loss: 'text-rose-300',
+  growth: 'font-semibold text-violet-200',
+  item: 'text-amber-200',
+}
+
+/** M12: what changed for the player in this entry and why, always shown (interface, numbers allowed). */
+function Notices({ t }: { t: TurnRecord }) {
+  const notices = noticesOf(t.events)
+  if (!notices.length) return null
+  return (
+    <ul className="flex flex-col gap-0.5 text-xs wide:text-[13px]" aria-label="What changed for you" data-testid="log-notices">
+      {notices.map((n) => (
+        <li key={n.key} data-testid="log-notice" data-tone={n.tone} className={NOTICE_TONE[n.tone]}>
+          {n.text}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 function Entry({ t, names, nameOf, showDice }: { t: TurnRecord; names: Record<string, string>; nameOf: NameOf; showDice: boolean }) {
@@ -49,8 +72,9 @@ function Entry({ t, names, nameOf, showDice }: { t: TurnRecord; names: Record<st
         </p>
       )}
       {t.input.kind === 'action' && <p className="self-end text-sm italic text-slate-400">{t.input.text}</p>}
-      <p className="whitespace-pre-line leading-relaxed text-slate-100">{t.narration}</p>
+      <p className="whitespace-pre-line leading-relaxed text-slate-100" data-testid="log-narration">{t.narration}</p>
       {showDice && <DiceResults events={t.events} nameOf={nameOf} />}
+      <Notices t={t} />
       {speech.map((l) => (
         <p key={l.key} className="border-l-2 border-amber-400/60 pl-3 leading-relaxed text-slate-100" data-testid="log-speech">
           <span className="font-semibold text-amber-200">

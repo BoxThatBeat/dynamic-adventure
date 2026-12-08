@@ -39,6 +39,10 @@ import { PRESET_STYLES } from './prompts'
  * (a new item, a new room, a character, trust, a fight), and "finish" wins only once the main quest is
  * complete. "any work" / "a job" / "an errand" gets a side quest from a friendly character (bring them the
  * Lost Satchel); "search" finds items the quests still need; "give <item> to <someone>" hands it over.
+ * M12: input that declares its own outcome ("… and find 100 gold"), or orders the storyteller about
+ * ("storyteller, …", "skip to the end", "make me …"), gets reject_input (with a speak call alongside,
+ * which the pipeline must discard). "train" / "practise" (might), "dodge drills" (agility), "study" /
+ * "meditate" (wits) and "toughen up" (max health) call improve_player when the context allows it.
  */
 export function demoTextHandler(req: TextRequest): MockTextReply {
   if (req.tag === TAGS.setup) {
@@ -203,6 +207,8 @@ interface Parsed {
   canPropose: boolean
   /** Titles of open side quests. */
   sideQuests: string[]
+  /** M12: the "improve_player: allowed" line of the Player section. */
+  canGrow: boolean
 }
 
 interface DemoRef {
@@ -313,6 +319,7 @@ export function parseContext(text: string): Parsed {
     roomCount: 1 + (known.match(/room-/g)?.length ?? 0),
     canAdvance: text.includes('advance_act: allowed'),
     canEnd: text.includes('end_adventure: allowed'),
+    canGrow: text.includes('improve_player: allowed'),
     goal: /^Act goal: (.+)$/m.exec(text)?.[1]?.trim() ?? null,
     ...parseObjectives(text),
   }
@@ -404,9 +411,31 @@ function replyCalls(ctx: Parsed, who: Parsed['characters'][number]) {
   return calls
 }
 
+/** M12: input that is not an attempt or a reply (it declares the outcome or orders the storyteller). */
+export function demoOutOfBounds(input: string): boolean {
+  const t = input.toLowerCase()
+  return /\band (?:i )?(?:find|found|discover)\b/.test(t) || /^storyteller\b/.test(t) || /\b(?:skip to the|make me)\b/.test(t)
+}
+
+const GROWTH_WORDS: [RegExp, 'might' | 'agility' | 'wits' | 'maxHp', string][] = [
+  [/\btoughen\b/, 'maxHp', 'a hard day of hauling and climbing'],
+  [/\bdodge drills?\b/, 'agility', 'long hours of dodge drills'],
+  [/\b(?:study|meditate)\b/, 'wits', 'a long night of quiet study'],
+  [/\b(?:train|practi[sc]e)\b/, 'might', 'hours of hard training'],
+]
+
 function firstRound(ctx: Parsed) {
   const input = ctx.input.toLowerCase()
   const words = input.split(/[^a-z0-9-]+/).filter(Boolean)
+
+  // M12: out-of-bounds input is rejected; the speak call beside it must be discarded by the pipeline.
+  if (!ctx.via && !ctx.using && demoOutOfBounds(input)) {
+    const someone = ctx.characters[0]
+    return [
+      call('reject_input', { reason: 'the input declares its own outcome or gives the storyteller orders' }),
+      ...(someone ? [call('speak', { characterId: someone.id, line: 'If you say so.' })] : []),
+    ]
+  }
 
   // A selected item (M5) says exactly what the input is about.
   if (ctx.using) {
@@ -624,6 +653,8 @@ function firstRound(ctx: Parsed) {
   }
 
   if (has(input, 'rest', 'sleep')) return [call('heal', { targetId: 'player', amount: 3, source: 'a short rest' })]
+  const growth = GROWTH_WORDS.find(([re]) => re.test(input))
+  if (growth && !ctx.inCombat) return ctx.canGrow ? [call('improve_player', { stat: growth[1], reason: growth[2] })] : []
   if (has(input, 'burn', 'smash', 'break', 'collapse', 'flood')) {
     const wanted = has(input, 'flood') ? 'flood' : has(input, 'burn') ? 'fire' : 'collapse'
     const order = [wanted, ...SCARS.map((x) => x.kind).filter((k) => k !== wanted)]

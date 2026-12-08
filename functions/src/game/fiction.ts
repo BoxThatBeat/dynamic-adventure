@@ -25,8 +25,13 @@ const RULES: Rule[] = [
   // effects.ts damage / heal: "A takes 3 damage from a trap (11/20)."
   [/^(.+?) takes \d+ damage from (.+?) \(\d+\/\d+\)\.$/, (a, cause) => `${a} is hurt by ${cause}.`],
   [/^(.+?) recovers \d+ HP from (.+?) \(\d+\/\d+\)\.$/, (a, src) => `${a} feels better thanks to ${src}.`],
-  // engine advance_act: "Act 2 begins (the story moves on): Title. Traveller is restored to 24 HP."
+  // engine advance_act, records from before M12: "Act 2 begins (the story moves on): Title. Traveller is restored to 24 HP."
   [/^Act \d+ begins(?: \(the story moves on\))?: (.*?)\. (.+?) is restored to \d+ HP\.$/, (title, a) => `${title ? `A new chapter opens: ${title}. ` : 'A new chapter opens. '}${a} feels whole again.`],
+  // engine advance_act since M12 (no healing): "Act 2 begins (the story moves on): Title."
+  [/^Act \d+ begins(?: \(the story moves on\))?: ?(.*?)\.?$/, (title) => (title ? `A new chapter opens: ${title}.` : 'A new chapter opens.')],
+  // effects.ts player_changed (M12; only growth reaches story prose): "+1 might: weeks of drills."
+  [/^\+\d+ (?:might|agility|wits|max health): (.+?)\.?$/, (why) => `You grow stronger: ${why}.`],
+  [/^[+−-]\d+ (?:health|max health|gold|might|agility|wits|armour): .*$/, () => null],
   // effects.ts death and checkpoint: "Traveller falls (cause). 2 lives left." / "Traveller wakes in X with 20 HP."
   [/^(.+?) falls \((.+?)\)\.(?: \d+ (?:life|lives) left\.)?$/, (a, cause) => `${a} falls: ${cause}.`],
   [/^(.+?) wakes in (.+?) with \d+ HP\.$/, (a, room) => `${a} wakes in ${room}.`],

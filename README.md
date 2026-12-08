@@ -47,6 +47,12 @@ allow reads of your own adventures, shared assets/recipes and your own settings 
 2. The orchestrator (`functions/src/game/pipeline.ts`) asks the text model for tool calls (move, spawn, speak, attack,
    give item, scar the room, end the story, ...) in up to 4 rounds. Every proposal is checked and applied by the pure rules
    engine (`shared/src/game/engine.ts`), which owns all numbers and dice. Then the narrator writes the prose.
+   Every change to the player's health, max health, gold or a stat is a `player_changed` event naming its cause, shown as
+   a notice ("−3 health: the falling beam"); max health and stats grow only through `improve_player` (limits in
+   `balance.ts` `GROWTH`), never because an act changed (M12). If the model calls `reject_input` (the input declared an
+   outcome, narrated the world or gave orders), the whole turn is void: nothing is saved, the turn and tension do not
+   move, the daily turn is refunded and the client shows "Input rejected — please allow the storyteller to direct the
+   story." Taps (hotspots, Examine) are never rejected.
 3. Everything is committed in one transaction: adventure state, rooms, characters, a new log entry `turns/{n}`. Failed
    model calls save nothing and refund the turn.
 4. New pictures are written as `assets/{hash}` docs with status `pending`; a Firestore trigger (`generateAsset`)
@@ -113,6 +119,8 @@ The demo storyteller recognises keywords so every feature can be reached without
 | `I sacrifice ...` / `we are too late` / `onward` | bittersweet / tragedy / move on (`onward` also works on the main quest's open steps first) |
 | `any work for me?` / `a job` near a friendly character | a side quest: bring them the Lost Satchel (`search` finds it, `give the satchel to ...` hands it over) |
 | `attack the traveller` | the Weary Traveller must live: if they fall, the quest is lost (a life, back to the checkpoint) |
+| `train` / `practise`, `study` / `meditate`, `dodge drills`, `toughen up` | earned growth (M12): +1 might / wits / agility or +4 max health, when the act still allows one |
+| `... and find ...`, `storyteller, ...`, `skip to the ...`, `make me ...` | a rejected input (M12): the toast, nothing saved, no turn used |
 
 Spoken lines play as short beeps (one per word, pitch from the voice name) once you have tapped anything on the page.
 `trade` brings Pedlar Quill (a merchant, so he always gets a theme): his tune starts a second or two later, plays twice and
@@ -245,6 +253,7 @@ re-run against long-running emulators. Specs in `e2e/` (shared helpers in `e2e/f
 | `items.spec.ts` | pick up, inspect (item panel), use on the hidden lever with a dice card, combine two items, drop with Keep/Drop confirmation, state after reload |
 | `combat.spec.ts` | a fight: Defend, drink the tonic, Attack until victory, take the loot; dying to the Pit Champion, "You fell", Get up, not shown again after reload; a burnt room and an armoured character still look that way after leaving, returning and reloading |
 | `objectives.spec.ts` | the main quest shown once after the loading screen, the journal (open/close, ticks, warning, focus back), a quest toast, a quest item without Drop/Combine, one player health bar in and out of a fight, no tension display; losing the main quest: "The quest is lost", a life spent, then the defeat ending "Your quest was lost for good." (`E2E_SHOTS_DIR=<dir>` keeps screenshots of the journal and the HUD) |
+| `player.spec.ts` | M12: the name field and its dice on the new-adventure screen, a typed name used in the game; gold and lives left of the health bar, Look / Journal / You together; the player view (every number with its explanation); a rejected input (exact toast, no entry, text kept); earned growth (violet toast, notice, new value); buying names price and seller (`E2E_SHOTS_DIR=<dir>` keeps screenshots of the header and the player view) |
 | `ending.spec.ts` | play to the victory ending, end screen with stats and the completed quests, postcard downloaded in both shapes (PNG checked: 1080×1920 and 1920×1080), read-only finished story, Finished badge, View ending, postcard from the saves screen |
 | `audio.spec.ts` | voices: clip made (`speakLine`) and played after the first gesture, bubble play/stop, the off switch stops requests; themes: start on meeting Pedlar Quill, duck under a voice, play twice and stop, replay on the next meeting, off switch, nothing before the first tap after a reload, pause in the background |
 | `settings.spec.ts` | every setting saved to the account (checked after a reload with local storage cleared) and its effect in the game: text size, reduced motion, panel opacity, dice, no tension switch (M11), outlined hotspots, drop without asking, default world, no redraw with room/character changes off, volumes, mute, narration, background pause; Reset to defaults |
@@ -299,6 +308,8 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Asset retries | `limits.ts` `MAX_ASSET_ATTEMPTS`, `ASSET_RETRY_COOLDOWN_MS`, `ASSET_CLAIM_TTL_MS` | 3 attempts, 6 h cooldown, 6 min stuck claim |
 | Game balance (HP, pacing, deaths, caps on scars/variants) | `shared/src/game/balance.ts` | see `.planning/NOTES-FOR-USER.md` |
 | Quests (steps per chapter, side-quest cap, debt deadlines, stall and rush) | `balance.ts` `PRIMARY_GATES_PER_ACT`, `SECONDARY_GATES`, `MAX_ACTIVE_SECONDARIES`, `DEBT`, `STALL`, `RUSH` | 2 steps per act, 1–2 per side quest, 3 open side quests; see `.planning/NOTES-FOR-USER.md` (M11) |
+| Earned growth (M12) | `balance.ts` `GROWTH` | growths per act 1 / 2 / 1, at least 4 turns apart; +1 might/agility/wits (caps 2 / 3 / 4 by act) or +4 max health (caps 24 / 30 / 34) |
+| Player name (M12) | `balance.ts` `PLAYER_NAME_MAX`, `shared/src/api.ts` `MAX_PLAYER_NAME_INPUT`, `shared/src/game/names.ts` `PLAYER_NAMES` | 24 characters kept (60 accepted before cleaning); 12–14 built-in names per preset |
 | Saves per player | `shared/src/config.ts` `MAX_SAVES` | 5 |
 | Guest list cache (how long a removed player may still call functions) | `functions/src/access/allowlist.ts` `ALLOWLIST_CACHE_TTL_MS` | 60 s per warm instance; refusals never cached |
 | Functions region, max instances | `shared/src/config.ts` `FUNCTIONS_REGION`, `functions/src/globalOptions.ts` | `northamerica-northeast1` (must match the Firestore database region), 10 |

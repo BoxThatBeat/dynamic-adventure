@@ -14,7 +14,7 @@ import {
 } from './balance'
 import { budgetFor, clampItem } from './budgets'
 import { reject, type Ctx } from './context'
-import { giveToPlayer, playerDies } from './effects'
+import { changeGold, giveToPlayer, playerDies } from './effects'
 import type { EventOf } from './events'
 import {
   PLAYER_ID,
@@ -626,7 +626,7 @@ function loseObjective(ctx: Ctx, primary: Objective, fallen: Character): void {
 function giveReward(ctx: Ctx, o: Objective): void {
   const reward = o.reward
   if (!reward) return
-  if (reward.gold > 0) ctx.adv.player.gold += reward.gold
+  if (reward.gold > 0) changeGold(ctx, reward.gold, `the reward for ${o.title}`, 'reward')
   if (!reward.item) return
   const room = ctx.world.rooms[ctx.adv.currentRoomId]
   const space = ctx.adv.player.hotbar.some((it) => it === null) || (room?.groundItems.length ?? MAX_GROUND_ITEMS) < MAX_GROUND_ITEMS

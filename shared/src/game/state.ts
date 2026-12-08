@@ -342,6 +342,22 @@ export const ActOutlineSchema = z.object({
 })
 export type ActOutline = z.infer<typeof ActOutlineSchema>
 
+/** What improve_player may raise (M12). */
+export const GROWTH_STATS = ['might', 'agility', 'wits', 'maxHp'] as const
+export const GrowthStatSchema = z.enum(GROWTH_STATS)
+export type GrowthStat = z.infer<typeof GrowthStatSchema>
+
+/** One earned growth (M12): the engine's record for the per-act and spacing limits, and the player view. */
+export const GrowthSchema = z.object({
+  turn: z.int().min(0),
+  act: ActSchema,
+  stat: GrowthStatSchema,
+  amount: z.int().min(1),
+  /** In-fiction reason the player read ("weeks of drills with the old sergeant"). */
+  reason: z.string().max(200),
+})
+export type Growth = z.infer<typeof GrowthSchema>
+
 export const PlayerSchema = z.object({
   name: z.string().min(1).max(40),
   stats: StatBlockSchema,
@@ -349,6 +365,8 @@ export const PlayerSchema = z.object({
   hotbar: z.array(ItemSchema.nullable()),
   gold: z.int().min(0),
   deaths: z.int().min(0),
+  /** Earned growths, oldest first (M12; older saves: none). */
+  growth: z.array(GrowthSchema).max(20).default([]),
 })
 export type Player = z.infer<typeof PlayerSchema>
 

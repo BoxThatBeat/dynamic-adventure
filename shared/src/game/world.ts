@@ -19,7 +19,8 @@ import {
 } from './balance'
 import { clampItem, clampText, type ClampSink } from './budgets'
 import type { AssetTarget, ImageRequest, ResolvedEvent } from './events'
-import { seedRng } from './rng'
+import { Rng, seedRng } from './rng'
+import { randomPlayerName, sanitisePlayerName } from './names'
 import {
   ActOutlineSchema,
   SCHEMA_VERSION,
@@ -538,6 +539,12 @@ export interface CreatedAdventure {
   events: ResolvedEvent[]
 }
 
+/** A draw for the random default name, from its own stream (the adventure's dice are untouched). */
+function nameDraw(seed: string): () => number {
+  const rng = new Rng(seedRng(`${seed}:name`))
+  return () => rng.next()
+}
+
 /** Build a fresh world from an LLM-proposed setup. Pure; M2 persists the result. */
 export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOptions): CreatedAdventure {
   const clamps: string[] = []
@@ -568,11 +575,14 @@ export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOpti
     actStartedTurn: 0,
     tension: PACING.acts[1].startTension,
     player: {
-      name: (opts.playerName ?? setup.playerName ?? 'Traveller').slice(0, 40) || 'Traveller',
+      // M12: the player's own name (already sanitised by the server), else one the premise named,
+      // else a random one from the preset's list. Always sanitised: it goes into every prompt.
+      name: sanitisePlayerName(opts.playerName) || sanitisePlayerName(setup.playerName) || randomPlayerName(opts.preset, nameDraw(opts.seed)),
       stats: { ...PLAYER_START_STATS, damage: { ...PLAYER_START_STATS.damage } },
       hotbar,
       gold: PLAYER_START_GOLD,
       deaths: 0,
+      growth: [],
     },
     currentRoomId: roomId,
     previousRoomId: null,

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ENDING_OUTCOMES, GATE_TYPES, ITEM_CLASSES, ITEM_TAGS, ItemTagSchema, StatNameSchema, CharacterRoleSchema, TRUST_LEVELS } from './state'
+import { ENDING_OUTCOMES, GATE_TYPES, GROWTH_STATS, ITEM_CLASSES, ITEM_TAGS, ItemTagSchema, StatNameSchema, CharacterRoleSchema, TRUST_LEVELS } from './state'
 import { SKILL_DCS } from './balance'
 
 /**
@@ -33,6 +33,10 @@ export const ItemProposalSchema = z
     armor: num('Passive armour while carried').optional(),
     heal: num('HP restored per use (consumables)').optional(),
     uses: num('Uses before it is used up (consumables)').optional(),
+    singleUse: z
+      .boolean()
+      .optional()
+      .describe('True if one use spends it: food, a potion, a thrown flask or bomb, a key that stays in its lock, a torch that burns out. It then leaves the hotbar after its first use.'),
     value: num('Trade value in gold').optional(),
     unlocksExitId: z.string().max(40).optional().describe('Key items: exit id this opens'),
     unlocksRoomId: z.string().max(80).optional().describe('Room of that exit; defaults to the current room'),
@@ -248,6 +252,14 @@ export const TOOL_SCHEMAS = {
     rewardGold: num('Gold paid on success (clamped to the act budget)').optional(),
     rewardItem: ItemProposalSchema.optional().describe('Item given on success (clamped to the act budget)'),
   }),
+  improve_player: z.object({
+    stat: z.enum(GROWTH_STATS).describe('What grows: might, agility, wits, or maxHp (max health)'),
+    amount: num('How much: 1 for might/agility/wits, up to 4 for maxHp (clamped)').optional(),
+    reason: text(200, 'The in-fiction reason the player reads, e.g. "weeks of drills with the old sergeant" or "the spring\'s blessing". No numbers.'),
+  }),
+  reject_input: z.object({
+    reason: z.string().min(1).max(400).describe('Private note: what the input did instead of attempting an action or replying (e.g. "declares the result: finds 100 gold"). Not shown to the player.'),
+  }),
   end_adventure: z.object({
     outcome: z.enum(ENDING_OUTCOMES.filter((o) => o !== 'defeat') as ['victory', 'bittersweet', 'tragedy']),
     summary: text(1000, 'The epilogue: how the final moment resolved and what became of the people and places met (2-4 past-tense sentences)'),
@@ -296,6 +308,10 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   advance_act: 'Move the story to the next act when the current act\'s goal is reached. Rejected if too early or while the main quest\'s milestone for this act is not complete.',
   propose_objective:
     'Offer the player a side quest (usually asked by a present character). The engine checks every step itself and is the only one that ever completes or fails it; you cannot. One or two steps of the listed types; things not yet in the story become debts you must introduce soon, using exactly the names you gave. Rejected if the steps cannot be checked, contradict each other, are already done, or too many side quests are open. Side quests end with their act.',
+  improve_player:
+    'The player grows lastingly stronger because the story earned it: training with a master, a hard-won victory, a boon or blessing. Raises might, agility or wits by 1, or max health by up to 4 (current health rises with it). Needs a reason in fiction. The engine allows only a few per act, spaced apart, and caps how high stats go; never because an act changed, never for nothing.',
+  reject_input:
+    'Refuse the player\'s input as out of bounds: it is neither something their character attempts nor a reply to a character, but declares the result of an action ("I pick the lock and find 100 gold"), narrates the world or other characters, or gives orders to the storyteller. The whole turn is then discarded: no other call of this turn takes effect and the player is asked to let the storyteller direct the story. Never for attempts, however bold or unlikely ("I try to pick the lock", "I leap the chasm"): those get a skill_check.',
   end_adventure:
     'End the story in act 3 in the turn its goal is settled: victory (achieved, little lost), bittersweet (in part or at a real cost) or tragedy (lost). Rejected if too early.',
 }

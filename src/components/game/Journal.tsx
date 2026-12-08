@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useFocusTrap } from '../../lib/focusTrap'
-import type { JournalQuest, JournalStep, JournalView, ObjectiveToast } from '../../lib/objectives'
+import type { GameToast, ToastTone } from '../../lib/notices'
+import type { JournalQuest, JournalStep, JournalView } from '../../lib/objectives'
 import { btn } from '../ui'
 
 /**
@@ -182,20 +183,30 @@ export function QuestIntro({ quest, onOpen, onClose }: { quest: JournalQuest; on
   )
 }
 
-const TONE: Record<ObjectiveToast['tone'], string> = {
+const TONE: Record<ToastTone, string> = {
   new: 'border-amber-400/60 text-amber-100',
   progress: 'border-emerald-400/60 text-emerald-100',
   done: 'border-emerald-400/70 text-emerald-100',
   lost: 'border-rose-400/60 text-rose-100',
+  gain: 'border-emerald-400/50 text-emerald-100',
+  loss: 'border-rose-400/60 text-rose-100',
+  growth: 'border-violet-300/80 bg-violet-950/90 font-semibold text-violet-100',
+  item: 'border-amber-300/50 text-amber-100',
+  warn: 'border-amber-400/80 bg-amber-950/90 font-medium text-amber-50',
 }
 
-/** Brief quest notes over the top of the scene; they never take taps (pointer-events: none). */
-export function ObjectiveToasts({ toasts }: { toasts: readonly ObjectiveToast[] }) {
+const ICON: Record<ToastTone, string> = { new: '✦', progress: '✓', done: '✓', lost: '✕', gain: '▲', loss: '▼', growth: '★', item: '◇', warn: '!' }
+
+/**
+ * Brief notes over the top of the scene: quest changes (M11), changes to the player's numbers and
+ * spent items (M12), and a rejected input. They never take taps (pointer-events: none).
+ */
+export function ObjectiveToasts({ toasts }: { toasts: readonly GameToast[] }) {
   return (
     <div aria-live="polite" className="pointer-events-none absolute inset-x-0 top-[calc(var(--scene-top-inset,0.75rem)+2.75rem)] z-30 flex flex-col items-center gap-1.5 px-4" data-testid="objective-toasts">
       {toasts.map((t) => (
         <p key={t.key} data-testid="objective-toast" data-tone={t.tone} className={`flex max-w-sm items-center gap-2 rounded-full border bg-slate-950/90 px-3 py-1.5 text-sm shadow-lg backdrop-blur-sm ${TONE[t.tone]}`}>
-          <span aria-hidden="true">{t.tone === 'lost' ? '✕' : t.tone === 'new' ? '✦' : '✓'}</span>
+          <span aria-hidden="true">{ICON[t.tone]}</span>
           {t.text}
         </p>
       ))}

@@ -31,7 +31,7 @@ const create = async (uid: string) => {
 }
 const turn = async (uid: string, adventureId: string, text: string, via?: unknown) =>
   takeTurn.run(req({ adventureId, text, orientation: ORIENTATION, expectedTurn: ((await db().doc(`adventures/${adventureId}`).get()).get('turn') as number | undefined) ?? 0, ...(via ? { via } : {}) }, uid))
-const record = async (id: string, n: number) => TurnRecordSchema.parse((await db().doc(`adventures/${id}/turns/${n}`).get()).data())
+const record = async (id: string, n: number | null) => TurnRecordSchema.parse((await db().doc(`adventures/${id}/turns/${n}`).get()).data())
 const characterDoc = async (id: string, charId: string): Promise<Character> => CharacterSchema.parse((await db().doc(`adventures/${id}/characters/${charId}`).get()).data())
 const contextOf = (r: TextRequest) => (r.messages[0]!.parts[0] as { text: string }).text
 const responseOf = (r: TextRequest) => (r.messages.at(-1)!.parts[0] as { functionResponse: { response: Record<string, unknown> } }).functionResponse.response

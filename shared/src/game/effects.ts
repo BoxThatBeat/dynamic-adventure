@@ -1,5 +1,4 @@
 import {
-  ACT_ADVANCE_MAX_HP_GAIN,
   AUTO_WOUNDED_VARIANT,
   BASE_VARIANT_KEY,
   HOTBAR_SIZE,
@@ -9,8 +8,8 @@ import {
   PACING,
 } from './balance'
 import { reject, type Ctx } from './context'
-import type { CallOutcome } from './events'
-import { guardItemRemoval, onActAdvanced, onAdventureEnded } from './objectives'
+import type { CallOutcome, EventOf, PlayerStat } from './events'
+import { guardItemRemoval, isItemProtected, onActAdvanced, onAdventureEnded } from './objectives'
 import { checkAdvanceAct } from './pacing'
 import { PLAYER_ID, type Act, type Character, type EndingOutcome, type Item } from './state'
 import { currentRoom, currentSpriteTarget, firstFreeSlot, hotbarIndexOf, itemIconRequest, variantEditsLeft } from './world'
@@ -128,22 +127,70 @@ export function removeFromHotbar(
   return item
 }
 
-/** Spend one use of a limited item; removes it at zero. Returns uses left (null = unlimited). */
+/**
+ * Spend one use of a limited item (consumables, and since M12 any item made single-use); removes
+ * it at zero ("is spent"). An item an open quest step needs (M11) is used without being spent.
+ * Returns uses left (null = unlimited).
+ */
 export function spendUse(ctx: Ctx, slot: number): number | null {
   const item = ctx.adv.player.hotbar[slot]
   if (!item || item.attributes.uses === null) return null
+  if (isItemProtected(ctx.adv, item.id)) return item.attributes.uses
   item.attributes.uses = Math.max(0, item.attributes.uses - 1)
   const left = item.attributes.uses
   if (left === 0) removeFromHotbar(ctx, slot, 'consumed')
   return left
 }
 
+// ---------------------------------------------------------------- the player's numbers (M12)
+
+type PlayerChangeKind = EventOf<'player_changed'>['kind']
+
+const STAT_WORDS: Record<PlayerStat, string> = { hp: 'health', maxHp: 'max health', gold: 'gold', might: 'might', agility: 'agility', wits: 'wits', armor: 'armour' }
+
+export function readPlayerStat(ctx: Ctx, stat: PlayerStat): number {
+  const p = ctx.adv.player
+  return stat === 'gold' ? p.gold : p.stats[stat]
+}
+
+/**
+ * The one way the engine changes the player's health, max health, gold or a stat (M12): sets the
+ * value and emits `player_changed` with the cause the player reads in a notice. No event when
+ * nothing changes. Returns the change applied. (The engine audits every call: engine.ts auditPlayer.)
+ */
+export function setPlayerStat(ctx: Ctx, stat: PlayerStat, after: number, cause: string, kind: PlayerChangeKind): number {
+  const p = ctx.adv.player
+  const before = readPlayerStat(ctx, stat)
+  const value = Math.round(after)
+  if (value === before) return 0
+  if (stat === 'gold') p.gold = value
+  else p.stats[stat] = value
+  const delta = value - before
+  const why = cause.trim() || 'the story'
+  ctx.emit({
+    type: 'player_changed',
+    summary: `${delta > 0 ? '+' : '−'}${Math.abs(delta)} ${STAT_WORDS[stat]}: ${why}.`,
+    stat,
+    before,
+    after: value,
+    delta,
+    cause: why,
+    kind,
+  })
+  return delta
+}
+
+/** Gold in or out (trades, rewards); never below zero. */
+export function changeGold(ctx: Ctx, delta: number, cause: string, kind: PlayerChangeKind): number {
+  return setPlayerStat(ctx, 'gold', Math.max(0, ctx.adv.player.gold + delta), cause, kind)
+}
+
 // ---------------------------------------------------------------- hp
 
-export function healPlayer(ctx: Ctx, amount: number, source: string): number {
+export function healPlayer(ctx: Ctx, amount: number, source: string, kind: PlayerChangeKind = 'healing'): number {
   const s = ctx.adv.player.stats
   const applied = Math.max(0, Math.min(amount, s.maxHp - s.hp))
-  s.hp += applied
+  setPlayerStat(ctx, 'hp', s.hp + applied, source, kind)
   ctx.emit({
     type: 'healed',
     summary: `${ctx.adv.player.name} recovers ${applied} HP from ${source} (${s.hp}/${s.maxHp}).`,
@@ -172,7 +219,7 @@ export function healCharacter(ctx: Ctx, c: Character, amount: number, source: st
 export function damagePlayer(ctx: Ctx, amount: number, cause: string, sourceId: string | null): void {
   const s = ctx.adv.player.stats
   const before = s.hp
-  s.hp = Math.max(0, before - Math.max(0, amount))
+  setPlayerStat(ctx, 'hp', Math.max(0, before - Math.max(0, amount)), cause, 'harm')
   ctx.emit({
     type: 'damaged',
     summary: `${ctx.adv.player.name} takes ${before - s.hp} damage from ${cause} (${s.hp}/${s.maxHp}).`,
@@ -380,7 +427,16 @@ export function playerDies(ctx: Ctx, cause: string, kind: 'died' | 'objective_lo
     return
   }
   const cp = ctx.adv.checkpoint ?? { roomId: ctx.adv.currentRoomId, previousRoomId: ctx.adv.previousRoomId, turn: ctx.adv.turn, playerHp: p.stats.maxHp }
-  p.stats.hp = Math.min(p.stats.maxHp, Math.max(cp.playerHp, Math.ceil(p.stats.maxHp / 2)))
+  const place = ctx.world.rooms[cp.roomId]?.name ?? 'the last safe place'
+  // Health as it was on entering the checkpoint room, and at least half (M12: announced; after a
+  // lost quest the player was not down, so this may also lower it).
+  setPlayerStat(
+    ctx,
+    'hp',
+    Math.min(p.stats.maxHp, Math.max(cp.playerHp, Math.ceil(p.stats.maxHp / 2))),
+    kind === 'objective_lost' ? `time turns back to ${place}` : `you wake in ${place}`,
+    'restore',
+  )
   ctx.adv.currentRoomId = cp.roomId
   ctx.adv.previousRoomId = cp.previousRoomId
   ctx.emit({
@@ -420,17 +476,16 @@ export function advanceAct(ctx: Ctx, reason: string, forced: boolean): void {
   const to = (from + 1) as Act
   ctx.adv.act = to
   ctx.adv.actStartedTurn = ctx.adv.turn
-  const s = ctx.adv.player.stats
-  s.maxHp += ACT_ADVANCE_MAX_HP_GAIN
-  s.hp = s.maxHp
+  // M12: an act change no longer raises max health or heals (that was the unexplained jump the
+  // owner saw); growth is earned in the story (improve_player).
   ctx.emit({
     type: 'act_advanced',
-    summary: `Act ${to} begins${forced ? ' (the story moves on)' : ''}: ${ctx.adv.outline.acts[to - 1]?.title ?? ''}. ${ctx.adv.player.name} is restored to ${s.maxHp} HP.`,
+    summary: `Act ${to} begins${forced ? ' (the story moves on)' : ''}: ${ctx.adv.outline.acts[to - 1]?.title ?? ''}.`,
     from,
     to,
     forced,
     reason,
-    maxHpGain: ACT_ADVANCE_MAX_HP_GAIN,
+    maxHpGain: 0,
   })
   onActAdvanced(ctx, from, forced)
   const before = ctx.adv.tension

@@ -19,8 +19,8 @@ interface Props {
   onAction: (action: ClientPlayerAction) => void
   /** Drop the hotbar selection (Attack goes back to the best weapon). */
   onClearWeapon?: () => void
-  /** The journal button (M11), at the end of the header. */
-  journal?: ReactNode
+  /** Look, Journal and You buttons (M11/M12), compact, at the end of the header. */
+  tools?: ReactNode
 }
 
 const big =
@@ -33,7 +33,7 @@ const big =
  * (healing), Flee. Every button is a direct `playerAction` (no storyteller call); typed text
  * still works as a creative combat action.
  */
-export function CombatControls({ combat, enemies, order, target, onTarget, weapon, healing, selectedHealing, busy, onAction, onClearWeapon, journal }: Props) {
+export function CombatControls({ combat, enemies, order, target, onTarget, weapon, healing, selectedHealing, busy, onAction, onClearWeapon, tools }: Props) {
   const [picking, setPicking] = useState(false)
   const useTarget = selectedHealing ?? (healing.length === 1 ? healing[0]! : null)
   const useLabel = useTarget ? `${consumeVerb(useTarget)} ${useTarget.name}` : 'Use item'
@@ -53,7 +53,7 @@ export function CombatControls({ combat, enemies, order, target, onTarget, weapo
         <span className={`font-semibold ${busy ? 'text-slate-300' : 'text-amber-200'}`} role="status">
           {busy ? 'Enemies act…' : 'Your turn'}
         </span>
-        {journal && <span className="ml-auto">{journal}</span>}
+        {tools && <span className="ml-auto flex items-center gap-1.5">{tools}</span>}
       </header>
 
       <ol className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px] text-slate-400" aria-label="Turn order">
