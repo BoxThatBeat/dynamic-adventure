@@ -46,13 +46,19 @@ export const BUBBLE_MARGIN = 8
 export const BUBBLE_GAP = 12
 const TAIL_INSET = 16
 
+/** Lines longer than this (characters) get a wider bubble, so the whole text stays short (M14). */
+export const LONG_LINE_CHARS = 140
+
 /**
  * Width for each of `count` open bubbles on a scene `sceneWidth` px wide: side by side when
- * possible, never narrower than 150 px or wider than 300 (phones) / 340 px.
+ * possible, never narrower than 150 px or wider than 300 (phones) / 340 px. M14: the whole line is
+ * always shown, so a single long line (over LONG_LINE_CHARS) may use the scene's width (phones)
+ * or 440 px, which keeps the bubble from growing too tall.
  */
-export function bubbleWidth(count: number, sceneWidth: number): number {
+export function bubbleWidth(count: number, sceneWidth: number, longestChars = 0): number {
   const n = Math.max(1, count)
-  const max = sceneWidth < 640 ? 300 : 340
+  const long = n === 1 && longestChars > LONG_LINE_CHARS
+  const max = sceneWidth < 640 ? (long ? sceneWidth : 300) : long ? 440 : 340
   const share = (sceneWidth - BUBBLE_MARGIN * (n + 1)) / n
   return Math.max(0, Math.min(Math.max(share, 150), max, sceneWidth - 2 * BUBBLE_MARGIN))
 }
@@ -116,14 +122,17 @@ export function placeBubbles(requests: readonly BubbleRequest[], bounds: BubbleB
   return placed.map((b, i) => withTail(b, requests[i]!))
 }
 
-/** How many bubbles are open at once; the rest show as name chips over their speakers. */
-export function maxOpenBubbles(sceneWidth: number): number {
-  return sceneWidth < 640 ? 2 : 3
+/**
+ * How many bubbles are open at once; any further speakers of the same entry show as name chips
+ * over their heads. M14: three on phones too (was two), so three characters speaking in one turn
+ * all show their words in full.
+ */
+export function maxOpenBubbles(_sceneWidth: number): number {
+  return 3
 }
 
-/** Which lines get a full bubble: the latest ones, plus the one the player opened or expanded. */
-export function openLines(lines: readonly SpeechLine[], max: number, pinned: string | null, expanded: string | null): Set<string> {
-  if (expanded && lines.some((l) => l.key === expanded)) return new Set([expanded])
+/** Which lines get a full bubble: the latest ones, plus the one the player opened. */
+export function openLines(lines: readonly SpeechLine[], max: number, pinned: string | null): Set<string> {
   const open = lines.slice(-max).map((l) => l.key)
   if (pinned && !open.includes(pinned) && lines.some((l) => l.key === pinned)) open.splice(0, 1, pinned)
   return new Set(open)

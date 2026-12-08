@@ -151,14 +151,15 @@ export function involvementOf(events: readonly ResolvedEvent[], direct: { to?: s
 }
 
 /**
- * Characters that should get a theme requested now: active, eligible, no theme yet, and dealt
- * with this turn (see the module comment). In stable order (first spawned first).
+ * Characters that should get a theme requested now: active, eligible, no current theme yet (none,
+ * or only one from before M14), and dealt with this turn (see the module comment). In stable order (first spawned first).
  */
 export function themeRequestCandidates(world: World, events: readonly ResolvedEvent[], direct: { to?: string | null; examined?: string | null } = {}): Character[] {
   const inv = involvementOf(events, direct)
   return Object.values(world.characters)
     .filter((c) => {
-      if (c.status !== 'active' || c.themeId) return false
+      // A theme from before M14 (a long loop) counts as none: the character gets a new one.
+      if (c.status !== 'active' || themeIsCurrent(c)) return false
       const rule = themeEligibility(c)
       if (!rule.eligible) return false
       if (rule.needsConversation) return inv.talk.has(c.id)
@@ -166,6 +167,20 @@ export function themeRequestCandidates(world: World, events: readonly ResolvedEv
       return inv.talk.has(c.id) || inv.fight.has(c.id)
     })
     .sort((a, b) => a.createdTurn - b.createdTurn || a.id.localeCompare(b.id))
+}
+
+// ---------------------------------------------------------------- theme versions (M14)
+
+/**
+ * Version of the theme pipeline (part of every theme's cache key). 1: M9's 30-second loops built
+ * mostly from the preset's style. 2 (M14): a ~3-second sting that plays once, built around the
+ * character (lead instrument, tempo and tonality picked per character) and trimmed server-side.
+ */
+export const THEME_PIPELINE_VERSION = 2
+
+/** The character's theme was made by the current pipeline (older ones are never played again). */
+export function themeIsCurrent(c: Pick<Character, 'themeId' | 'themeVersion'>): boolean {
+  return !!c.themeId && (c.themeVersion ?? 1) >= THEME_PIPELINE_VERSION
 }
 
 // ---------------------------------------------------------------- global theme cache

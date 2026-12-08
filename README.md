@@ -64,11 +64,27 @@ allow reads of your own adventures, shared assets/recipes and your own settings 
 
 6. Character themes (M9): when the player first deals with a named, recurring character (talks to, examines, trades with,
    fights; bosses as soon as they appear), the turn's transaction writes a `themes/{hash}` doc with status `pending`
-   (rule in `shared/src/music.ts`, caps in `functions/src/music/prepare.ts`). The `generateTheme` trigger asks Lyria for a
-   30 s instrumental clip, re-encodes it to a 64 kbit/s mono MP3 and stores it at `assets/themes/{hash}.mp3`. The hash
-   covers the prompt (role, mood, look, never the name) and the preset's music style, so themes are shared by everyone.
-   The client plays a theme on the music channel when the character is in the room (rules in
-   `src/lib/audio/themePlayer.ts`).
+   (rule in `shared/src/music.ts`, caps in `functions/src/music/prepare.ts`). The prompt is built around the character
+   (M14, `functions/src/music/prompt.ts`): personality, role, mood and stance towards the player pick a feel, and a hash
+   of the character picks the lead instrument, tempo, key feel and phrase shape from a wide palette; the preset only adds
+   a faint colour. The `generateTheme` trigger asks Lyria for an instrumental clip (Lyria 3 Clip always returns 30 s),
+   trims it server-side to a ~3 s sting from its first sound with a short fade-in and a clean fade-out, re-encodes it to a
+   64 kbit/s mono MP3 and stores only that at `assets/themes/{hash}.mp3`. The hash covers the prompt (never the name),
+   the preset's colour and the pipeline version (2 since M14), so themes are shared by everyone and old 30 s themes are
+   never reused. The client plays a character's sting **once**, never looped, when you meet them (again only at the next
+   meeting; rules in `src/lib/audio/themePlayer.ts`).
+
+7. Loading (M10, M14): a new scene is shown only once its pictures are decoded and its theme and first voice clip are
+   settled (`src/hooks/useSceneGate.ts`, 90 s safety timeout); everything drawn from the adventure (fight controls,
+   header, hotbar, journal, the ending) follows the scene on screen, not the live data. A new adventure's loading screen
+   shows the title and opening text to read, then a **Start playing** button once the first scene is ready. With
+   character voices on, a speech bubble appears when its voice starts (or at once if the clip fails, is refused or takes
+   over 6 s).
+
+8. Deploys (M14): `index.html` and the app's routes are served `no-cache`, `assets/*` (hashed file names) for a year as
+   immutable. A tab opened before a deploy that asks for a chunk the new deploy no longer has reloads itself once
+   (`src/lib/chunkReload.ts`, guarded by a sessionStorage timestamp for 60 s); if that does not help, a "A new version is
+   ready" screen offers Reload.
 
 Player settings (sound, display, play, optional pictures) live at `users/{uid}/private/settings`, are read by the client
 with a listener and written only through the `updateSettings` callable, which validates them with zod (unknown keys
@@ -123,8 +139,8 @@ The demo storyteller recognises keywords so every feature can be reached without
 | `... and find ...`, `storyteller, ...`, `skip to the ...`, `make me ...` | a rejected input (M12): the toast, nothing saved, no turn used |
 
 Spoken lines play as short beeps (one per word, pitch from the voice name) once you have tapped anything on the page.
-`trade` brings Pedlar Quill (a merchant, so he always gets a theme): his tune starts a second or two later, plays twice and
-fades; walk away and back to hear it again.
+`trade` brings Pedlar Quill (a merchant, so he always gets a theme): his short sting starts a second or two later and
+plays once; walk away and back to hear it again.
 
 ## Access control (guest list)
 
@@ -251,11 +267,12 @@ re-run against long-running emulators. Specs in `e2e/` (shared helpers in `e2e/f
 | `turns.spec.ts` | typed turn: pending state, log entry, input cleared, "Saved" then "Auto-saved", Enter to send, reload restores log/room/turn, hide/show log; offline banner and recovery; the server rate limit's message and Retry |
 | `scene.spec.ts` | background and sprite pictures from Storage; the phone rotated to landscape asks for and shows the landscape picture; speech bubbles from two speakers, Reply (addressee chip, "To …" in the log), dismiss, character card Examine; hidden hotspots via Look, hover (desktop) and tap-twice (phone) |
 | `items.spec.ts` | pick up, inspect (item panel), use on the hidden lever with a dice card, combine two items, drop with Keep/Drop confirmation, state after reload |
+| `loading.spec.ts` | M10/M14: an in-page probe checks nothing appears before its scene is whole: the opening text on the loading screen and Start playing, a new room, a character arriving, a fight (controls only with the enemy drawn), a speech bubble no earlier than its voice |
 | `combat.spec.ts` | a fight: Defend, drink the tonic, Attack until victory, take the loot; dying to the Pit Champion, "You fell", Get up, not shown again after reload; a burnt room and an armoured character still look that way after leaving, returning and reloading |
 | `objectives.spec.ts` | the main quest shown once after the loading screen, the journal (open/close, ticks, warning, focus back), a quest toast, a quest item without Drop/Combine, one player health bar in and out of a fight, no tension display; losing the main quest: "The quest is lost", a life spent, then the defeat ending "Your quest was lost for good." (`E2E_SHOTS_DIR=<dir>` keeps screenshots of the journal and the HUD) |
 | `player.spec.ts` | M12: the name field and its dice on the new-adventure screen, a typed name used in the game; gold and lives left of the health bar, Look / Journal / You together; the player view (every number with its explanation); a rejected input (exact toast, no entry, text kept); earned growth (violet toast, notice, new value); buying names price and seller (`E2E_SHOTS_DIR=<dir>` keeps screenshots of the header and the player view) |
 | `ending.spec.ts` | play to the victory ending, end screen with stats and the completed quests, postcard downloaded in both shapes (PNG checked: 1080×1920 and 1920×1080), read-only finished story, Finished badge, View ending, postcard from the saves screen |
-| `audio.spec.ts` | voices: clip made (`speakLine`) and played after the first gesture, bubble play/stop, the off switch stops requests; themes: start on meeting Pedlar Quill, duck under a voice, play twice and stop, replay on the next meeting, off switch, nothing before the first tap after a reload, pause in the background |
+| `audio.spec.ts` | voices: clip made (`speakLine`) and played after the first gesture, bubble play/stop, the off switch stops requests; themes: a short sting on meeting Pedlar Quill, played once (never looped, under 3.5 s, not repeated in the same meeting), again on the next meeting, off switch, nothing before the first tap after a reload, pause in the background |
 | `settings.spec.ts` | every setting saved to the account (checked after a reload with local storage cleared) and its effect in the game: text size, reduced motion, panel opacity, dice, no tension switch (M11), outlined hotspots, drop without asking, default world, no redraw with room/character changes off, volumes, mute, narration, background pause; Reset to defaults |
 
 A test also fails on any uncaught page error or unexpected console error.
@@ -322,7 +339,8 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Theme retries | `limits.ts` `MAX_THEME_ATTEMPTS`, `THEME_RETRY_COOLDOWN_MS`, `THEME_CLAIM_TTL_MS` | 3 attempts, 6 h cooldown, 6 min stuck claim |
 | Who gets a theme | `shared/src/music.ts` `themeEligibility`, `GENERIC_NAME_WORDS` | bosses, merchants; named npcs/allies; named enemies who talked |
 | Music style per preset | `functions/src/game/prompts.ts` `musicStyle` | folk-orchestral, retro synth, 1940s noir jazz, eerie chamber |
-| Theme playback (plays, fades, ducking, priority) | `src/lib/audio/themePlayer.ts` constants | 2 plays, 1.5 s fades, voices duck music to 30 % |
+| Theme playback (once, fades, ducking, priority) | `src/lib/audio/themePlayer.ts` constants | once per meeting, never looped (M14), 60 ms fade-in, 0.4 s fade at the end, cut off at 3.6 s, voices duck music to 30 % |
+| Theme length and trim | `functions/src/config/models.ts` `MUSIC_OUTPUT` | 3 s from the first sound, 12 ms fade-in, 0.7 s fade-out, 64 kbit/s mono |
 | Default player settings | `shared/src/settings.ts` `DEFAULT_SETTINGS` | themes on (50 %), character voices on, narration off, not muted, pause in background, everything else as before M9 |
 | Hosting headers / CSP | `firebase.json` | see [CSP](#content-security-policy) |
 
@@ -364,7 +382,7 @@ List prices from https://aistudio.google.com/docs/pricing, checked 2026-12-06. N
 | Picture edit (scar, wound, armour, new look; adds the input image) | ~$0.035 |
 | Spoken line (Flash-Lite TTS, 25 audio tokens/s at $6.00/1M until 2026-12-31) | typical 3–6 s line $0.0005–0.001; 10 s ≈ $0.0015 |
 | Spoken line from 2027-01-01 ($12.00/1M audio tokens) | double: 10 s ≈ $0.003 |
-| Character theme (Lyria 3 Clip, one 30 s clip per request) | $0.04; **no free tier** |
+| Character theme (Lyria 3 Clip, one 30 s clip per request, trimmed to 3 s before storing) | $0.04; **no free tier** |
 | Cached picture, line or theme (anyone already made it) | free |
 
 - A new adventure usually needs 3–6 pictures; each new room adds 1, each drawn scar or new look 1 (scars twice if you
@@ -463,8 +481,9 @@ errors after each step.
    hotspot positions on the picture, and character sprites (are the chroma edges clean?).
 4. Tap the screen once, then listen when a character speaks. **Checks TTS**: does the voice fit the character, is the
    style followed, does the next line follow without a gap? Open the speaker menu and turn voices off and on.
-5. Talk to a named character (a merchant or anyone with a real name). Within ~30 s their theme should fade in, play
-   twice and fade out; a voice line should duck it. Walk away and come back: it plays again. **Checks Lyria** (request
+5. Talk to a named character (a merchant or anyone with a real name). Within ~30 s their theme should play once, a
+   sting of about 3 s that starts at once and fades cleanly (M14). Walk away and come back: it plays again. Two
+   different characters should sound clearly different. **Checks Lyria** (request
    shape, MP3 decode and re-encode): look for `themes/{id}` turning `ready` in Firestore and `generateTheme` errors in the
    logs. Listen: instrumental, no vocals, fits the preset?
 6. Pick up an item, use it on a hotspot, combine two items. Start a fight and finish it. Burn something (room scar).
@@ -514,7 +533,8 @@ billed key. Details and timings: `.planning/NOTES-FOR-USER.md`, "Real-model smok
 - **Cost per picture**: usage showed more output and thinking tokens than the pricing page's 1120 per 1K picture;
   check the first bill. In the emulator a new adventure's background and four icons took about 70 s to all appear
   (about one picture's time each, so they ran one after another); check in production whether they run in parallel.
-- Theme loops by ear (the listening model called the clip's ending abrupt), voices by ear (the low/high pitch tags in
+- Themes by ear (M14: the 3 s sting is cut from Lyria's 30 s clip at its first sound; check it starts on a musical
+  phrase and the fade is clean), voices by ear (the low/high pitch tags in
   `shared/src/game/voices.ts`), preview rate limits for Lyria, and the Interactions API storing requests server-side by
   default. The Gemini API terms say users must be 18+ and apps must not be directed at under-18s; that applies to the
   whole game.

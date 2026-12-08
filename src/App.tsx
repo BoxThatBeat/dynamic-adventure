@@ -1,9 +1,10 @@
-import { lazy, Suspense } from 'react'
+import { Suspense } from 'react'
 import { AccessGate } from './access/AccessGate'
 import { AuthGate } from './auth/AuthGate'
 import { useAuth } from './auth/authContext'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { OfflineBanner } from './components/OfflineBanner'
+import { lazyWithReload } from './lib/chunkReload'
 import { Spinner } from './components/Spinner'
 import { useRoute } from './lib/route'
 import { AudioBridge } from './settings/AudioBridge'
@@ -12,10 +13,11 @@ import { SettingsProvider } from './settings/SettingsProvider'
 import { SavesScreen } from './screens/SavesScreen'
 
 // Code-split (M8): the game screen (scene, combat, postcards) and the new-game form load on demand,
-// so the saves screen (the signed-in home) starts fast on a phone.
-const GameScreen = lazy(() => import('./screens/GameScreen').then((m) => ({ default: m.GameScreen })))
-const NewGameScreen = lazy(() => import('./screens/NewGameScreen').then((m) => ({ default: m.NewGameScreen })))
-const SettingsScreen = lazy(() => import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })))
+// so the saves screen (the signed-in home) starts fast on a phone. M14: a chunk that a newer deploy
+// removed reloads the page once (lib/chunkReload.ts).
+const GameScreen = lazyWithReload(() => import('./screens/GameScreen').then((m) => ({ default: m.GameScreen })))
+const NewGameScreen = lazyWithReload(() => import('./screens/NewGameScreen').then((m) => ({ default: m.NewGameScreen })))
+const SettingsScreen = lazyWithReload(() => import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })))
 
 function Loading() {
   return (

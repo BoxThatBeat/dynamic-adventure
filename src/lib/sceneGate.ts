@@ -1,4 +1,4 @@
-import { spokenLines, type Character, type Item, type Orientation, type Room, type SpeakLineRequest, type TurnRecord } from '@adventure/shared'
+import { spokenLines, themeIsCurrent, type Character, type Item, type Orientation, type Room, type SpeakLineRequest, type TurnRecord } from '@adventure/shared'
 import type { AssetView } from '../hooks/useAsset'
 import { spriteChain } from './combat'
 import type { DecodeState } from './preload'
@@ -103,7 +103,7 @@ export function scenePictures(room: Room, characters: readonly Character[], orie
 
 /** Theme ids the scene waits for: present characters whose theme is still being made (stored URL: nothing to wait for). */
 export function pendingThemeIds(room: Room, characters: readonly Character[]): string[] {
-  return standingCharacters(room, characters).flatMap((c) => (c.status === 'active' && c.themeId && !c.themeSongUrl ? [c.themeId] : []))
+  return standingCharacters(room, characters).flatMap((c) => (c.status === 'active' && themeIsCurrent(c) && !c.themeSongUrl ? [c.themeId!] : []))
 }
 
 /**

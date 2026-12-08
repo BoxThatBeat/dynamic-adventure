@@ -12,10 +12,11 @@ import {
   type Character,
   type TurnVia,
 } from '@adventure/shared'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { craftItems, ensureOrientation, playerAction, takeTurn } from '../api'
 import { LoadingScreen } from '../components/LoadingScreen'
-import { NEW_GAME_WRITTEN, isNewAdventure } from '../lib/newGame'
+import { NEW_GAME_WRITTEN, forgetNewAdventure, isNewAdventure } from '../lib/newGame'
+import { lazyWithReload } from '../lib/chunkReload'
 import { Spinner } from '../components/Spinner'
 import { CombatControls } from '../components/combat/CombatControls'
 import { DeathScreen, FightOverCard } from '../components/combat/CombatOutcome'
@@ -60,9 +61,10 @@ import { useSettings } from '../settings/settingsContext'
 const ROOM_NAME_CHIP_PX = 40
 
 // The end screen and postcard (canvas drawing) load only when an adventure has ended (M8 code-split).
-const EndingFlow = lazy(() => import('../components/ending/EndingFlow').then((m) => ({ default: m.EndingFlow })))
+const EndingFlow = lazyWithReload(() => import('../components/ending/EndingFlow').then((m) => ({ default: m.EndingFlow })))
 
 const LOG_PREF_KEY = 'fyoa.logOpen'
+const NO_CHARACTERS: Character[] = []
 /** Matches the server's TURN_LOCK_TTL_MS: an older lock is abandoned and no longer blocks input. */
 const TURN_LOCK_TTL_MS = 150_000
 /** Event-handler timestamps (kept out of render). */
@@ -93,15 +95,28 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const [notice, setNotice] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const [logOpen, setLogOpen] = useState(() => localStorage.getItem(LOG_PREF_KEY) !== 'false')
-  const { adventure } = live
+  const liveAdventure = live.adventure
   // M10 scene gate: a new room (or a change of who is in it) appears only once its pictures, the
   // opening line's voice and the theme of whoever is present have settled; until then the old
   // scene stays under a veil with inputs off. The first scene waits behind the loading screen.
   const [openedFresh] = useState(() => ({ at: Date.now() }))
   const [createdHere] = useState(() => isNewAdventure(adventureId))
-  const readOpening = !!adventure && adventure.logSeq === 1 && openedFresh.at - adventure.updatedAtMs < 120_000
-  const gate = useSceneGate({ adventureId, live, orientation, readOpening })
-  const { room, characters, fallen, turns } = gate
+  const readOpening = !!liveAdventure && liveAdventure.logSeq === 1 && openedFresh.at - liveAdventure.updatedAtMs < 120_000
+  // M14: a brand-new adventure's loading screen shows the title and the opening to read while the
+  // pictures are drawn; when it was just made in this tab, the game appears when the player taps
+  // "Start playing" (so nobody is pulled away mid-sentence). Any reopening (reload, the saves list,
+  // back from settings) appears by itself, as before.
+  const freshStart = createdHere || readOpening
+  const [started, setStarted] = useState(false)
+  const awaitStart = createdHere && !started
+  const start = useCallback(() => {
+    forgetNewAdventure(adventureId)
+    setStarted(true)
+  }, [adventureId])
+  const gate = useSceneGate({ adventureId, live, orientation, readOpening, holdFirst: awaitStart })
+  // M14: everything drawn follows the scene on screen, the adventure too: while the next scene is
+  // held back, its fight, numbers, items and ending are held back with it.
+  const { adventure, room, characters, fallen, turns } = gate
   const now = useNow(5000)
   const { settings } = useSettings()
   const outlineHotspots = settings.display.hotspots === 'outlined'
@@ -164,13 +179,16 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
     roomId: room?.id ?? null,
     readOpening,
   })
+  // M14: with voices on, a bubble appears the moment its voice starts (or at once if it cannot).
+  const bubbles = useMemo(() => speech.filter((l) => !voice.waiting(l)), [speech, voice])
   // The loading screen's bar only moves forward (more things to wait for can turn up as data arrives).
   const [loadingProgress, setLoadingProgress] = useState(0)
   if (!gate.revealed && gate.progress > loadingProgress) setLoadingProgress(gate.progress)
 
   // M9 character themes: who is here, whose theme is ready, fights, the end of the story.
   const fighting = useMemo(() => (combat ? new Set(enemies.map((e) => e.id)) : null), [combat, enemies])
-  const theme = useThemeMusic({ characters, turns, fighting, ended: adventure?.status === 'ended' })
+  // Nothing plays behind the loading screen (M14): the theme player meets nobody until the reveal.
+  const theme = useThemeMusic({ characters: gate.revealed ? characters : NO_CHARACTERS, turns, fighting, ended: adventure?.status === 'ended' })
 
   // M11 objectives: the journal, quest toasts for entries that arrive while playing, the main
   // quest shown once on a new adventure's first scene, and the hotbar items a quest needs.
@@ -211,10 +229,11 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
   const missingVariant = variant === null
   const missingIds = !!variant && (!variant.assetId || variant.scars.some((s) => !s.assetId) || live.characters.some((c) => !c.sprite.assetId))
   const needsImages = missingVariant || missingIds
+  const liveStatus = liveAdventure?.status
   useEffect(() => {
-    if (!needsImages || adventure?.status !== 'active') return
+    if (!needsImages || liveStatus !== 'active') return
     ensureOrientation({ adventureId, orientation }).catch((err) => console.warn('ensureOrientation failed', err))
-  }, [adventureId, orientation, needsImages, liveRoom?.id, adventure?.status])
+  }, [adventureId, orientation, needsImages, liveRoom?.id, liveStatus])
 
   async function submitTurn(input: string, via?: TurnVia) {
     if (!adventure) return
@@ -320,17 +339,20 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
     }
   }
 
-  if (live.status === 'loading' || (live.status === 'ready' && adventure && !gate.revealed)) {
+  if (live.status === 'loading' || (live.status === 'ready' && liveAdventure && !gate.revealed)) {
     // One loading screen until the first scene is complete (M10): the room, its characters, the
-    // starting items' icons and, for a brand-new adventure, the opening voice and theme.
-    const fresh = createdHere || readOpening
+    // starting items' icons and, for a brand-new adventure, the opening voice and theme. A new
+    // adventure's screen carries its opening to read meanwhile (M14).
+    const opening = freshStart ? (live.turns.find((t) => t.n === 0)?.narration.trim() ?? '') : ''
     return (
       <LoadingScreen
-        preset={adventure?.preset ?? null}
-        title={adventure?.title ?? null}
-        stage={fresh ? 'Painting the first scene…' : 'Opening your adventure…'}
+        preset={liveAdventure?.preset ?? null}
+        title={liveAdventure?.title ?? null}
+        intro={opening || null}
+        stage={freshStart ? (gate.firstReady ? 'The first scene is ready.' : 'Painting the first scene…') : 'Opening your adventure…'}
         // A new adventure continues the bar of the "writing your story" screen (NewGameScreen).
-        progress={fresh ? NEW_GAME_WRITTEN + (1 - NEW_GAME_WRITTEN) * loadingProgress : loadingProgress}
+        progress={freshStart ? NEW_GAME_WRITTEN + (1 - NEW_GAME_WRITTEN) * loadingProgress : loadingProgress}
+        onStart={awaitStart && gate.firstReady ? start : undefined}
       />
     )
   }
@@ -484,7 +506,7 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
           {!ended && (
             <SpeechBubbles
               headLift={combat ? HP_PLATE_LIFT : 0}
-              lines={speech}
+              lines={bubbles}
               slotOf={slotOf}
               insets={insets}
               onReply={talkTo}
@@ -702,10 +724,23 @@ export function GameScreen({ adventureId, openPostcard = false }: { adventureId:
       {journalOpen && journal && !ended && <JournalSheet view={journal} onClose={closeJournal} />}
       {playerOpen && !ended && <PlayerSheet adventure={adventure} onClose={closePlayer} />}
       {ended && (
-        <Suspense fallback={null}>
+        // M14: a veil (not nothing) while the end screen's code loads: the final scene is never left
+        // looking playable for a moment before the ending opens.
+        <Suspense fallback={endView === 'ending' ? <EndingLoading /> : null}>
           <EndingFlow adventureId={adventureId} adventure={adventure} turns={turns} view={endView} onView={setEndView} />
         </Suspense>
       )}
+    </div>
+  )
+}
+
+/** The end screen's chunk is loading (same look as EndingFlow's own veil, which lives in that chunk). */
+function EndingLoading() {
+  return (
+    <div data-testid="ending-veil" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px]">
+      <p role="status" className="flex items-center gap-2 rounded-full bg-slate-950/80 px-4 py-2 text-sm text-slate-200 shadow">
+        <Spinner className="h-4 w-4" /> The story draws to a close…
+      </p>
     </div>
   )
 }

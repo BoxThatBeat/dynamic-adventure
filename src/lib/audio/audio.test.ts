@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AudioEngine, type MediaLike } from './engine'
-import { SpeechQueue, type ClipLookup, type SpeechItem } from './speechQueue'
+import { CLIP_START_TIMEOUT_MS, HOLD_MAX_MS, SpeechQueue, type ClipLookup, type SpeechItem } from './speechQueue'
 
 class FakeMedia implements MediaLike {
   src = ''
@@ -99,20 +99,23 @@ describe('AudioEngine', () => {
   })
 })
 
-/** Output that "plays" until told to finish. */
+/** Output that "plays" until told to finish; `start()` reports the clip as really started. */
 function fakeOutput() {
   const played: string[] = []
-  let finish: ((r: 'ended' | 'stopped') => void) | null = null
+  let finish: ((r: 'ended' | 'stopped' | 'error') => void) | null = null
+  let onStart: (() => void) | undefined
   return {
     played,
     output: {
-      play: (url: string) => {
+      play: (url: string, started?: () => void) => {
         played.push(url)
-        return new Promise<'ended' | 'stopped'>((r) => (finish = r))
+        onStart = started
+        return new Promise<'ended' | 'stopped' | 'error'>((r) => (finish = r))
       },
       stop: () => finish?.('stopped'),
     },
-    end: () => finish?.('ended'),
+    start: () => onStart?.(),
+    end: (r: 'ended' | 'stopped' | 'error' = 'ended') => finish?.(r),
   }
 }
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -188,6 +191,111 @@ describe('SpeechQueue', () => {
     q.retain((k) => Number(k.split(':')[0]) >= 4)
     await flush()
     expect(out.played).toEqual(['3:a.mp3', '4:c.mp3'])
+  })
+})
+
+describe('SpeechQueue reveals (M14: a bubble appears with its voice)', () => {
+  it('a line is revealed when its clip really starts, not when it is queued or fetched', async () => {
+    const out = fakeOutput()
+    const revealed: string[] = []
+    const q = new SpeechQueue(out.output, { onReveal: (k) => revealed.push(k) })
+    q.enqueue([item('1:a'), item('1:b')])
+    expect(q.waiting).toEqual(['1:a', '1:b'])
+    await flush()
+    expect(out.played).toEqual(['1:a.mp3'])
+    expect(revealed).toEqual([]) // fetched and asked to play, not started yet
+    out.start()
+    expect(revealed).toEqual(['1:a'])
+    out.end()
+    await flush()
+    expect(revealed).toEqual(['1:a']) // the second waits for its own voice
+    out.start()
+    expect(revealed).toEqual(['1:a', '1:b'])
+    expect(q.waiting).toEqual([])
+  })
+
+  it('never loses a line: no clip, a refused or failed play, the limit, stop and retain all reveal', async () => {
+    const out = fakeOutput()
+    const revealed: string[] = []
+    const q = new SpeechQueue(out.output, { onReveal: (k) => revealed.push(k) })
+    q.enqueue([item('1:a', { kind: 'none' }), item('1:b'), item('1:c')])
+    await flush()
+    expect(revealed).toEqual(['1:a'])
+    out.end('stopped') // autoplay refused before a gesture: the engine resolves 'stopped' at once
+    await flush()
+    expect(revealed).toEqual(['1:a', '1:b'])
+    out.end('error')
+    await flush()
+    expect(revealed).toEqual(['1:a', '1:b', '1:c'])
+
+    q.enqueue([item('2:a'), item('2:b'), item('3:c')])
+    await flush()
+    q.retain((k) => Number(k.split(':')[0]) >= 3)
+    expect(revealed).toEqual(expect.arrayContaining(['2:a', '2:b']))
+    q.stop()
+    expect(revealed).toEqual(expect.arrayContaining(['3:c']))
+    expect(q.waiting).toEqual([])
+
+    const limited: string[] = []
+    const q2 = new SpeechQueue(fakeOutput().output, { onReveal: (k) => limited.push(k) })
+    q2.enqueue([item('4:a', { kind: 'limit', resetsAtMs: null }), item('4:b')])
+    await flush()
+    expect(limited.sort()).toEqual(['4:a', '4:b'])
+  })
+
+  it('a clip that does not start in time, or a line stuck in the queue, is revealed anyway', async () => {
+    vi.useFakeTimers()
+    try {
+      const out = fakeOutput()
+      const revealed: string[] = []
+      const q = new SpeechQueue(out.output, { onReveal: (k) => revealed.push(k) })
+      q.enqueue([{ key: '1:a', resolve: () => new Promise<ClipLookup>(() => {}) }, item('1:b')])
+      await vi.advanceTimersByTimeAsync(CLIP_START_TIMEOUT_MS - 1)
+      expect(revealed).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(revealed).toEqual(['1:a']) // its fetch never answered
+      await vi.advanceTimersByTimeAsync(HOLD_MAX_MS)
+      expect(revealed).toEqual(['1:a', '1:b']) // waiting behind it for too long
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('confirm() releases keys the queue is not holding (already playing), and only those', async () => {
+    const out = fakeOutput()
+    const revealed: string[] = []
+    const q = new SpeechQueue(out.output, { onReveal: (k) => revealed.push(k) })
+    q.enqueue([item('1:a'), item('1:b')])
+    await flush()
+    out.start()
+    expect(revealed).toEqual(['1:a'])
+    revealed.length = 0
+    q.enqueue([item('1:a'), item('1:b')]) // both duplicates: 1:a is playing, 1:b still waits
+    q.confirm(['1:a', '1:b'])
+    expect(revealed).toEqual(['1:a'])
+  })
+})
+
+describe('AudioEngine start signal (M14)', () => {
+  it('onStart fires when playback really starts; never when it is refused or fails', async () => {
+    const { e, media } = engine()
+    const before = vi.fn<() => void>()
+    await expect(e.channel('speech').play('a.mp3', { onStart: before })).resolves.toBe('stopped') // no gesture yet
+    expect(before).not.toHaveBeenCalled()
+    e.unlock()
+    const started = vi.fn<() => void>()
+    const done = e.channel('speech').play('b.mp3', { onStart: started })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(started).toHaveBeenCalledTimes(1)
+    expect(media[0]!.loop).toBe(false)
+    media[0]!.fire('ended')
+    await expect(done).resolves.toBe('ended')
+
+    const refused = vi.fn<() => void>()
+    media[0]!.play = () => Promise.reject(new Error('NotAllowedError'))
+    await expect(e.channel('speech').play('c.mp3', { onStart: refused })).resolves.toBe('error')
+    expect(refused).not.toHaveBeenCalled()
   })
 })
 

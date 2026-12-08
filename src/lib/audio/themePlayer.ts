@@ -8,9 +8,10 @@ import type { PlayOptions, PlayResult } from './engine'
  *  - A *meeting* is a stretch of time in which a character is in the player's room. Entering a
  *    room where they are, or them arriving, starts one; them leaving or the player moving on ends
  *    it. Meeting the same character again (another room, another session) is a new meeting.
- *  - At the start of a meeting their theme fades in (THEME_FADE_IN_MS) and plays through
- *    THEME_PLAYS times, fading out over the last THEME_END_FADE_MS, then the room stays quiet
- *    until the cast changes: no endless 30-second loop.
+ *  - At the start of a meeting their theme plays ONCE (M14): a ~3-second sting, trimmed and faded
+ *    by the server, with a tiny fade-in against clicks. It never loops or repeats; the room then
+ *    stays quiet until the cast changes. Anything longer (a theme stored before M14, a damaged
+ *    file) is faded out at THEME_MAX_MS whatever the file says.
  *  - If the theme is still being generated at the first meeting, it starts when it is ready,
  *    as long as they are still there and the room has not already had its theme.
  *  - One track at a time. Several themed characters present: the highest priority plays
@@ -18,6 +19,8 @@ import type { PlayOptions, PlayResult } from './engine'
  *    met first. A playing theme is not interrupted by a newcomer unless the newcomer outranks it
  *    by PREEMPT_MARGIN (a boss walking in); the old theme fades out first.
  *  - When the character leaves or the player moves on, the theme fades out (THEME_FADE_OUT_MS).
+ *    The meeting itself ends only after MEETING_GRACE_MS away (M14): a blip in the live data never
+ *    replays a theme.
  *  - Fights: only themes of characters in the fight may play (the caller filters candidates);
  *    a friendly character's theme fades out when a fight starts and is not replayed afterwards.
  *  - Voices duck the music to DUCK_LEVEL while a line is read, and restore it after.
@@ -27,11 +30,19 @@ import type { PlayOptions, PlayResult } from './engine'
  *    resumed when it comes back).
  */
 
-export const THEME_FADE_IN_MS = 1500
-export const THEME_FADE_OUT_MS = 1500
-export const THEME_END_FADE_MS = 3000
-export const THEME_DISABLE_FADE_MS = 600
-export const THEME_PLAYS = 2
+/** A sting starts at once: only a few ms of ramp against a click (the file is faded in too). */
+export const THEME_FADE_IN_MS = 60
+export const THEME_FADE_OUT_MS = 800
+/** Extra fade over a clip's last moments (the server already fades the sting out). */
+export const THEME_END_FADE_MS = 400
+export const THEME_DISABLE_FADE_MS = 400
+/** The longest a theme may sound (ms): a sting is ~3 s; anything longer is faded out here. */
+export const THEME_MAX_MS = 3_600
+/**
+ * A character must be gone this long for their meeting to end (ms). Real comings and goings take a
+ * turn (seconds); shorter gaps are blips in the live data and must not replay a theme.
+ */
+export const MEETING_GRACE_MS = 600
 export const DUCK_LEVEL = 0.3
 export const PREEMPT_MARGIN = 2
 
@@ -73,6 +84,7 @@ export interface ThemeScene {
 
 export interface ThemeSnapshot {
   playing: string | null
+  /** Themes started so far (M14: each meeting plays at most one, once). */
   plays: number
   heard: string[]
   ducked: boolean
@@ -82,8 +94,11 @@ type Timers = { setTimeout: (fn: () => void, ms: number) => unknown; clearTimeou
 
 export class ThemePlayer {
   private scene: ThemeScene = { present: [], candidates: [], enabled: false }
-  private current: { id: string; url: string; priority: number; plays: number } | null = null
+  private current: { id: string; url: string; priority: number } | null = null
+  private maxTimer: unknown = null
   private heard = new Set<string>()
+  /** When a heard character was last seen leaving (their meeting ends MEETING_GRACE_MS later). */
+  private leftAt = new Map<string, number>()
   private token = 0
   private wasUnlocked: boolean
   private ducked = false
@@ -121,8 +136,11 @@ export class ThemePlayer {
   }
 
   snapshot(): ThemeSnapshot {
-    return { playing: this.current?.id ?? null, plays: this.current?.plays ?? 0, heard: [...this.heard], ducked: this.ducked }
+    return { playing: this.current?.id ?? null, plays: this.plays, heard: [...this.heard], ducked: this.ducked }
   }
+
+  /** Themes started since this player was made (tests and the emulator test hook). */
+  private plays = 0
 
   /** Notified whenever what is playing changes (for UI / test hooks). */
   subscribe(listener: () => void): () => void {
@@ -136,6 +154,7 @@ export class ThemePlayer {
     this.unsubscribe = null
     if (this.waitTimer) this.timers.clearTimeout(this.waitTimer)
     this.waitTimer = null
+    this.clearMaxTimer()
     if (this.ducked) {
       this.ducked = false
       this.emit()
@@ -164,13 +183,28 @@ export class ThemePlayer {
   private tick(): void {
     const { present, candidates, enabled } = this.scene
     const here = new Set(present)
-    // A meeting ends when the character is no longer here: the next one plays again.
-    for (const id of [...this.heard]) if (!here.has(id)) this.heard.delete(id)
+    // A meeting ends when the character has been gone for MEETING_GRACE_MS: the next one plays
+    // again. (M14: a gone-and-back blip of the live data within the grace is the same meeting, so
+    // it never replays a theme.)
+    const now = this.now()
+    for (const id of [...this.leftAt.keys()]) if (here.has(id)) this.leftAt.delete(id)
+    for (const id of [...this.heard]) {
+      if (here.has(id)) continue
+      const left = this.leftAt.get(id)
+      if (left === undefined) {
+        this.leftAt.set(id, now)
+        this.timers.setTimeout(() => this.tick(), MEETING_GRACE_MS)
+      } else if (now - left >= MEETING_GRACE_MS) {
+        this.heard.delete(id)
+        this.leftAt.delete(id)
+      }
+    }
 
     const cur = this.current
     if (cur) {
       if (!enabled) return this.stopCurrent(THEME_DISABLE_FADE_MS, false)
-      if (!here.has(cur.id)) return this.stopCurrent(THEME_FADE_OUT_MS, false, true)
+      // Leaving ends the sting (it counts as heard for this meeting, see the grace above).
+      if (!here.has(cur.id)) return this.stopCurrent(THEME_FADE_OUT_MS, true, true)
       const still = candidates.find((c) => c.characterId === cur.id)
       if (!still) return this.stopCurrent(THEME_FADE_OUT_MS, true, true)
       const best = this.best()
@@ -200,35 +234,37 @@ export class ThemePlayer {
   }
 
   private start(c: ThemeCandidate): void {
-    this.current = { id: c.characterId, url: c.url!, priority: c.priority, plays: 1 }
-    this.playOnce()
-    this.emit()
-  }
-
-  private playOnce(): void {
-    const cur = this.current!
+    this.current = { id: c.characterId, url: c.url!, priority: c.priority }
+    this.plays++
+    const cur = this.current
     const token = ++this.token
-    const last = cur.plays >= THEME_PLAYS
-    const opts: PlayOptions = { ...(cur.plays === 1 && { fadeInMs: THEME_FADE_IN_MS }), ...(last && { fadeOutAtEndMs: THEME_END_FADE_MS }) }
+    // A sting is short; anything still sounding after THEME_MAX_MS (an old 30 s theme, a damaged
+    // file) fades out here and counts as heard.
+    this.clearMaxTimer()
+    this.maxTimer = this.timers.setTimeout(() => {
+      this.maxTimer = null
+      if (token === this.token && this.current === cur) this.stopCurrent(THEME_FADE_OUT_MS, true, true)
+    }, THEME_MAX_MS)
     void this.engine
       .channel('music')
-      .play(cur.url, opts)
-      .then((result) => {
-        if (token !== this.token || this.current?.id !== cur.id) return
-        if (result === 'ended' && cur.plays < THEME_PLAYS) {
-          cur.plays++
-          this.playOnce()
-          this.emit()
-          return
-        }
-        // Played through (or failed, or stopped from outside: mute, stop all): the room goes
-        // quiet until the cast changes.
+      .play(cur.url, { fadeInMs: THEME_FADE_IN_MS, fadeOutAtEndMs: THEME_END_FADE_MS })
+      .then(() => {
+        if (token !== this.token || this.current !== cur) return
+        // Played (or failed, or stopped from outside: mute, stop all): the room goes quiet until
+        // the cast changes. Never played again in this meeting, never looped.
+        this.clearMaxTimer()
         for (const id of this.scene.present) this.heard.add(id)
         this.heard.add(cur.id)
         this.current = null
         this.emit()
         this.tick()
       })
+    this.emit()
+  }
+
+  private clearMaxTimer(): void {
+    if (this.maxTimer) this.timers.clearTimeout(this.maxTimer)
+    this.maxTimer = null
   }
 
   /** Stop the current theme (fading); `markHeard`: don't replay it in this meeting. */
@@ -236,6 +272,7 @@ export class ThemePlayer {
     const cur = this.current
     if (!cur) return
     this.token++
+    this.clearMaxTimer()
     this.current = null
     if (markHeard) this.heard.add(cur.id)
     this.engine.channel('music').stop(fadeMs)

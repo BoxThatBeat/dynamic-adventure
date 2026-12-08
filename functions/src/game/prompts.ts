@@ -32,8 +32,10 @@ export interface PresetStyle {
   /** Tone guidance for the storyteller. */
   tone: string
   /**
-   * One fixed musical-style line per preset (M9 character themes). Part of every theme prompt
-   * and of the theme cache key, like artStyle: identical across adventures for cache hits.
+   * One fixed musical colour per preset for character themes. Part of every theme prompt and of
+   * the theme cache key, like artStyle. M14: only a light touch ("keep it subtle"): the theme
+   * itself is built around the character (music/prompt.ts), so two characters of one setting no
+   * longer sound alike.
    */
   musicStyle: string
 }
@@ -41,28 +43,28 @@ export interface PresetStyle {
 export const PRESET_STYLES: Record<Preset, PresetStyle> = {
   fantasy: {
     label: PRESET_INFO.fantasy.label,
-    musicStyle: 'Folk-orchestral fantasy score: lute or harp, recorder, warm strings and soft hand drums, modal melodies',
+    musicStyle: 'a faint old-world, storybook colour',
     artStyle:
       'Painterly storybook fantasy illustration, warm candlelit palette, soft ink outlines, visible brush texture',
     tone: 'Classic high fantasy with wonder and danger: ancient ruins, quiet magic, folk with their own agendas. Light humour is welcome.',
   },
   scifi: {
     label: PRESET_INFO.scifi.label,
-    musicStyle: 'Retro-futurist synth score: analogue synthesizer arpeggios, warm pads, sparse electronic percussion, 1970s sci-fi film feel',
+    musicStyle: 'a faint retro-futurist shimmer, a touch of analogue synth in the background',
     artStyle:
       'Retro-futurist sci-fi concept art, clean shapes, teal and orange lighting, subtle film grain, 1970s paperback cover feel',
     tone: 'Hard-edged science fiction: failing machines, strange signals, scarce resources and people who want off this rock.',
   },
   noir: {
     label: PRESET_INFO.noir.label,
-    musicStyle: 'Smoky 1940s film-noir jazz: muted trumpet or saxophone, brushed drums, upright bass, slow piano chords',
+    musicStyle: 'a faint smoky, after-hours 1940s colour',
     artStyle:
       'Moody 1940s film-noir illustration, high-contrast chiaroscuro, rain-streaked neon accents on a mostly monochrome palette',
     tone: 'Hardboiled noir: terse, wry first-person-flavoured prose, moral grey, everyone lying about something. No gratuitous violence.',
   },
   horror: {
     label: PRESET_INFO.horror.label,
-    musicStyle: 'Eerie gothic chamber music: music box, detuned piano, low cello drones and distant choir-like pads, sparse and unsettling but not loud',
+    musicStyle: 'a faint eerie, candle-lit gothic edge',
     artStyle:
       'Eerie gothic illustration, muted desaturated colours, deep shadows and fog, storybook-creepy rather than gory',
     tone: 'Horror-lite: dread, suspense and the uncanny. Imply rather than show; no gore, no cruelty for its own sake.',

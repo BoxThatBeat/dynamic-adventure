@@ -209,6 +209,12 @@ export const CharacterSchema = z.object({
    */
   themeSongUrl: z.string().max(500).nullable(),
   themeId: z.string().max(64).nullable().default(null),
+  /**
+   * Theme pipeline version `themeId` was made with (M14: short, character-specific stings are
+   * version 2). Missing on characters themed before M14 (their 30 s clips): such a theme is never
+   * played, and the server replaces it at the next save where they are present.
+   */
+  themeVersion: z.int().min(0).optional(),
   createdTurn: z.int().min(0),
   clamped: z.boolean(),
 })

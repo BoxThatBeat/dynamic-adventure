@@ -72,6 +72,15 @@
         ]
       },
       {
+        "regex": "^/[^.]*$",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
         "source": "/assets/**",
         "headers": [
           {
@@ -81,7 +90,7 @@
         ]
       },
       {
-        "source": "**/*.@(png|svg|ico)",
+        "source": "/*.@(png|svg|ico)",
         "headers": [
           {
             "key": "Cache-Control",

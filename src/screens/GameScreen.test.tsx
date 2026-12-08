@@ -53,6 +53,7 @@ const mira = {
   stats: { hp: 8, maxHp: 8 },
   sprite: { prompt: 'm', assetId: 'sprite-mira', variants: [], activeVariant: null },
 } as unknown as Character
+const quill = () => ({ ...mira, id: 'char-2-quill', name: 'Pedlar Quill', sprite: { prompt: 'q', assetId: 'sprite-quill', variants: [], activeVariant: null } }) as unknown as Character
 const spoke: ResolvedEvent = { type: 'character_spoke', summary: '', characterId: mira.id, name: 'Mira', line: 'Lost, are we?', emotion: null, toneHint: '', to: 'player', toName: null }
 const live = {
   status: 'ready' as const,
@@ -77,6 +78,7 @@ const recapState = {
 vi.mock('../hooks/useRecap', () => ({ useRecap: () => recapState }))
 
 const { GameScreen } = await import('./GameScreen')
+const api = await import('../api')
 
 const rect = HTMLElement.prototype.getBoundingClientRect
 beforeAll(() => {
@@ -448,7 +450,7 @@ describe('GameScreen scene gate and used hotspots (M10)', () => {
 
   it('a character met with their theme still being made: the scene waits for the theme (then music starts with the reveal)', async () => {
     const view = await open()
-    const themed = { ...quill, status: 'active', role: 'merchant', themeId: 'theme-quill', themeSongUrl: null } as unknown as Character
+    const themed = { ...quill, status: 'active', role: 'merchant', themeId: 'theme-quill', themeVersion: 2, themeSongUrl: null } as unknown as Character
     Object.assign(live, {
       room: { ...room, slots: room.slots.map((s, i) => ({ ...s, characterId: [mira.id, themed.id][i] ?? null })) },
       characters: [mira, themed],
@@ -487,6 +489,130 @@ describe('GameScreen scene gate and used hotspots (M10)', () => {
   })
 })
 
+describe('GameScreen: nothing half-loaded (M14)', () => {
+  const original = { ...live }
+  afterEach(() => {
+    Object.assign(live, original)
+    vi.mocked(api.speakLine).mockReset()
+    vi.mocked(api.speakLine).mockImplementation(async () => ({ status: 'unavailable', url: null, cached: false, resetsAtMs: null }))
+  })
+
+  it('a new adventure: title and opening to read while the pictures are drawn, then "Start playing"', async () => {
+    rememberNewAdventure('adv-intro')
+    const opening = 'Rain hammers the slate roofs of Hollowmere.\nSomewhere below, a bell that should be silent begins to ring.'
+    Object.assign(live, { adventure: adventureDoc({ turn: 0, title: 'The Sunken Bell' }), turns: [turnRecord(0, { narration: opening })] })
+    render(<GameScreen adventureId="adv-intro" />)
+    const screenEl = screen.getByTestId('loading-screen')
+    expect(screenEl).toHaveTextContent('The Sunken Bell')
+    expect(screen.getByTestId('loading-intro')).toHaveTextContent('Rain hammers the slate roofs of Hollowmere.')
+    expect(screen.getByTestId('loading-intro')).toHaveTextContent('a bell that should be silent begins to ring')
+    expect(screen.getByRole('status')).toHaveTextContent('Painting the first scene…')
+    expect(screen.queryByRole('button', { name: 'Start playing' })).toBeNull()
+    await emitPictures()
+    // Complete, but the game does not pull the text away mid-sentence: the player starts it.
+    expect(screen.getByTestId('loading-intro')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('The first scene is ready.')
+    const start = screen.getByRole('button', { name: 'Start playing' })
+    expect(start).toHaveFocus()
+    expect(screen.queryByLabelText('Your action')).toBeNull()
+    await userEvent.click(start)
+    expect(screen.queryByTestId('loading-screen')).toBeNull()
+    // The opening stays as the first entry of the story log (not lost, shown once on this screen).
+    expect(screen.getAllByTestId('log-narration')[0]).toHaveTextContent('Rain hammers the slate roofs')
+    expect(screen.getAllByText(/Rain hammers the slate roofs/)).toHaveLength(1)
+  })
+
+  it('once started, coming back to the same new adventure (settings, saves list) does not ask again', async () => {
+    rememberNewAdventure('adv-back')
+    Object.assign(live, { adventure: adventureDoc({ turn: 0, logSeq: 3, title: 'The Sunken Bell' }), turns: [turnRecord(0, { narration: 'Rain.' })] })
+    const first = render(<GameScreen adventureId="adv-back" />)
+    await emitPictures()
+    await userEvent.click(screen.getByRole('button', { name: 'Start playing' }))
+    first.unmount()
+    render(<GameScreen adventureId="adv-back" />)
+    await emitPictures()
+    expect(screen.queryByRole('button', { name: 'Start playing' })).toBeNull()
+    expect(screen.queryByTestId('loading-screen')).toBeNull()
+  })
+
+  it('a just-made adventure reopened (a reload soon after) shows its opening but appears by itself', async () => {
+    Object.assign(live, { adventure: adventureDoc({ turn: 0, logSeq: 1, updatedAtMs: Date.now(), title: 'The Sunken Bell' }), turns: [turnRecord(0, { narration: 'Rain on the roofs.' })] })
+    render(<GameScreen adventureId="adv-reload" />)
+    expect(screen.getByTestId('loading-intro')).toHaveTextContent('Rain on the roofs.')
+    await emitPictures()
+    expect(screen.queryByTestId('loading-screen')).toBeNull()
+  })
+
+  it('a reopened save shows no intro and appears by itself', async () => {
+    render(<GameScreen adventureId="adv-1" />)
+    expect(screen.queryByTestId('loading-intro')).toBeNull()
+    await emitPictures()
+    expect(screen.queryByTestId('loading-screen')).toBeNull()
+  })
+
+  it('a fight with someone not drawn yet: no fight controls, numbers or badge until the scene shows them', async () => {
+    const view = await open()
+    expect(screen.getByTestId('player-hp')).toHaveAttribute('aria-label', 'Your health 14 of 20')
+    const champ = { ...quill(), id: 'char-3-champ', name: 'Pit Champion', role: 'enemy', hostile: true, sprite: { prompt: 'c', assetId: 'sprite-champ', variants: [], activeVariant: null } } as unknown as Character
+    const adv = adventureDoc({ combat: combatState([champ.id]) })
+    adv.player.stats.hp = 11
+    Object.assign(live, {
+      adventure: adv,
+      room: { ...room, slots: room.slots.map((s, i) => ({ ...s, characterId: [mira.id, champ.id][i] ?? null })) },
+      characters: [mira, champ],
+      turns: [...live.turns, turnRecord(4, { input: { kind: 'text', text: 'I challenge the champion', ref: null, to: null, item: null } })],
+    })
+    view.rerender(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    expect(document.querySelector('[data-scene]')).toHaveAttribute('data-scene', 'loading')
+    expect(screen.queryByTestId('combat-controls')).toBeNull()
+    expect(screen.queryByTestId('enemy-hp')).toBeNull()
+    expect(screen.getByTestId('player-hp')).toHaveAttribute('aria-label', 'Your health 14 of 20') // not ahead of the scene
+    expect(screen.queryByTestId('combat-badge')).toBeNull()
+    act(() => firestoreMock.emit('assets/sprite-champ', assetDoc('sprite-champ', {}, 'sprite')))
+    await act(async () => {})
+    expect(document.querySelector('[data-scene]')).toHaveAttribute('data-scene', 'shown')
+    expect(screen.getByRole('figure', { name: 'Pit Champion' }).querySelector('img')).toHaveAttribute('data-layer', 'shown')
+    expect(screen.getByTestId('combat-controls')).toBeInTheDocument()
+    expect(screen.getByTestId('player-hp')).toHaveAttribute('aria-label', 'Your health 11 of 20')
+  })
+
+  it('the end screen opens complete: a veil while the whole story is read, then the screen with its numbers', async () => {
+    const saved = { ...recapState }
+    try {
+      Object.assign(recapState, { status: 'loading', recap: null })
+      Object.assign(live, {
+        adventure: adventureDoc({ status: 'ended', ending: { outcome: 'victory', summary: 'The bell rings true.', turn: 5 } }),
+        turns: [turnRecord(5, { events: [{ type: 'adventure_ended', summary: '', outcome: 'victory', epilogue: 'The bell rings true.', turn: 5 } as ResolvedEvent], narration: 'The bell rings true.' })],
+      })
+      const view = await open()
+      expect(await screen.findByTestId('ending-veil')).toHaveTextContent('The story draws to a close…')
+      expect(screen.queryByTestId('ending-screen')).toBeNull() // no "…" placeholders on show
+      Object.assign(recapState, saved)
+      view.rerender(<GameScreen adventureId="adv-1" />)
+      expect(await screen.findByTestId('ending-screen')).toBeInTheDocument()
+      expect(screen.queryByTestId('ending-veil')).toBeNull()
+      expect(screen.getByTestId('end-stats')).not.toHaveTextContent('…')
+    } finally {
+      Object.assign(recapState, saved)
+    }
+  })
+
+  it('with voices on, a bubble waits for its voice; a clip that cannot be had shows it anyway', async () => {
+    const view = await open()
+    let answer: (v: { status: 'unavailable'; url: null; cached: false; resetsAtMs: null }) => void = () => {}
+    vi.mocked(api.speakLine).mockImplementationOnce(() => new Promise((r) => (answer = r)) as never)
+    const again: ResolvedEvent = { ...spoke, line: 'Still here?' } as ResolvedEvent
+    Object.assign(live, { turns: [...live.turns, turnRecord(4, { events: [again] })] })
+    view.rerender(<GameScreen adventureId="adv-1" />)
+    await act(async () => {})
+    expect(screen.getAllByTestId('log-speech').at(-1)).toHaveTextContent('Still here?') // the log has it at once
+    expect(screen.queryByTestId('speech-bubble')).toBeNull() // the bubble waits for the voice
+    await act(async () => answer({ status: 'unavailable', url: null, cached: false, resetsAtMs: null }))
+    expect(screen.getByTestId('speech-bubble')).toHaveTextContent('Still here?')
+  })
+})
+
 describe('GameScreen objectives (M11)', () => {
   const original = { ...live }
   afterEach(() => Object.assign(live, original))
@@ -518,6 +644,8 @@ describe('GameScreen objectives (M11)', () => {
     const view = render(<GameScreen adventureId="adv-new" />)
     expect(screen.queryByTestId('quest-intro')).toBeNull() // behind the loading screen
     await emitPictures()
+    expect(screen.queryByTestId('quest-intro')).toBeNull() // M14: still on the loading screen's intro
+    await userEvent.click(screen.getByRole('button', { name: 'Start playing' }))
     const intro = await screen.findByTestId('quest-intro')
     expect(intro).toHaveTextContent('Ring the sunken bell')
     await userEvent.click(within(intro).getByRole('button', { name: 'Got it' }))

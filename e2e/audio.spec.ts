@@ -101,8 +101,7 @@ test.describe('sound', () => {
     await expect(page.getByTestId('bubble-voice')).toHaveCount(1)
   })
 
-  test('character themes: start on meeting, duck under voices, replay on the next meeting, off switch, wait for a gesture', async ({ game, page }) => {
-    test.slow() // the theme plays through twice (twice ~5 s with the mock tune)
+  test('character themes: a short sting once on meeting, never looped or repeated, again on the next meeting, off switch, wait for a gesture', async ({ game, page }) => {
     const themeFiles: number[] = []
     page.on('response', (r) => {
       if (r.url().includes('themes')) themeFiles.push(r.status())
@@ -111,37 +110,47 @@ test.describe('sound', () => {
     const root = page.locator('[data-theme-playing]')
     await expect(root).toHaveAttribute('data-theme-playing', '')
     await game.turn('hello, is anyone there?') // the Weary Traveller: a generic name, no theme
+    await recordThemeState(game)
     await game.turn('I want to trade') // Pedlar Quill, a merchant: always gets a theme
 
     // The theme is made on this first meeting and starts as soon as it is ready.
-    await expect(root).toHaveAttribute('data-theme-playing', /.+/, { timeout: 60_000 })
-    const quill = (await root.getAttribute('data-theme-playing'))!
-    expect(quill).toMatch(/quill/i)
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __themeSamples: { playing: string | null }[] }).__themeSamples.find((s) => s.playing)?.playing ?? null), { timeout: 60_000 }).toMatch(/quill/i)
+    const quill = await page.evaluate(() => (window as unknown as { __themeSamples: { playing: string | null }[] }).__themeSamples.find((s) => s.playing)!.playing!)
     // The audio element may start before its file's response event reaches the test: poll.
     await expect.poll(() => themeFiles.some((s) => s === 200 || s === 206)).toBe(true)
     await expect.poll(() => themePlays(game)).toBe(1)
 
-    // A voice ducks the music while it speaks.
-    await recordThemeState(game)
-    await game.turn('hello pedlar, what do you sell?')
-    await expect
-      .poll(() => page.evaluate(() => (window as unknown as { __themeSamples: { ducked: boolean; playing: string | null; gain: number }[] }).__themeSamples.some((s) => s.ducked && s.playing && s.gain < 1)), {
-        timeout: 20_000,
-        message: 'the theme ducked under a voice',
-      })
-      .toBe(true)
-
-    // It plays twice, fades, and stays quiet for the rest of this meeting.
-    await expect.poll(async () => (await themeState(game))?.playing ?? null, { timeout: 60_000 }).toBeNull()
+    // M14: a ~3 s sting, played once, not looped: it ends by itself within a few seconds.
+    const element = await page.evaluate(() => {
+      const el = (window as unknown as { __audio: { lastTheme: HTMLMediaElement | null } }).__audio.lastTheme
+      return el ? { loop: el.loop, duration: el.duration } : null
+    })
+    expect(element?.loop).toBe(false)
+    if (element && Number.isFinite(element.duration)) expect(element.duration).toBeLessThan(3.5)
+    await expect.poll(async () => (await themeState(game))?.playing ?? null, { timeout: 8_000 }).toBeNull()
+    await expect.poll(async () => (await game.audio()).ended.filter((p) => p.kind === 'theme').length, { timeout: 8_000 }).toBe(1)
     expect((await themeState(game))?.heard).toContain(quill)
-    expect(await themePlays(game)).toBe(2)
+    await expect(root).toHaveAttribute('data-theme-playing', '')
+
+    // The same meeting stays quiet: another turn with the pedlar does not play it again.
+    await game.turn('hello pedlar, what do you sell?')
+    await page.waitForTimeout(2_000)
+    expect(await themePlays(game)).toBe(1)
     await expect(root).toHaveAttribute('data-theme-playing', '')
 
     // Leave (silence) and come back: a new meeting plays it again.
     await game.turn('go north path')
     await expect(root).toHaveAttribute('data-theme-playing', '')
+    // A meeting ends only after the character has been gone a moment (MEETING_GRACE_MS, 600 ms, so a
+    // blip in the live data never replays a theme); a warm emulator can bring us back faster than a
+    // person could type, so stay in the other room for a second like a player would.
+    await page.waitForTimeout(1_000)
+    await recordThemeState(game)
     await game.turn('go back')
-    await expect(root).toHaveAttribute('data-theme-playing', quill, { timeout: 15_000 })
+    await expect
+      .poll(() => page.evaluate((id) => (window as unknown as { __themeSamples: { playing: string | null }[] }).__themeSamples.some((s) => s.playing === id), quill), { timeout: 15_000 })
+      .toBe(true)
+    await expect.poll(() => themePlays(game)).toBe(2)
 
     // Themes off in the quick panel stop it at once.
     const panel = await game.openSoundPanel()
@@ -165,8 +174,11 @@ test.describe('sound', () => {
     await page.waitForTimeout(2_500)
     expect((await themeState(game))?.playing ?? null).toBeNull()
     expect(await themePlays(game)).toBe(0)
+    await recordThemeState(game)
     await game.tap(page.getByTestId('progress-cue'))
-    await expect(root).toHaveAttribute('data-theme-playing', quill, { timeout: 15_000 })
+    await expect
+      .poll(() => page.evaluate((id) => (window as unknown as { __themeSamples: { playing: string | null }[] }).__themeSamples.some((s) => s.playing === id), quill), { timeout: 15_000 })
+      .toBe(true)
 
     // App in the background: the engine pauses; back in front it resumes.
     const background = await page.evaluate(async () => {

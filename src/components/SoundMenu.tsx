@@ -55,7 +55,7 @@ export function SoundMenu({ note, onStop, playing, settingsHref }: { note?: stri
           aria-label="Sound and settings"
           className="absolute right-0 top-full z-40 mt-1 w-72 max-w-[calc(100vw-1rem)] rounded-xl border border-slate-700 bg-slate-900 p-3 text-sm shadow-xl"
         >
-          <Switch label="Character themes" hint="Music when you meet named characters" checked={settings.music.themes} onChange={(v) => void update({ music: { themes: v } })} />
+          <Switch label="Character themes" hint="A short sting when you meet named characters" checked={settings.music.themes} onChange={(v) => void update({ music: { themes: v } })} />
           <Switch label="Character voices" hint="Read what characters say aloud" checked={settings.voice.characters} onChange={(v) => void update({ voice: { characters: v } })} />
           <Switch label="Narration voice" hint="Also read the story text (longer)" checked={settings.voice.narration} onChange={(v) => void update({ voice: { narration: v } })} />
           <Switch label="Mute all sound" checked={muted} onChange={(v) => void update({ audio: { muted: v } })} />

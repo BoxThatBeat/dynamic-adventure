@@ -37,7 +37,12 @@ export interface PlayOptions {
   fadeInMs?: number
   /** Ramp the volume down to 0 over the last this-many ms of the clip (M9 themes: no abrupt end). */
   fadeOutAtEndMs?: number
-  loop?: boolean
+  /**
+   * Called once when the clip has really started playing (M14: a speech bubble appears with its
+   * voice). Never called when the clip cannot start (no gesture yet, refused, failed): the play
+   * promise then resolves 'stopped' or 'error' at once.
+   */
+  onStart?: () => void
 }
 
 export class AudioChannel {
@@ -51,6 +56,9 @@ export class AudioChannel {
   private duckTimer: ReturnType<typeof setInterval> | null = null
   private endFadeMs = 0
   private endFading = false
+  /** Number of the latest play() (a late start or failure of an earlier clip is ignored). */
+  private seq = 0
+  private onStart: (() => void) | null = null
   /** Paused because the app went to the background (resumed when it comes back). */
   suspended = false
   /** URL currently playing, or null. */
@@ -147,12 +155,7 @@ export class AudioChannel {
     if (!this.suspended) return
     this.suspended = false
     if (!this.playing) return
-    try {
-      const p = this.el.play()
-      if (p && typeof p.catch === 'function') p.catch(() => this.settle('error'))
-    } catch {
-      this.settle('error')
-    }
+    this.startPlayback(this.seq)
     this.engine.notify()
   }
 
@@ -167,8 +170,11 @@ export class AudioChannel {
     this.suspended = false
     this.endFadeMs = opts.fadeOutAtEndMs ?? 0
     this.endFading = false
-    this.el.loop = !!opts.loop
+    // M14: nothing ever loops (character themes are one short sting).
+    this.el.loop = false
     this.el.src = url
+    const seq = ++this.seq
+    this.onStart = opts.onStart ?? null
     this.gain = opts.fadeInMs ? 0 : 1
     this.apply()
     const done = new Promise<PlayResult>((resolve) => {
@@ -182,15 +188,34 @@ export class AudioChannel {
       this.engine.notify()
       return done
     }
-    try {
-      const started = this.el.play()
-      if (started && typeof started.catch === 'function') started.catch(() => this.settle('error'))
-    } catch {
-      this.settle('error')
-    }
+    this.startPlayback(seq)
     if (opts.fadeInMs) this.fade(1, opts.fadeInMs)
     this.engine.notify()
     return done
+  }
+
+  /** el.play(), reporting the real start (promise resolved) or the failure for play number `seq`. */
+  private startPlayback(seq: number): void {
+    try {
+      const started = this.el.play()
+      if (started && typeof started.then === 'function') {
+        started.then(
+          () => this.started(seq),
+          () => seq === this.seq && this.settle('error'),
+        )
+      } else {
+        this.started(seq)
+      }
+    } catch {
+      this.settle('error')
+    }
+  }
+
+  private started(seq: number): void {
+    if (seq !== this.seq || !this.playing || this.suspended) return
+    const cb = this.onStart
+    this.onStart = null
+    cb?.()
   }
 
   /** Stop now, or after fading out over `fadeOutMs` (music themes). */
@@ -244,6 +269,7 @@ export class AudioChannel {
     if (!this.playing && !finish) return
     this.playing = null
     this.suspended = false
+    this.onStart = null
     this.endFadeMs = 0
     this.endFading = false
     this.clearFade()

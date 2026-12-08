@@ -16,7 +16,8 @@ export interface SpeechItem {
 }
 
 export interface SpeechOutput {
-  play(url: string): Promise<PlayResult>
+  /** `onStart`: the clip really started playing (see AudioChannel.play). */
+  play(url: string, onStart?: () => void): Promise<PlayResult>
   stop(): void
 }
 
@@ -25,15 +26,32 @@ export interface SpeechQueueEvents {
   onChange?: (key: string | null) => void
   /** The daily voice cap was reached: the queue stops and stays quiet. */
   onLimit?: (resetsAtMs: number | null) => void
+  /**
+   * M14: the line `key` may be shown now. Called exactly once per queued key: when its clip starts
+   * playing, or when it will not play at all (no clip, failure, autoplay refused, daily limit,
+   * stopped or dropped from the queue), or when its clip took too long to start.
+   */
+  onReveal?: (key: string) => void
 }
 
 const LOOKAHEAD = 2
+
+/**
+ * M14: a line whose clip has not started this long after its turn came (fetching, buffering, a
+ * stalled play) is shown anyway, and one waiting in the queue is shown after HOLD_MAX_MS whatever
+ * happens: a bubble may wait for its voice, but never get lost.
+ */
+export const CLIP_START_TIMEOUT_MS = 6_000
+export const HOLD_MAX_MS = 45_000
 
 export class SpeechQueue {
   private items: SpeechItem[] = []
   private lookups = new Map<string, Promise<ClipLookup>>()
   private running = false
   private generation = 0
+  /** Keys still waiting for onReveal, with their safety timers. */
+  private held = new Map<string, ReturnType<typeof setTimeout>>()
+  private startTimer: ReturnType<typeof setTimeout> | null = null
   current: string | null = null
 
   constructor(
@@ -46,6 +64,7 @@ export class SpeechQueue {
     for (const item of items) {
       if (item.key === this.current || this.items.some((i) => i.key === item.key)) continue
       this.items.push(item)
+      this.hold(item.key)
     }
     this.prefetch()
     if (!this.running) void this.run(this.generation)
@@ -60,11 +79,42 @@ export class SpeechQueue {
   /** Stop and forget everything queued (room change, navigation, mute). */
   stop(): void {
     this.generation++
+    const dropped = [...(this.current ? [this.current] : []), ...this.items.map((i) => i.key)]
     this.items = []
     this.lookups.clear()
     this.running = false
     this.output.stop()
     this.setCurrent(null)
+    for (const key of dropped) this.reveal(key)
+  }
+
+  /** Keys queued and not yet revealed (M14: their bubbles wait). */
+  get waiting(): string[] {
+    return [...this.held.keys()]
+  }
+
+  /**
+   * Report every one of `keys` the queue is not holding as revealed (e.g. a key that was already
+   * playing when it was enqueued again), so a caller tracking holds never waits on it.
+   */
+  confirm(keys: readonly string[]): void {
+    for (const key of keys) if (!this.held.has(key)) this.events.onReveal?.(key)
+  }
+
+  private hold(key: string): void {
+    if (this.held.has(key)) return
+    this.held.set(
+      key,
+      setTimeout(() => this.reveal(key), HOLD_MAX_MS),
+    )
+  }
+
+  private reveal(key: string): void {
+    const timer = this.held.get(key)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.held.delete(key)
+    this.events.onReveal?.(key)
   }
 
   /**
@@ -73,7 +123,9 @@ export class SpeechQueue {
    */
   retain(keep: (key: string) => boolean): void {
     const before = this.items.length
+    const dropped = this.items.filter((i) => !keep(i.key)).map((i) => i.key)
     this.items = this.items.filter((i) => keep(i.key))
+    for (const key of dropped) this.reveal(key)
     for (const k of [...this.lookups.keys()]) if (!keep(k)) this.lookups.delete(k)
     if (this.current && !keep(this.current)) {
       const rest = this.items
@@ -104,6 +156,8 @@ export class SpeechQueue {
   private setCurrent(key: string | null): void {
     if (this.current === key) return
     this.current = key
+    if (this.startTimer) clearTimeout(this.startTimer)
+    this.startTimer = key && this.held.has(key) ? setTimeout(() => this.reveal(key), CLIP_START_TIMEOUT_MS) : null
     this.events.onChange?.(key)
   }
 
@@ -122,8 +176,12 @@ export class SpeechQueue {
       this.items.shift()
       this.prefetch()
       if (clip.kind === 'url') {
-        await this.output.play(clip.url)
+        await this.output.play(clip.url, () => this.reveal(item.key))
+        // Ended, or never started (refused before a gesture, failed): the line shows either way.
+        this.reveal(item.key)
         if (gen !== this.generation) return
+      } else {
+        this.reveal(item.key)
       }
       this.lookups.delete(item.key)
     }

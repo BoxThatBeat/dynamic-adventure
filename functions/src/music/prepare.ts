@@ -1,4 +1,4 @@
-import { ThemeDocSchema, themeRequestCandidates, type PlayerSettings, type ResolvedEvent, type ThemeDoc, type World } from '@adventure/shared'
+import { ThemeDocSchema, themeIsCurrent, themeRequestCandidates, type PlayerSettings, type ResolvedEvent, type ThemeDoc, type World } from '@adventure/shared'
 import type { DocumentSnapshot, Transaction } from 'firebase-admin/firestore'
 import { MAX_THEME_ATTEMPTS, MAX_THEMES_PER_ADVENTURE, MUSIC_PIPELINE_VERSION, THEME_CLAIM_TTL_MS, THEME_RETRY_COOLDOWN_MS } from '../config/limits'
 import { MODELS } from '../config/models'
@@ -98,9 +98,10 @@ export async function planThemes(tx: Transaction, world: World, events: readonly
     const t = buildThemePrompt(c, world.adventure.preset)
     return { characterId: c.id, prompt: t, id: themeIdFor(t) }
   })
-  // Present characters whose theme id has no URL yet (ready since, or failed / stuck).
+  // Present characters whose theme id has no URL yet (ready since, or failed / stuck). A theme
+  // from before M14 is never followed up: the character gets a new one when dealt with again.
   const unresolved = Object.values(world.characters)
-    .filter((c) => c.status === 'active' && c.roomId === here && c.themeId && !c.themeSongUrl)
+    .filter((c) => c.status === 'active' && c.roomId === here && themeIsCurrent(c) && !c.themeSongUrl)
     .map((c) => ({ characterId: c.id, id: c.themeId! }))
   if (!requests.length && !unresolved.length) return NOTHING
 
@@ -182,8 +183,8 @@ export async function planThemes(tx: Transaction, world: World, events: readonly
       for (const d of kept) {
         for (const characterId of d.characters) {
           const c = current.characters[characterId]
-          if (!c || (c.themeId === d.id && c.themeSongUrl === d.url)) continue
-          next.characters[characterId] = { ...c, themeId: d.id, themeSongUrl: d.url }
+          if (!c || (c.themeId === d.id && c.themeSongUrl === d.url && c.themeVersion === MUSIC_PIPELINE_VERSION)) continue
+          next.characters[characterId] = { ...c, themeId: d.id, themeSongUrl: d.url, themeVersion: MUSIC_PIPELINE_VERSION }
           changed = true
         }
       }

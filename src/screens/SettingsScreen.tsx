@@ -59,7 +59,7 @@ export function SettingsScreen({ from }: { from: string | null }) {
           <Slider label="Master volume" value={s.audio.masterVolume} disabled={s.audio.muted} onChange={(v) => save({ audio: { masterVolume: v } })} testId="set-master-volume" />
           <Switch
             label="Character themes"
-            hint="A short tune when you meet a named character. Made once per character and shared, then cached."
+            hint="A three-second sting, played once, when you meet a named character. Made once per character and shared, then cached."
             checked={s.music.themes}
             onChange={(v) => save({ music: { themes: v } })}
             testId="set-themes"

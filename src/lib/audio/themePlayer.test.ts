@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlayOptions, PlayResult } from './engine'
-import { DUCK_LEVEL, THEME_END_FADE_MS, THEME_FADE_IN_MS, THEME_FADE_OUT_MS, ThemePlayer, type ThemeCandidate, type ThemeEngineLike } from './themePlayer'
+import { DUCK_LEVEL, THEME_END_FADE_MS, THEME_FADE_IN_MS, THEME_FADE_OUT_MS, THEME_MAX_MS, MEETING_GRACE_MS, ThemePlayer, type ThemeCandidate, type ThemeEngineLike } from './themePlayer'
 
 /** Fake music channel: records plays / stops / ducks; tests end clips by hand. */
 class FakeEngine implements ThemeEngineLike {
@@ -75,17 +75,29 @@ const advance = async (ms: number) => {
 }
 
 describe('ThemePlayer (M9)', () => {
-  it('meeting a themed character fades the theme in, plays it twice, fades at the end, then stays quiet', async () => {
+  it('M14: meeting a themed character plays the sting ONCE (tiny fade-in, end fade), never looped, then quiet', async () => {
     player.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
-    expect(engine.plays).toEqual([{ url: 'mira.mp3', opts: { fadeInMs: THEME_FADE_IN_MS } }])
+    expect(engine.plays).toEqual([{ url: 'mira.mp3', opts: { fadeInMs: THEME_FADE_IN_MS, fadeOutAtEndMs: THEME_END_FADE_MS } }])
+    expect(THEME_FADE_IN_MS).toBeLessThanOrEqual(100) // a sting starts at once
     expect(player.snapshot()).toMatchObject({ playing: 'mira', plays: 1 })
     await engine.end()
-    expect(engine.plays[1]).toEqual({ url: 'mira.mp3', opts: { fadeOutAtEndMs: THEME_END_FADE_MS } })
-    await engine.end()
-    expect(player.snapshot()).toMatchObject({ playing: null, heard: ['mira'] })
-    // Same meeting, later updates: still quiet (no endless loop).
+    expect(player.snapshot()).toMatchObject({ playing: null, plays: 1, heard: ['mira'] })
+    expect(engine.plays).toHaveLength(1)
+    // Same meeting, later updates and time passing: still quiet (no repeat, no loop).
     player.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
-    expect(engine.plays).toHaveLength(2)
+    await advance(60_000)
+    expect(engine.plays).toHaveLength(1)
+  })
+
+  it('M14: anything longer than a sting (an old 30 s theme) is faded out at THEME_MAX_MS and not replayed', async () => {
+    player.update({ present: ['mira'], candidates: [cand('mira', 'mira-30s.mp3')], enabled: true })
+    await advance(THEME_MAX_MS - 10)
+    expect(engine.stops).toEqual([])
+    await advance(10)
+    expect(engine.stops).toEqual([THEME_FADE_OUT_MS])
+    expect(player.snapshot()).toMatchObject({ playing: null, heard: ['mira'] })
+    await advance(THEME_FADE_OUT_MS + 10_000)
+    expect(engine.plays).toHaveLength(1)
   })
 
   it('leaving fades out; meeting the same character again (another room, another session) plays again', async () => {
@@ -93,7 +105,7 @@ describe('ThemePlayer (M9)', () => {
     player.update({ present: [], candidates: [], enabled: true })
     expect(engine.stops).toEqual([THEME_FADE_OUT_MS])
     expect(player.snapshot().playing).toBeNull()
-    await advance(THEME_FADE_OUT_MS)
+    await advance(Math.max(THEME_FADE_OUT_MS, MEETING_GRACE_MS))
     player.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
     expect(engine.plays).toHaveLength(2)
     expect(player.snapshot().playing).toBe('mira')
@@ -107,10 +119,28 @@ describe('ThemePlayer (M9)', () => {
   it('a heard theme plays again after the character left and came back', async () => {
     player.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
     await engine.end()
+    player.update({ present: [], candidates: [], enabled: true })
+    await advance(MEETING_GRACE_MS)
+    player.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
+    expect(engine.plays).toHaveLength(2)
+  })
+
+  it('M14: a blip in who is present (gone and back within the grace) is the same meeting: never a replay', async () => {
+    player.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
     await engine.end()
     player.update({ present: [], candidates: [], enabled: true })
+    await advance(MEETING_GRACE_MS - 100)
     player.update({ present: ['mira'], candidates: [cand('mira', 'mira.mp3')], enabled: true })
-    expect(engine.plays).toHaveLength(3)
+    await advance(10_000)
+    expect(engine.plays).toHaveLength(1)
+    // A blip while it plays stops it, and it is not started over either.
+    const p2 = new ThemePlayer(engine, { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>) }, () => clock)
+    p2.connect()
+    p2.update({ present: ['ana'], candidates: [cand('ana', 'ana.mp3')], enabled: true })
+    p2.update({ present: [], candidates: [], enabled: true })
+    p2.update({ present: ['ana'], candidates: [cand('ana', 'ana.mp3')], enabled: true })
+    await advance(10_000)
+    expect(engine.plays.filter((p) => p.url === 'ana.mp3')).toHaveLength(1)
   })
 
   it('first meeting while the theme is still generating: starts when ready if they are still here', async () => {
@@ -134,8 +164,7 @@ describe('ThemePlayer (M9)', () => {
     expect(engine.plays.map((p) => p.url)).toEqual(['a.mp3', 'boss.mp3'])
     // When it has played out, the whole room is quiet (b does not start a second track).
     await engine.end()
-    await engine.end()
-    expect(engine.plays).toHaveLength(3)
+    expect(engine.plays).toHaveLength(2)
     expect(player.snapshot().playing).toBeNull()
   })
 

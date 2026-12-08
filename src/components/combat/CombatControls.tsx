@@ -77,6 +77,7 @@ export function CombatControls({ combat, enemies, order, target, onTarget, weapo
               role="radio"
               aria-checked={on}
               data-testid="target-card"
+              data-enemy-id={e.id}
               onClick={() => onTarget(e.id)}
               className={`flex min-h-11 min-w-[8.5rem] shrink-0 flex-col justify-center gap-1 rounded-lg border px-2.5 py-1 text-left text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${on ? 'border-red-400 bg-red-500/20 ring-1 ring-red-400' : 'border-slate-600 bg-slate-900/60 hover:border-slate-400'}`}
             >

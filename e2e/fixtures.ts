@@ -65,8 +65,9 @@ export class Game {
   }
 
   /** Tap on the phone project, click on desktop. */
-  tap(target: Locator): Promise<void> {
-    return this.touch ? target.tap() : target.click()
+  tap(target: Locator, timeout?: number): Promise<void> {
+    const opts = timeout ? { timeout } : undefined
+    return this.touch ? target.tap(opts) : target.click(opts)
   }
 
   get input(): Locator {
@@ -137,8 +138,16 @@ export class Game {
     await page.getByRole('radio', { name: preset }).check()
     if (premise) await page.getByLabel(/Premise/).fill(premise)
     await this.tap(page.getByRole('button', { name: 'Begin' }))
-    // Creating runs the setup call and the first transaction in a cold functions emulator.
-    await expect(this.input).toBeVisible({ timeout: 60_000 })
+    // Creating runs the setup call and the first transaction in a cold functions emulator; then the
+    // loading screen shows the opening to read until the first scene is complete (M14), and the
+    // player starts the game.
+    const start = page.getByRole('button', { name: 'Start playing' })
+    if (process.env.E2E_SHOTS_DIR) {
+      await expect(start).toBeVisible({ timeout: 90_000 })
+      await page.screenshot({ path: `${process.env.E2E_SHOTS_DIR}/${base.info().project.name}-loading-intro.png` })
+    }
+    await this.tap(start, 90_000)
+    await expect(this.input).toBeVisible({ timeout: 15_000 })
     await expect(this.entries.first()).toBeVisible()
     const id = /#\/play\/([A-Za-z0-9_-]+)/.exec(page.url())?.[1]
     if (!id) throw new Error(`not on a game page: ${page.url()}`)

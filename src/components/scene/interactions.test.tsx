@@ -91,14 +91,32 @@ describe('speech bubbles', () => {
     expect(onDismiss).toHaveBeenCalledWith(`7:${mira.id}`)
   })
 
-  it('on a phone, a third speaker shows as a chip that opens on tap', async () => {
+  it('M14: on a phone, three speakers all show their words in full; a fourth is a chip that opens on tap', async () => {
     const lines = [line('char-3-x', 'Ann', 'First.'), line(mira.id, 'Mira', 'Second.'), line(joss.id, 'Joss', 'Third.')]
-    await renderScene(<SpeechBubbles lines={lines} slotOf={{ ...slotOf, 'char-3-x': 'center-left' }} insets={insets} onReply={vi.fn<(arg?: unknown) => void>()} onDismiss={vi.fn<(arg?: unknown) => void>()} />)
-    expect(screen.getAllByTestId('speech-bubble')).toHaveLength(2)
-    await userEvent.click(screen.getByRole('button', { name: 'Show what Ann said' }))
+    const slots = { ...slotOf, 'char-3-x': 'center-left', 'char-4-y': 'center-right' }
+    const view = await renderScene(<SpeechBubbles lines={lines} slotOf={slots} insets={insets} onReply={vi.fn<(arg?: unknown) => void>()} onDismiss={vi.fn<(arg?: unknown) => void>()} />)
+    expect(screen.getAllByTestId('speech-bubble')).toHaveLength(3)
+    expect(screen.queryByTestId('speech-chip')).toBeNull()
+    view.unmount()
+    await renderScene(
+      <SpeechBubbles lines={[line('char-4-y', 'Bo', 'Zeroth.'), ...lines]} slotOf={slots} insets={insets} onReply={vi.fn<(arg?: unknown) => void>()} onDismiss={vi.fn<(arg?: unknown) => void>()} />,
+    )
+    expect(screen.getAllByTestId('speech-bubble')).toHaveLength(3)
+    await userEvent.click(screen.getByRole('button', { name: 'Show what Bo said' }))
     await act(async () => {})
-    expect(screen.getByText('First.')).toBeInTheDocument()
-    expect(screen.getAllByTestId('speech-bubble')).toHaveLength(2)
+    expect(screen.getByText('Zeroth.')).toBeInTheDocument()
+  })
+
+  it('M14: a long line is shown whole: no clamp, no "More", scrolling only past the visible scene', async () => {
+    const long = 'I have walked these roads for forty winters, and I tell you plainly: the bridge at Hollowmere was not burned by bandits. '.repeat(4)
+    await renderScene(<SpeechBubbles lines={[line(mira.id, 'Mira', long.trim())]} slotOf={slotOf} insets={insets} onReply={vi.fn<(arg?: unknown) => void>()} onDismiss={vi.fn<(arg?: unknown) => void>()} />)
+    const text = screen.getByTestId('speech-text')
+    expect(text).toHaveTextContent(long.trim())
+    expect(text.className).not.toMatch(/line-clamp/)
+    expect(screen.queryByText(/More/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /show all/ })).toBeNull()
+    // The cap is the visible scene (minus the bubble's own header), not a few lines.
+    expect(parseFloat(text.style.maxHeight)).toBeGreaterThan(100)
   })
 
   it('ignores speakers who are not standing in a slot here', async () => {

@@ -159,8 +159,9 @@ describe('pause sound in the background (M9)', () => {
 })
 
 describe('theme candidates (M9)', () => {
-  const merchant = enemy('char-1', 'Pedlar Quill', { role: 'merchant', hostile: false, themeId: 'th-1', themeSongUrl: null, createdTurn: 2 } as never)
-  const boss = enemy('char-2', 'The Hollow King', { role: 'boss', themeId: 'th-2', themeSongUrl: 'https://x/boss.mp3', createdTurn: 5 } as never)
+  const merchant = enemy('char-1', 'Pedlar Quill', { role: 'merchant', hostile: false, themeId: 'th-1', themeVersion: 2, themeSongUrl: null, createdTurn: 2 } as never)
+  const boss = enemy('char-2', 'The Hollow King', { role: 'boss', themeId: 'th-2', themeVersion: 2, themeSongUrl: 'https://x/boss.mp3', createdTurn: 5 } as never)
+  const oldLoop = enemy('char-4', 'Old Mara', { role: 'npc', hostile: false, themeId: 'th-old', themeSongUrl: 'https://x/old-30s.mp3', createdTurn: 0 } as never)
   const guard = enemy('char-3', 'Guard', { createdTurn: 1 } as never)
 
   it('priority: boss above the one who just spoke, above merchant / ally / npc, above an enemy', () => {
@@ -170,7 +171,8 @@ describe('theme candidates (M9)', () => {
   })
 
   it('only themed characters; the URL comes from the character or the resolved theme doc; fights filter', () => {
-    const none = themeCandidates([merchant, boss, guard], {}, { fighting: null, spoke: new Set() })
+    // M14: oldLoop's theme is a 30 s loop from before the stings (no themeVersion): never played.
+    const none = themeCandidates([merchant, boss, guard, oldLoop], {}, { fighting: null, spoke: new Set() })
     expect(none.map((c) => [c.characterId, c.url])).toEqual([
       ['char-1', null],
       ['char-2', 'https://x/boss.mp3'],

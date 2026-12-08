@@ -3,12 +3,13 @@ import { MUSIC_OUTPUT } from '../config/models'
 import { encodeMonoMp3, parseWav, type EncodedAudio } from '../tts/encode'
 
 /**
- * Model audio → a small web MP3 for phones (M9). Lyria 3 Clip returns a 30 s stereo MP3; MockGemini
- * returns a WAV. Both are decoded to PCM, mixed to mono, capped at MUSIC_OUTPUT.maxSeconds and
- * re-encoded at MUSIC_OUTPUT.kbps (64 kbit/s mono ≈ 240 kB for 30 s) with the pure-JS LAME port
- * already used for voices. MP3 decoding uses `mpg123-decoder` (MIT, WebAssembly build of mpg123,
- * no native binary). If the model's MP3 cannot be decoded, or is already smaller than our
- * re-encode would be, the original file is stored unchanged: it plays everywhere anyway.
+ * Model audio → a ~3-second sting for phones (M14; M9 kept the whole clip). Lyria 3 Clip always
+ * returns a 30 s stereo MP3 (no length control: see MUSIC_OUTPUT in config/models.ts); MockGemini
+ * returns a WAV. Both are decoded to PCM, mixed to mono, then `trimSting` cuts MUSIC_OUTPUT.clipMs
+ * from the first sound (skipping a silent lead-in), fades it in and out and peak-normalises it, and
+ * it is encoded at MUSIC_OUTPUT.kbps with the pure-JS LAME port already used for voices. MP3
+ * decoding uses `mpg123-decoder` (MIT, WebAssembly build of mpg123, no native binary). Audio that
+ * cannot be decoded is refused (the theme fails): a long clip is never stored.
  */
 
 /** Sample rates MPEG audio (and so lamejs) can encode. */
@@ -48,7 +49,7 @@ async function decodeMp3(data: Buffer): Promise<{ mono: Int16Array; rate: number
     if (!res.samplesDecoded || !res.sampleRate) return null
     return { mono: floatToMono16(res.channelData, res.samplesDecoded), rate: res.sampleRate }
   } catch (err) {
-    console.warn('theme MP3 could not be decoded; storing it as is', err)
+    console.warn('theme MP3 could not be decoded', err)
     return null
   } finally {
     decoder.free()
@@ -67,16 +68,52 @@ function wavMono(data: Buffer): { mono: Int16Array; rate: number } {
   return { mono, rate: sampleRate }
 }
 
-/** Rough duration of an MP3 we could not decode: size / bitrate is unknown, so assume the model's fixed 30 s. */
-const UNDECODED_DURATION_MS = MUSIC_OUTPUT.maxSeconds * 1000
+/** Analysis frame for finding the first sound (ms). */
+const FRAME_MS = 20
+/** A frame louder than this share of the loudest frame counts as sound. */
+const ONSET_SHARE = 0.12
+/** Peak level after normalising (of full scale), and the most it may be raised. */
+const TARGET_PEAK = 0.9
+const MAX_GAIN = 4
+
+/**
+ * Cut a sting: `clipMs` from the first frame with sound (one frame early, to keep the attack),
+ * with a `fadeInMs` ramp and a `fadeOutMs` cosine fade to silence at the end, then raised (at most
+ * MAX_GAIN×) or lowered so its peak sits at TARGET_PEAK. Pure; exported for tests.
+ */
+export function trimSting(mono: Int16Array, rate: number, opts: { clipMs: number; fadeInMs: number; fadeOutMs: number } = MUSIC_OUTPUT): Int16Array {
+  const frame = Math.max(1, Math.round((rate * FRAME_MS) / 1000))
+  const frames = Math.floor(mono.length / frame)
+  const rms: number[] = []
+  for (let f = 0; f < frames; f++) {
+    let sum = 0
+    for (let i = f * frame; i < (f + 1) * frame; i++) sum += mono[i]! * mono[i]!
+    rms.push(Math.sqrt(sum / frame))
+  }
+  const loudest = Math.max(0, ...rms)
+  const first = loudest > 0 ? rms.findIndex((r) => r >= loudest * ONSET_SHARE) : 0
+  const start = Math.max(0, first - 1) * frame
+  const length = Math.min(Math.round((rate * opts.clipMs) / 1000), mono.length - start)
+  const out = new Float64Array(Math.max(0, length))
+  for (let i = 0; i < out.length; i++) out[i] = mono[start + i]!
+  const fadeIn = Math.min(out.length, Math.round((rate * opts.fadeInMs) / 1000))
+  for (let i = 0; i < fadeIn; i++) out[i]! *= i / fadeIn
+  const fadeOut = Math.min(out.length, Math.round((rate * opts.fadeOutMs) / 1000))
+  for (let i = 0; i < fadeOut; i++) {
+    const k = out.length - fadeOut + i
+    out[k]! *= 0.5 * (1 + Math.cos((Math.PI * (i + 1)) / fadeOut))
+  }
+  let peak = 0
+  for (const v of out) peak = Math.max(peak, Math.abs(v))
+  const gain = peak > 0 ? Math.min(MAX_GAIN, (TARGET_PEAK * 32767) / peak) : 1
+  const result = new Int16Array(out.length)
+  for (let i = 0; i < out.length; i++) result[i] = Math.max(-32768, Math.min(32767, Math.round(out[i]! * gain)))
+  return result
+}
 
 export async function encodeTheme(data: Buffer, mimeType: string, kbps: number = MUSIC_OUTPUT.kbps): Promise<EncodedAudio> {
-  const mp3 = isMp3(data, mimeType)
-  const pcm = mp3 ? await decodeMp3(data) : wavMono(data)
-  if (!pcm) return { data, mimeType: 'audio/mpeg', durationMs: UNDECODED_DURATION_MS }
-  const capped = pcm.mono.subarray(0, MUSIC_OUTPUT.maxSeconds * pcm.rate)
-  const { mono, rate } = toMp3Rate(capped, pcm.rate)
-  const encoded = encodeMonoMp3(mono, rate, kbps)
-  if (mp3 && data.length <= encoded.data.length) return { data, mimeType: 'audio/mpeg', durationMs: encoded.durationMs }
-  return encoded
+  const pcm = isMp3(data, mimeType) ? await decodeMp3(data) : wavMono(data)
+  if (!pcm || pcm.mono.length === 0) throw new Error('theme audio could not be decoded (a long clip is never stored)')
+  const { mono, rate } = toMp3Rate(trimSting(pcm.mono, pcm.rate), pcm.rate)
+  return encodeMonoMp3(mono, rate, kbps)
 }

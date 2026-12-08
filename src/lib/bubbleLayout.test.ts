@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BUBBLE_GAP, BUBBLE_MARGIN, bubbleWidth, maxOpenBubbles, openLines, placeBubbles } from './bubbleLayout'
+import { BUBBLE_GAP, BUBBLE_MARGIN, LONG_LINE_CHARS, bubbleWidth, maxOpenBubbles, openLines, placeBubbles } from './bubbleLayout'
 import type { SpeechLine } from './dialogue'
 
 // Phone: 390×844 scene, header covers 78 px, story sheet covers the lower 473 px.
@@ -91,15 +91,34 @@ describe('speech bubble placement', () => {
     expect(bubbleWidth(3, 390)).toBe(150)
     expect(bubbleWidth(1, 1440)).toBe(340)
     expect(bubbleWidth(1, 200)).toBe(200 - 2 * BUBBLE_MARGIN)
-    expect(maxOpenBubbles(390)).toBe(2)
+    // M14: three open bubbles on phones too (three characters speaking all show their words).
+    expect(maxOpenBubbles(390)).toBe(3)
     expect(maxOpenBubbles(1440)).toBe(3)
   })
 
-  it('opens the latest lines, the one the player picked, or only the expanded one', () => {
+  it('M14: a single long line gets a wider bubble (the scene width on a phone), so it stays short', () => {
+    expect(bubbleWidth(1, 390, LONG_LINE_CHARS)).toBe(300)
+    expect(bubbleWidth(1, 390, LONG_LINE_CHARS + 1)).toBe(390 - 2 * BUBBLE_MARGIN)
+    expect(bubbleWidth(1, 1440, 400)).toBe(440)
+    // Several bubbles keep their shares.
+    expect(bubbleWidth(2, 390, 400)).toBe(bubbleWidth(2, 390))
+  })
+
+  it('M14: a tall (long-line) bubble grows upward from the head while it fits, then hangs below the face', () => {
+    // Desktop: room above the head for a tall bubble: it sits above, its bottom just over the head.
+    const [up] = placeBubbles([{ id: 'a', anchor: { x: 700, y: 600 }, below: { x: 700, y: 720 }, width: 440, height: 300 }], DESKTOP)
+    expect(up!.top + up!.height).toBe(600 - BUBBLE_GAP)
+    expect(up!.tailEdge).toBe('bottom')
+    const [taller] = placeBubbles([{ id: 'a', anchor: { x: 700, y: 600 }, below: { x: 700, y: 720 }, width: 440, height: 400 }], DESKTOP)
+    expect(taller!.top + taller!.height).toBe(600 - BUBBLE_GAP) // the bottom stays put; it rose
+    expect(taller!.top).toBeLessThan(up!.top)
+  })
+
+  it('opens the latest lines or the one the player picked', () => {
     const lines = ['a', 'b', 'c'].map((k) => ({ key: k }) as SpeechLine)
-    expect([...openLines(lines, 2, null, null)]).toEqual(['b', 'c'])
-    expect([...openLines(lines, 2, 'a', null)].sort()).toEqual(['a', 'c'])
-    expect([...openLines(lines, 2, null, 'b')]).toEqual(['b'])
-    expect([...openLines(lines, 2, 'gone', 'gone')]).toEqual(['b', 'c'])
+    expect([...openLines(lines, 2, null)]).toEqual(['b', 'c'])
+    expect([...openLines(lines, 2, 'a')].sort()).toEqual(['a', 'c'])
+    expect([...openLines(lines, 2, 'gone')]).toEqual(['b', 'c'])
+    expect([...openLines(lines, 3, null)]).toEqual(['a', 'b', 'c'])
   })
 })

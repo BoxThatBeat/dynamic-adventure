@@ -61,8 +61,10 @@ describe('scene gate rules (M10)', () => {
   })
 
   it('waits for themes still being made, not for stored ones', () => {
-    const chars = [char('char-a', { themeId: 't-a' }), char('char-b', { themeId: 't-b', themeSongUrl: 'https://x/t-b.mp3' })]
+    const chars = [char('char-a', { themeId: 't-a', themeVersion: 2 }), char('char-b', { themeId: 't-b', themeVersion: 2, themeSongUrl: 'https://x/t-b.mp3' })]
     expect(pendingThemeIds(room(), chars)).toEqual(['t-a'])
+    // M14: a theme from before the short stings is never played, so never waited for.
+    expect(pendingThemeIds(room(), [char('char-a', { themeId: 't-old' })])).toEqual([])
   })
 
   it('the clip the reader would play first: narration if on, else the first spoken line; never direct actions', () => {

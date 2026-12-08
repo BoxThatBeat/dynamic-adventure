@@ -11,6 +11,21 @@ async function backgroundSize(game: Game) {
   return game.scene.locator('[data-testid=scene-background] img[data-layer=shown]').evaluate((img: HTMLImageElement) => ({ w: img.naturalWidth, h: img.naturalHeight }))
 }
 
+/** Every open speech bubble shows its whole text (no scrolling needed) and lies inside the scene. */
+async function expectWhole(game: Game): Promise<void> {
+  await game.page.waitForTimeout(300) // the bubble layout settles after measuring
+  const scene = (await game.scene.boundingBox())!
+  for (const bubble of await game.page.getByTestId('speech-bubble').all()) {
+    const box = (await bubble.boundingBox())!
+    expect(box.y).toBeGreaterThanOrEqual(scene.y - 1)
+    expect(box.x).toBeGreaterThanOrEqual(scene.x - 1)
+    expect(box.x + box.width).toBeLessThanOrEqual(scene.x + scene.width + 1)
+    const text = bubble.getByTestId('speech-text')
+    const fits = await text.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)
+    expect(fits, `whole text visible: ${await text.textContent()}`).toBe(true)
+  }
+}
+
 test.describe('the scene', () => {
   test('room background and character sprites are drawn; the phone redraws for landscape', async ({ game, page }) => {
     await game.newAdventure()
@@ -54,10 +69,18 @@ test.describe('the scene', () => {
   test('speech bubbles: several speakers, Reply addresses one, dismiss, the character card', async ({ game, page }) => {
     await game.newAdventure()
     await game.turn('hello, is anyone there?') // the Weary Traveller arrives
-    await game.turn('I want to trade') // Pedlar Quill arrives
+    await game.turn('I want to trade') // Pedlar Quill arrives with his long pitch
+    // M14: no "More": the long line is shown whole, the bubble inside the scene, nothing to scroll.
+    const pitch = page.getByRole('region', { name: 'Pedlar Quill says' })
+    await expect(pitch).toContainText('if you have enough gold.')
+    await expect(page.getByRole('button', { name: /^More/ })).toHaveCount(0)
+    await expectWhole(game)
+    await shot(game, 'long-dialogue')
     await game.turn('hello everyone')
     const bubbles = page.getByTestId('speech-bubble')
     await expect(bubbles).toHaveCount(2)
+    await expectWhole(game)
+    await shot(game, 'two-bubbles')
     const quill = page.getByRole('region', { name: 'Pedlar Quill says' })
     await expect(quill).toContainText('Customers first, chatter later!')
     await expect(page.getByRole('region', { name: 'Weary Traveller says' })).toContainText('You ask about "hello everyone"?')

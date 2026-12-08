@@ -1,4 +1,4 @@
-import type { Character, TurnRecord } from '@adventure/shared'
+import { themeIsCurrent, type Character, type TurnRecord } from '@adventure/shared'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { usingEmulators } from '../firebase'
 import { audioEngine } from '../lib/audio/engine'
@@ -33,7 +33,8 @@ export function themeCandidates(
   opts: { fighting: ReadonlySet<string> | null; spoke: ReadonlySet<string> },
 ): ThemeCandidate[] {
   return characters
-    .filter((c) => c.status === 'active' && (c.themeSongUrl || c.themeId))
+    // M14: only themes of the current pipeline (short stings); a 30 s loop from before is never played.
+    .filter((c) => c.status === 'active' && themeIsCurrent(c))
     .filter((c) => !opts.fighting || opts.fighting.has(c.id))
     .map((c) => ({
       characterId: c.id,
@@ -67,7 +68,7 @@ export function useThemeMusic({
     () => JSON.stringify(player.snapshot()),
     () => '{}',
   )
-  const pendingIds = useMemo(() => characters.flatMap((c) => (c.themeId && !c.themeSongUrl ? [c.themeId] : [])), [characters])
+  const pendingIds = useMemo(() => characters.flatMap((c) => (themeIsCurrent(c) && !c.themeSongUrl ? [c.themeId!] : [])), [characters])
   const resolved = useThemeUrls(settings.music.themes ? pendingIds : [])
   const spoke = useMemo(() => new Set(currentSpeech(turns).map((l) => l.characterId)), [turns])
   const enabled = settings.music.themes && !settings.audio.muted && !ended

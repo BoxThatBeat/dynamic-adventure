@@ -37,7 +37,7 @@ export const MODELS = {
   imageEdit: 'gemini-nano-banana-2.1',
   /** Character line read-out. */
   tts: 'gemini-3.8-flash-lite-tts',
-  /** Character theme music (M9): 30 s instrumental clips. See "music (M9)" below. */
+  /** Character theme music (M9): 30 s instrumental clips, trimmed to a ~3 s sting (M14). See "music (M9)" below. */
   music: 'lyria-3-clip-preview',
 } as const
 
@@ -165,11 +165,17 @@ export const NARRATOR_VOICES = {
 export const MUSIC_PRICE_PER_CLIP_USD = 0.04
 
 /**
- * What is stored: mono MP3 at this bitrate (transcoded in the function, music/encode.ts), so a
- * 30 s theme is about 240 kB instead of the model's stereo file. Long cache headers, public under
- * assets/themes/.
+ * Re-checked 2026-12-08 for M14 (https://aistudio.google.com/docs/music-generation): "The Lyria 3
+ * Clip model always generates a 30-second clip." There is still no duration (or seed / BPM)
+ * request field; only `lyria-3.5` (full songs, "a couple of minutes", $0.08) lets the prompt
+ * influence the length, and not down to a few seconds. So the 30 s clip is trimmed here instead.
+ *
+ * What is stored (music/encode.ts): a ~3 s sting cut from the clip (from the first sound, after
+ * any silent lead-in), with a short fade-in against clicks and a smooth fade-out, peak-normalised,
+ * as mono MP3 at this bitrate (≈ 24 kB). Only the short clip is stored; the 30 s original is not.
+ * Long cache headers, public under assets/themes/.
  */
-export const MUSIC_OUTPUT = { kbps: 64, maxSeconds: 30 } as const
+export const MUSIC_OUTPUT = { kbps: 64, clipMs: 3000, fadeInMs: 12, fadeOutMs: 700 } as const
 
 // ---------------------------------------------------------------- image output size (M3)
 

@@ -353,3 +353,52 @@ real model). Owner-facing summary: `.planning/NOTES-FOR-USER.md`, section "M13".
 - Screenshots looked at (5 hotspots, 3 exits):
   - phone 390×844: all outlines whole, apart, labels inside;
   - desktop 1920×1080 with the log open: apart and labelled, but the two outer boxes touch the picture's edge (about 10.4 % cropped per side against the 10 % margin).
+
+### M14 handoff (2026-12-08)
+
+Built on `feature/playtest-round-2` with the emulators, MockGemini and the demo storyteller only (no deploy, no push, no
+real model; Lyria's public documentation was read). Owner-facing summary and the full audit table:
+`.planning/NOTES-FOR-USER.md`, section "M14".
+
+**What was built, per item**
+1. *Intro on the loading screen* (`LoadingScreen.tsx`, `GameScreen.tsx`, `src/lib/newGame.ts`):
+   - The loading screen takes `intro` (turn 0's narration, shown for a fresh adventure: made in this tab, or `readOpening`) and `onStart`.
+   - `useSceneGate` gained `holdFirst`: the first snapshot is not taken while it is set, and `firstReady` reports "complete, held". GameScreen sets it only for an adventure created in this tab (`isNewAdventure`) until **Start playing** is tapped; the tap calls `forgetNewAdventure`, so coming back (settings, saves list, ending) never asks again. A reload or resume reveals by itself.
+   - The opening stays log entry 0 (shown once on the game screen, unit-tested).
+2. *Never half-loaded* (`useSceneGate.ts`, `GameScreen.tsx`, `EndingFlow.tsx`):
+   - The gate's snapshot now includes the `adventure` doc; GameScreen reads `adventure`, `room`, `characters`, `fallen`, `turns` from the gate, so combat controls/badge/plates, header numbers, hotbar, journal, ended card and EndingFlow follow the scene on screen. `liveAdventure` is used only for the loading screen and orientation.
+   - The theme player gets no characters until `gate.revealed`.
+   - EndingFlow: `useEndingReady` waits for the recap (ready or error) and the thumbnail's decode (or its failure/absence), `ENDING_REVEAL_TIMEOUT_MS` 20 s; `EndingVeil` meanwhile; the lazy chunk's Suspense fallback is the same veil (`ending-veil`).
+   - Audit list: NOTES "M14". Accepted exceptions: mid-game item icons (M10 decision), saves-list thumbnails.
+3. *Bubble waits for the voice* (`engine.ts`, `speechQueue.ts`, `useVoiceReader.ts`, `GameScreen.tsx`):
+   - The engine's `play(url, {onStart})` fires when `el.play()` resolves (playback really started); a refused play resolves `'error'`, and before the first gesture `'stopped'`.
+   - `SpeechQueue` holds each enqueued key and emits `onReveal(key)` on clip start, no clip, play failure/refusal, limit, stop/retain, `CLIP_START_TIMEOUT_MS` (6 s) from becoming current, or `HOLD_MAX_MS` (45 s) in the queue. `confirm(keys)` releases keys it is not holding.
+   - `useVoiceReader` decides the batch to enqueue during render (adjust-state-during-render; `queuedN`, `held`, `batch` state) so a new line's bubble waits from its very first frame; `waiting(line)` is false with character voices off or at the limit. GameScreen filters `speech` through it.
+4. *No "More"* (`SpeechBubbles.tsx`, `bubbleLayout.ts`, `CharacterCard.tsx`): expand/clamp removed; text `max-height` = visible scene height minus the bubble chrome (independent of placement, so measuring cannot oscillate), scroll only past that. `bubbleWidth(count, W, longestChars)`: a single line of 140+ characters may use the scene width on phones (440 px desktop). `maxOpenBubbles` is 3 everywhere (a fourth speaker is a chip). The character card shows its whole description.
+5. *Themes* (`functions/src/music/prompt.ts`, `encode.ts`, `prepare.ts`, `config/models.ts`, `config/limits.ts`, `game/prompts.ts`, `shared/src/music.ts`, `shared/src/game/state.ts`, `src/lib/audio/themePlayer.ts`, `useThemeMusic.ts`, `sceneGate.ts`):
+   - Lyria: https://aistudio.google.com/docs/music-generation (2026-12-08): "The Lyria 3 Clip model always generates a 30-second clip"; no duration/seed/BPM field. So `encodeTheme` → `trimSting` cuts `MUSIC_OUTPUT.clipMs` 3000 from the first frame above 12 % of the loudest 20 ms frame, 12 ms linear fade-in, 700 ms cosine fade-out, peak 0.9 (gain ≤ 4×); undecodable audio now fails the job instead of storing the original.
+   - Prompt: 12 feels scored from personality/description/role/mood cues (whole-word for short cues) plus stance (trust/hostile); a sha256 seed of the character picks lead, BPM in the feel's range, tonality and shape; the preset's `musicStyle` is a faint colour line; synth leads only in sci-fi.
+   - Versioning: `THEME_PIPELINE_VERSION` 2 (shared) = `MUSIC_PIPELINE_VERSION`, in the theme id hash; `Character.themeVersion` (optional) set by `prepare.apply`; `themeIsCurrent(c)` gates requests and client playback, so pre-M14 themes are never played and are re-made when the character is dealt with again.
+   - Client: one play per meeting (`plays` counter), `loop` removed from the engine, 60 ms fade-in, 400 ms end fade, `THEME_MAX_MS` 3.6 s cap, `MEETING_GRACE_MS` 600 (a presence blip is the same meeting; a leave counts as heard). This is also the fix aimed at the flaky "4 plays instead of 2" phone e2e.
+6. *Stale chunks* (`src/lib/chunkReload.ts`, `App.tsx`, `main.tsx`, `ErrorBoundary.tsx`, `firebase.json`): `lazyWithReload` for every lazy screen and EndingFlow; `installPreloadErrorReload` (preventDefault when reloading); one reload per `RELOAD_GUARD_MS` 60 s via sessionStorage `fyoa.chunkReloadAt` (no storage → no auto reload); ErrorBoundary shows `update-screen` ("A new version is ready", Reload). Hosting: `^/[^.]*$` no-cache added; icon rule narrowed to `/*.@(png|svg|ico)` so it no longer overlaps `/assets/**` (immutable).
+
+**Deviations / assumptions**
+- Start playing instead of an automatic switch (nobody is pulled away mid-sentence); only for adventures made in this tab.
+- The sting is trimmed server-side from the 30 s clip (the docs allow nothing else); cost per theme unchanged.
+- Old themes are not regenerated in bulk; old characters are quiet until dealt with again.
+- e2e no longer checks ducking (a 3 s sting is usually over before a voice); unit tests do.
+- Three bubbles on a 390 px phone are checked by the layout unit test only (jsdom has no layout); the e2e phone check covers one long line and two bubbles.
+- Not changed, seen in screenshots: on the phone, the fight enemy's HP plate can overlap the room-name label; narrow bubbles truncate the speaker's name ("We…") next to the play/reply buttons (the line itself is whole).
+
+**Test counts (final runs, all passing)**
+- `npm run build`: OK. `npm run lint`: clean (0 warnings, 0 errors).
+- `npm test`: client + shared 477 in 51 files (was 454 in 50); functions 245 in 27 (was 240).
+- `npm run test:rules`: 20. `npm run test:integration`: 71 in 10 (run before the last client-only change: Start playing only for adventures made in this tab).
+- `npm run test:e2e` twice: 64 passed both times (was 62; new: the fight probe in `loading.spec.ts` on both projects; the long-dialogue checks went into the existing `scene.spec.ts` bubble test).
+  - The first full run had 10 failures: every reopening (saves list, settings, reload, View ending) waited for Start playing. Fixed by asking only for adventures made in this tab and forgetting them once started.
+  - The phone theme test with `--repeat-each=5` then failed 4 of 5 times. A warm emulator brought the player back to Quill's room less than 600 ms after leaving, which is inside `MEETING_GRACE_MS`, so it counted as the same meeting. The test now waits 1 s in the other room. `--repeat-each=6` afterwards gave 12 of 12 passing, and the old "4 plays instead of 2" was not seen again.
+- Screenshots looked at (E2E_SHOTS_DIR), at 390×844 and 1920×1080:
+  - the loading screen with the opening and Start playing;
+  - Quill's 212-character pitch, whole (on the phone, below his face);
+  - two bubbles, whole;
+  - the start of the fight with the champion drawn and the controls.

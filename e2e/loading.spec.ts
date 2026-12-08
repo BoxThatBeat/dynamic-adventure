@@ -11,21 +11,29 @@ interface Probe {
   violations: string[]
   held: boolean
   loadingScreen: string[]
+  /** M14: the opening shown on the loading screen. */
+  intro: string | null
   firstLoad: boolean
   speakDoneAt: number | null
   voicePlayAt: number | null
   figureAt: Record<string, number>
+  /** M14: when each speaker's bubble first appeared. */
+  bubbleAt: Record<string, number>
+  /** M14: when the fight controls first appeared. */
+  fightAt: number | null
 }
 
 function installProbe() {
   const w = window as unknown as { __m10?: Probe }
   if (w.__m10) return
-  const p: Probe = { violations: [], held: false, loadingScreen: [], firstLoad: true, speakDoneAt: null, voicePlayAt: null, figureAt: {} }
+  const p: Probe = { violations: [], held: false, loadingScreen: [], intro: null, firstLoad: true, speakDoneAt: null, voicePlayAt: null, figureAt: {}, bubbleAt: {}, fightAt: null }
   w.__m10 = p
   const add = (v: string) => p.violations.includes(v) || p.violations.push(v)
   const check = () => {
     const loading = document.querySelector('[data-testid=loading-screen] [role=status]')?.textContent
     if (loading && !p.loadingScreen.includes(loading)) p.loadingScreen.push(loading)
+    const intro = document.querySelector('[data-testid=loading-intro]')?.textContent
+    if (intro) p.intro = intro
     const root = document.querySelector('[data-scene]')
     if (!root) return
     if (root.getAttribute('data-scene') === 'loading') p.held = true
@@ -39,7 +47,19 @@ function installProbe() {
     }
     for (const b of document.querySelectorAll('[data-testid=speech-bubble]')) {
       const id = b.getAttribute('data-speaker-id')
+      if (id) p.bubbleAt[id] ??= performance.now()
       if (!document.querySelector(`[data-testid=scene] figure[data-character-id="${id}"] img[data-layer=shown]`)) add(`bubble before its sprite: ${id}`)
+    }
+    // M14: the fight controls never show before the scene and the enemy they target are drawn.
+    const fight = document.querySelector('[data-testid=combat-controls]')
+    if (fight) {
+      p.fightAt ??= performance.now()
+      if (root.getAttribute('data-scene') === 'loading') add('fight controls over a scene still loading')
+      const targets = [...fight.querySelectorAll('[data-testid=target-card]')].map((t) => t.getAttribute('data-enemy-id'))
+      if (!targets.length) add('fight controls without an enemy')
+      for (const id of targets) {
+        if (!document.querySelector(`[data-testid=scene] figure[data-character-id="${id}"] img[data-layer=shown]`)) add(`fight controls before the enemy is drawn: ${id}`)
+      }
     }
   }
   new MutationObserver(check).observe(document, { subtree: true, childList: true, attributes: true })
@@ -72,8 +92,14 @@ test.describe('scenes appear only when complete (M10)', () => {
     await page.evaluate(installProbe)
     await game.newAdventure()
     const p = await probe(game)
-    expect(p.loadingScreen).toEqual(['Writing your story…', 'Painting the first scene…'])
+    expect(p.loadingScreen).toEqual(['Writing your story…', 'Painting the first scene…', 'The first scene is ready.'])
     expect(p.violations).toEqual([])
+    // M14: the opening was there to read while the pictures were made, and it is the story's first
+    // log entry now (kept, not shown twice on screen).
+    expect(p.intro?.length ?? 0).toBeGreaterThan(40)
+    const first = (await game.entries.first().getByTestId('log-narration').innerText()).replace(/\s+/g, ' ').trim()
+    expect(p.intro!.replace(/\s+/g, ' ').trim()).toBe(first)
+    await expect(page.getByTestId('loading-intro')).toHaveCount(0)
     // Everything was there when the game screen appeared: background on show, every starting icon drawn.
     await expect(game.scene.locator('[data-testid=scene-background] img[data-layer=shown]')).toHaveJSProperty('complete', true)
     const icons = game.hotbar.locator('[data-icon-status]')
@@ -113,6 +139,29 @@ test.describe('scenes appear only when complete (M10)', () => {
     expect(p.speakDoneAt).not.toBeNull()
     expect(p.speakDoneAt!).toBeLessThanOrEqual(appeared!)
     expect(p.voicePlayAt!).toBeGreaterThanOrEqual(appeared!)
+    // M14: the bubble appeared with its voice, not before it.
+    const bubble = Object.entries(p.bubbleAt).find(([id]) => /traveller/i.test(id))?.[1]
+    expect(bubble).toBeDefined()
+    expect(bubble!).toBeGreaterThanOrEqual(p.voicePlayAt!)
+  })
+
+  test('a fight appears whole: no fight controls before the scene and the enemy are drawn (M14)', async ({ game, page }) => {
+    await page.evaluate(installProbe)
+    await game.newAdventure()
+    await page.evaluate(() => ((window as unknown as { __m10: Probe }).__m10.firstLoad = false))
+    // The Pit Champion is brought in and the fight starts in the same turn.
+    await game.turn('I challenge the champion of this place')
+    const controls = page.getByTestId('combat-controls')
+    await expect(controls).toBeVisible()
+    const champion = game.scene.getByRole('figure', { name: 'Pit Champion' })
+    await expect(champion.locator('img[data-layer=shown]')).toHaveJSProperty('complete', true)
+    const p = await probe(game)
+    expect(p.held).toBe(true) // the newcomer's scene was held back while it loaded
+    expect(p.violations).toEqual([])
+    const appeared = Object.entries(p.figureAt).find(([id]) => /champion/i.test(id))?.[1]
+    expect(appeared).toBeDefined()
+    expect(p.fightAt!).toBeGreaterThanOrEqual(appeared!)
+    if (process.env.E2E_SHOTS_DIR) await page.screenshot({ path: `${process.env.E2E_SHOTS_DIR}/${test.info().project.name}-fight-start.png` })
   })
 
   test('a picture that cannot be found never holds the game: a reopened save shows at once with a note', async ({ game, page }) => {

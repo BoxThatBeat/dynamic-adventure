@@ -16,3 +16,11 @@ export function rememberNewAdventure(adventureId: string): void {
 export function isNewAdventure(adventureId: string): boolean {
   return created.has(adventureId)
 }
+
+/**
+ * M14: the player started playing it (tapped "Start playing"): coming back to this game screen
+ * later (settings, the saves list, the ending) is an ordinary reopening.
+ */
+export function forgetNewAdventure(adventureId: string): void {
+  created.delete(adventureId)
+}

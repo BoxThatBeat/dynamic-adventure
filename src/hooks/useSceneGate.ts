@@ -1,4 +1,4 @@
-import type { Character, Orientation, Room, TurnRecord } from '@adventure/shared'
+import type { AdventureDoc, Character, Orientation, Room, TurnRecord } from '@adventure/shared'
 import { useEffect, useMemo, useState } from 'react'
 import { clipKey, clipSettled, lookupClip, useClipVersion } from '../lib/audio/clipCache'
 import { decodeState, requestDecode, useDecodeVersion } from '../lib/preload'
@@ -11,6 +11,12 @@ import { themeSettled, useThemeViews } from './useThemes'
 /** What the game screen draws: the scene the player sees (held back while the next one loads). */
 interface Snapshot {
   key: string
+  /**
+   * The adventure as it was when this scene was taken (M14): the fight controls, the header's
+   * numbers, the hotbar, the journal and the end of the story all follow the scene on screen, so
+   * nothing of the next scene (a fight with someone not drawn yet) shows before it.
+   */
+  adventure: AdventureDoc
   room: Room
   characters: Character[]
   fallen: Character[]
@@ -21,12 +27,19 @@ interface Snapshot {
 export interface SceneGate {
   /** The first scene has been shown: the game screen replaces the loading screen. */
   revealed: boolean
+  /**
+   * The first scene has settled (or timed out) but is held back by `holdFirst` (M14: the player is
+   * still reading the story's opening on the loading screen).
+   */
+  firstReady: boolean
   /** A new scene (room or cast) is loading behind the one on screen: inputs stay off meanwhile. */
   waiting: boolean
   /** Show the loading veil over the old scene (waiting for more than VEIL_DELAY_MS). */
   veil: boolean
   /** Share of the awaited things that have settled (0–1), for the loading screen. */
   progress: number
+  /** The adventure of the scene on screen (held back with it while the next scene loads). */
+  adventure: AdventureDoc | null
   room: Room | null
   characters: Character[]
   fallen: Character[]
@@ -53,12 +66,15 @@ export function useSceneGate({
   live,
   orientation,
   readOpening,
+  holdFirst = false,
 }: {
   adventureId: string
   live: Pick<AdventureLive, 'status' | 'adventure' | 'room' | 'characters' | 'fallen' | 'castRoomId' | 'turns'>
   orientation: Orientation
   /** A brand-new adventure: its opening line is read, so the first screen waits for that clip too. */
   readOpening: boolean
+  /** Keep the first scene back even once it has settled (M14: the intro on the loading screen waits for a tap). */
+  holdFirst?: boolean
 }): SceneGate {
   const { settings } = useSettings()
   const { adventure, room, characters, fallen, turns } = live
@@ -135,8 +151,13 @@ export function useSceneGate({
 
   // Take the live scene as the one on screen (adjusting state while rendering, React's pattern for
   // state derived from props): at once when nothing changed, else once settled or timed out.
-  if (ready && (!shown || shown.key !== targetKey || shown.room !== room || shown.characters !== characters || shown.fallen !== fallen || shown.maxN !== newestN)) {
-    setShown({ key: targetKey!, room: room!, characters, fallen, maxN: newestN })
+  const holdingFirst = !shown && holdFirst
+  if (
+    ready &&
+    !holdingFirst &&
+    (!shown || shown.key !== targetKey || shown.adventure !== adventure || shown.room !== room || shown.characters !== characters || shown.fallen !== fallen || shown.maxN !== newestN)
+  ) {
+    setShown({ key: targetKey!, adventure: adventure!, room: room!, characters, fallen, maxN: newestN })
   }
 
   const shownTurns = useMemo(() => (waiting && shown ? turns.filter((t) => t.n <= shown.maxN) : turns), [waiting, shown, turns])
@@ -150,10 +171,12 @@ export function useSceneGate({
 
   const holding = waiting && !!shown
   return {
-    revealed: !!shown || !waiting,
+    revealed: !!shown || (!waiting && !holdingFirst),
+    firstReady: !shown && !waiting,
     waiting,
     veil: holding && veilFor === episode,
     progress,
+    adventure: holding ? shown!.adventure : adventure,
     room: holding ? shown!.room : room,
     characters: holding ? shown!.characters : characters,
     fallen: holding ? shown!.fallen : fallen,

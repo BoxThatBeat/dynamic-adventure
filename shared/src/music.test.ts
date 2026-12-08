@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hasProperName, involvementOf, themeEligibility, themeRequestCandidates, type ResolvedEvent } from './index'
+import { CharacterSchema, THEME_PIPELINE_VERSION, hasProperName, involvementOf, themeEligibility, themeIsCurrent, themeRequestCandidates, type ResolvedEvent } from './index'
 import { newWorld, spawn } from './game/__tests__/fixtures'
 
 const who = (name: string, role: 'npc' | 'merchant' | 'enemy' | 'ally' | 'boss', species = 'human') => ({ name, role, attributes: { species, personality: '', goal: '' } })
@@ -59,9 +59,25 @@ describe('when a theme is requested (M9)', () => {
     expect(themeRequestCandidates(w, [spoke(mira.id), attacked(rat.id)]).map((c) => c.name)).toEqual(['Mira'])
     // addressed / examined counts as dealing with them
     expect(themeRequestCandidates(w, [], { examined: quiet.id }).map((c) => c.name)).toEqual(['Oswin'])
-    // already has a theme
+    // already has a current theme
     w.characters[mira.id]!.themeId = 't1'
+    w.characters[mira.id]!.themeVersion = THEME_PIPELINE_VERSION
     expect(themeRequestCandidates(w, [spoke(mira.id)])).toEqual([])
+  })
+
+  it('M14: a theme from before the short stings (no version) counts as none and is replaced', () => {
+    const mira = spawn(newWorld(), { name: 'Mira', role: 'npc', hostile: false, species: 'human' })
+    const c = mira.world.characters[mira.id]!
+    c.themeId = 'old-loop'
+    c.themeSongUrl = 'https://x/old.mp3'
+    expect(themeIsCurrent(c)).toBe(false)
+    expect(themeRequestCandidates(mira.world, [spoke(mira.id)]).map((x) => x.name)).toEqual(['Mira'])
+    c.themeVersion = THEME_PIPELINE_VERSION
+    expect(themeIsCurrent(c)).toBe(true)
+    expect(themeIsCurrent({ themeId: null, themeVersion: THEME_PIPELINE_VERSION })).toBe(false)
+    // An old save's character (no themeVersion field) still parses.
+    const { themeVersion: _v, ...old } = c
+    expect(CharacterSchema.parse(old).themeVersion).toBeUndefined()
   })
 
   it('a named enemy needs a conversation, a fight is not enough', () => {

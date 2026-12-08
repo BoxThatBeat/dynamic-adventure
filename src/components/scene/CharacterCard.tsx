@@ -1,4 +1,4 @@
-import { SPRITE_FACE_DEPTH, attitudeOf, priceFor, truncate, type Character } from '@adventure/shared'
+import { SPRITE_FACE_DEPTH, attitudeOf, priceFor, type Character } from '@adventure/shared'
 import { useEffect, useRef } from 'react'
 import { BUBBLE_MARGIN, placeBubbles } from '../../lib/bubbleLayout'
 import { useMeasuredHeights } from './useMeasuredHeights'
@@ -96,7 +96,12 @@ export function CharacterCard({ character, slotId, insets, busy, onTalk, onExami
           ×
         </button>
       </header>
-      {character.description && <p className="mt-1 line-clamp-3 text-sm leading-snug text-slate-200">{truncate(character.description, 220)}</p>}
+      {/* M14: the whole description, never cut off (scrolls only if it would outgrow a third of the screen). */}
+      {character.description && (
+        <p className="mt-1 max-h-[30dvh] overflow-y-auto overscroll-contain text-sm leading-snug text-slate-200" data-testid="character-description">
+          {character.description}
+        </p>
+      )}
       <div className="mt-2 rounded-lg bg-slate-800/80 px-2.5 py-2" data-testid="attitude">
         <div className="flex items-center gap-2">
           <span className="text-sm font-semibold">{a.word}</span>

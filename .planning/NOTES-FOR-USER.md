@@ -6,10 +6,13 @@ The game is complete through M9 (the last milestone) and has only run on the loc
 provider and (2026-12-06) the real Gemini API: see "Real-model smoke test" at the end. The README (`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the
 short version. The per-milestone notes below are the history of decisions; notes that no longer apply are marked **(obsolete)**.
 
-Playtest round 2 (`.planning/ROUND2-plan.md`) is built through **M13** (2026-12-08, not deployed): adventures are now about
+Playtest round 2 (`.planning/ROUND2-plan.md`) is built through **M14** (2026-12-08, not deployed): adventures are now about
 twice as long (50–80 turns, at least 10 places before the finale), every act owes fights and the story owes a trader, and
 rooms offer 3–5 things to look at. Saves made before M13 keep the old, shorter pacing. Pictures per long adventure: about
 72 (≈ $2.45); the daily picture cap went from 60 to 100 so one long adventure fits. Details: section "M13" at the end.
+**M14** (2026-12-08, not deployed): the opening is read on the loading screen with a Start playing button, nothing (fight
+controls, numbers, the end screen) shows before its scene, bubbles wait for their voice, dialogue is never cut off, and
+character themes are a 3-second sting played once, written for each character. Details: section "M14" at the end.
 
 Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm run test:integration` and (since
 2026-12-06) `npm run test:e2e`, a Playwright browser suite of the whole app on the emulators (README "Browser end-to-end
@@ -56,7 +59,7 @@ to check:
 - **Hotspot placement** is only roughly right (the model places hotspots without seeing the picture; the other
   orientation is a computed guess), and item hotspots added during play are not in the painted background.
 - **Cost per picture** on the first bill: usage showed more output and thinking tokens than the documented 1120.
-- Theme loops and voices by ear (a listening model called the clip's ending abrupt; the low/high pitch tags in
+- Themes by ear (M14: a 3 s sting cut from the 30 s clip; is the cut on a musical phrase?) and voices by ear (the low/high pitch tags in
   `shared/src/game/voices.ts`), Lyria preview rate limits, and the Interactions API storing interactions server-side by
   default. The Gemini API terms require users to be 18+ (apps must not target under-18s); that covers the whole game.
 - Story pacing across all three acts and the epilogues (7 turns were played on the billed key).
@@ -85,8 +88,9 @@ to check:
 | Hotspots (M13): the storyteller is asked for 3–5 per room (at most 5 kept), 2–3 ways out; laid out apart, within x 0.1–0.9 of the picture | | `balance.ts` `MAX_HOTSPOTS_PER_ROOM`, `HOTSPOT_SIDE_MARGIN`, `functions/src/game/prompts.ts` |
 | New themes per player per day / per adventure | 10 ($0.40) / 8 ($0.32) | `limits.ts` `DAILY_MUSIC_LIMIT`, `MAX_THEMES_PER_ADVENTURE` |
 | Who gets a theme | bosses, merchants; npcs/allies with a proper name; named enemies after they talk | `shared/src/music.ts` |
-| Theme plays twice, then quiet until the cast changes; voices duck music to 30 % | | `src/lib/audio/themePlayer.ts` |
-| Music style per preset | folk-orchestral / retro synth / 1940s noir jazz / eerie chamber | `functions/src/game/prompts.ts` `musicStyle` |
+| Theme: a 3 s sting cut from Lyria's 30 s clip (from its first sound, 0.7 s fade-out), played once per meeting, never looped (M14; was twice); voices duck music to 30 % | | `functions/src/config/models.ts` `MUSIC_OUTPUT`, `src/lib/audio/themePlayer.ts` |
+| Theme prompt (M14): feel from personality, role, mood and stance; lead, tempo, key and phrase shape by a hash of the character; the preset only a faint colour (storybook / retro-futurist / 1940s smoky / gothic) | | `functions/src/music/prompt.ts`, `functions/src/game/prompts.ts` `musicStyle` |
+| Voice-gated bubbles: wait at most 6 s for a clip to start, 45 s in the queue; end screen waits at most 20 s | | `src/lib/audio/speechQueue.ts`, `src/components/ending/EndingFlow.tsx` |
 | Narrator voice per preset | Sadaltager / Iapetus / Algenib / Enceladus | `functions/src/config/models.ts` `NARRATOR_VOICES` |
 | Saves per player | 5 | `shared/src/config.ts` `MAX_SAVES` |
 | Lives (third death ends in defeat) | 3 | `shared/src/game/balance.ts` `MAX_DEATHS` |
@@ -924,3 +928,85 @@ MockGemini and the demo storyteller only. Nothing is deployed and no real model 
   - Whether the trader turns up early enough to be useful.
   - Whether the wares list on a merchant's card is enough of a hint to try buying.
   - The bill: about $2.50 per long adventure is the expectation.
+
+## M14 — nothing half-loaded; dialogue, voice and music (2026-12-08)
+
+Details are in the M14 handoff at the bottom of `.planning/ROUND2-plan.md`. Built and tested on the emulators with
+MockGemini and the demo storyteller only. Nothing is deployed and no real model was called (Lyria's documentation was
+read on the web; no request was sent).
+
+- **The story begins on the loading screen.**
+  - A new adventure's loading screen shows its title and opening text (scrollable on a small phone) while the first
+    pictures are drawn. When the scene is complete, the progress bar turns into a **Start playing** button.
+  - The game does not open by itself while you read: you start it. The opening then stays as the first entry of the
+    story log, shown once.
+  - Only an adventure you just made in this tab waits for the button. A reload, the saves list or coming back from
+    settings opens the game by itself as before (a reload shortly after creating it still shows the opening to read).
+- **Nothing half-loaded.** Everything drawn from the adventure now follows the scene on screen, not the live data, so it
+  changes together with the picture. The audit:
+
+  | Surface | What I found | What I did |
+  |---|---|---|
+  | Fight controls, enemy plates, "Fight" badge | Read the live adventure, so they appeared while the old scene was still veiled and before the enemy was drawn | The scene gate now holds the adventure with the room and characters; the fight appears with its enemy. Unit test plus an e2e probe that fails if fight controls show over a loading scene or before the enemy's picture is drawn |
+  | Header numbers (health, gold, lives) | Same: a blow landed before the scene showed it | Same fix (they follow the scene on screen) |
+  | Hotbar (items gained or lost) | Same | Same fix |
+  | Journal opened while the next scene loads | Showed the next scene's objectives early | Same fix |
+  | "The story has ended" card and the end screen | Could appear over the previous scene; the end screen's code chunk loaded with nothing on screen, and it opened before its numbers and picture | Same fix; a "The story draws to a close…" veil while its code loads; the end screen opens once the story recap is read and the closing picture is decoded (20 s safety timeout) |
+  | Theme music behind the loading screen | The theme player was given the live characters, so a theme could start behind the loading screen or veil | It gets nobody until the scene is revealed |
+  | Speech bubbles | Appeared before their voice | Item 3 below |
+  | Toasts, death screen, quest intro | Already waited for the log entry or the reveal | No change |
+  | A character arriving mid-room | Already held by the gate (a change of who is present is a new scene) | No change; e2e covers it |
+  | Reopening a save | Already one loading screen | No change apart from the theme fix above |
+  | Item icons gained mid-game | Still drawn in place (the M10 decision: the game is not held for an icon) | Left as it is |
+  | Saves-list thumbnails | Shimmer until loaded | Left (not a game scene) |
+
+  Every hold keeps a safety timeout (the scene gate's 90 s, the end screen's 20 s, a voice's 6 s below).
+- **Bubbles wait for the voice.** With character voices on, a bubble appears the moment its clip starts playing. It
+  appears anyway, at once, when there is no clip, the clip fails, the browser refuses to play before your first tap, the
+  daily voice limit is reached, voices are switched off, or the clip has not started within **6 s**; a line stuck behind
+  others for **45 s** also shows. With voices off, nothing changed.
+- **No "More" on dialogue.** Bubbles always show the whole line and grow upward; a long single line may use the whole
+  scene width on a phone (440 px on a desktop). Only if a bubble would be taller than the scene does its text scroll.
+  Checked on a 390×844 phone: Pedlar Quill's 212-character pitch shows whole below his face, two bubbles side by side
+  whole (e2e), and three bubbles with the fourth as a chip (unit test). The character card shows the full description.
+- **Themes: a 3-second sting, once.**
+  - **What Lyria's documentation says** (https://aistudio.google.com/docs/music-generation, read 2026-12-08): "The
+    Lyria 3 Clip model always generates a 30-second clip." There is no duration, seed or tempo field; tempo can only be
+    asked for in the prompt. Only the larger `lyria-3.5` model lets the prompt influence length, and only towards minutes.
+  - **What I did:** the model and request are unchanged (still `lyria-3-clip-preview`, one 30 s clip, same price). The
+    server now cuts a 3 s sting from where the music starts (it skips leading silence), with a 12 ms fade-in and a
+    0.7 s fade-out, levels it, and stores only that (64 kbit/s mono MP3, about 25 KB). The prompt asks for "a very short
+    musical sting: a three-second signature phrase … no intro and no silence" so the opening seconds carry the idea.
+  - **Per character, not per genre:** personality, role, mood and stance towards you (hostile, wary, neutral, warm) pick
+    one of 12 feels (sly, noble, menacing, mournful, …). A hash of the character then picks the lead instrument, tempo,
+    key feel and phrase shape from that feel's palette. The setting adds only a faint colour line ("a faint smoky,
+    after-hours 1940s colour"); synth leads only in sci-fi. A test checks that eight different characters differ in at
+    least three of feel, instrument, tempo, key and shape in every setting.
+  - **Playback:** once per meeting, never looped, cut off at 3.6 s at the latest; again only when you meet them anew.
+    The settings no longer mention looping (there was no loop setting to remove; the hints now say "a three-second
+    sting").
+  - **Old themes:** the cache key's version went from 1 to 2, so old 30 s themes are never reused. Characters in old
+    saves whose theme was made before M14 are quiet until you deal with them again; then a new sting is made (counts
+    towards the caps as usual). Nothing is regenerated in bulk.
+- **After a deploy.** A tab opened before a deploy that cannot load a part of the game now reloads once by itself (at
+  most once a minute, remembered for the tab); if that does not help, it shows "A new version is ready" with a Reload
+  button instead of an error. `firebase.json`: `index.html`, `/` and every app route (paths without a dot) are
+  `no-cache`; `/assets/*` (hashed names) one year, immutable; the icon rule no longer overlaps `/assets/`.
+- **Assumptions and deviations:**
+  - "Then the game appears complete": it appears complete, but only when you tap Start playing, so nobody is pulled
+    away mid-sentence. A reload or reopening still appears by itself.
+  - The 3 s sting is cut from Lyria's 30 s clip (the documentation leaves no other way). The cost per theme is
+    unchanged ($0.04); only storage is smaller.
+  - Whether the overlapping header rules in `firebase.json` merge or override is not stated in the Firebase
+    documentation; the `no-cache` and `immutable` rules were made not to overlap. Check the headers once deployed:
+    `curl -sI https://dynamic-adventure.web.app/ | grep -i cache` and the same for an `/assets/…js` file.
+  - The e2e check that a voice ducks the theme was dropped (a 3 s sting is usually over before the first voice line);
+    ducking is still unit-tested.
+- **Please check when playing:**
+  - Read the opening on the loading screen and tap Start playing: does it feel like the story beginning, not a wait?
+  - A fight: the fight controls should arrive together with the enemy, never before.
+  - With voices on, each bubble should pop up as its voice starts, and never be missing if a voice fails.
+  - Long speeches: whole, never "More"; on a phone below the speaker's face.
+  - Themes by ear: does each sting start right away on a musical phrase and fade cleanly? Do two characters sound
+    clearly different? Is 3 s enough to be recognisable?
+  - After the next deploy, keep an old tab open, deploy, then open the end screen there: it should reload once and work.

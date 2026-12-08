@@ -25,6 +25,8 @@ test.describe('the player character (M12)', () => {
     await shot(game, 'new-adventure-name')
     await name.fill('Ada Quill')
     await game.tap(page.getByRole('button', { name: 'Begin' }))
+    // M14: the opening is read on the loading screen; the game opens with Start playing.
+    await game.tap(page.getByRole('button', { name: 'Start playing' }), 90_000)
     await expect(game.input).toBeVisible({ timeout: 60_000 })
     await expect(game.entries.first()).toBeVisible()
     await game.sceneSettled()

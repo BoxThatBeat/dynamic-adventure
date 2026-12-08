@@ -1,3 +1,5 @@
+import { THEME_PIPELINE_VERSION } from '@adventure/shared'
+
 /**
  * Server-side limits for the turn loop. The one place to tune them.
  * (MAX_SAVES lives in shared/src/config.ts because the client shows it too.)
@@ -162,5 +164,8 @@ export const THEME_CLAIM_TTL_MS = 6 * 60 * 1000
 /** Timeout of the theme generation trigger; must stay below THEME_CLAIM_TTL_MS. */
 export const THEME_TRIGGER_TIMEOUT_SECONDS = 300
 
-/** Bumping this re-keys every theme (after changing the prompt builder, model or encoding). */
-export const MUSIC_PIPELINE_VERSION = 1
+/**
+ * Bumping this re-keys every theme (after changing the prompt builder, model or encoding).
+ * 2 (M14): ~3 s character-specific stings, so no 30 s loop from version 1 is ever reused.
+ */
+export const MUSIC_PIPELINE_VERSION = THEME_PIPELINE_VERSION

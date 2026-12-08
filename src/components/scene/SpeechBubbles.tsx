@@ -1,6 +1,6 @@
 import { SPRITE_FACE_DEPTH } from '@adventure/shared'
 import { useState } from 'react'
-import { BUBBLE_GAP, BUBBLE_MARGIN, bubbleWidth, maxOpenBubbles, openLines, placeBubbles, type BubbleRequest } from '../../lib/bubbleLayout'
+import { BUBBLE_MARGIN, bubbleWidth, maxOpenBubbles, openLines, placeBubbles, type BubbleRequest } from '../../lib/bubbleLayout'
 import type { SpeechLine } from '../../lib/dialogue'
 import { useMeasuredHeights } from './useMeasuredHeights'
 import { useSceneGeometry } from './sceneGeometry'
@@ -26,22 +26,26 @@ interface Props {
 /**
  * Speech bubbles (M4): plain HTML over the scene, each above its speaker's head (slotBox().head
  * for the orientation actually shown), kept clear of the header and the phone story sheet and
- * pushed apart when several characters speak. Long lines are clamped to three lines (tap to
- * read all); each bubble has Reply (address that character) and dismiss.
+ * pushed apart when several characters speak. Each bubble has Reply (address that character) and
+ * dismiss. M14: the whole line is always shown (no clamp, no "More"): a bubble is measured with
+ * its full text and grows upward from the head (or downward from the chin when it hangs below the
+ * face, M10). Only a line taller than the whole visible scene scrolls inside its bubble.
  */
 export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headLift = 0, voice }: Props) {
   const geometry = useSceneGeometry()
   const { heights, ref } = useMeasuredHeights()
   const [pinned, setPinned] = useState<string | null>(null)
-  const [expanded, setExpanded] = useState<string | null>(null)
   if (!geometry) return null
   const { width: W, height: H } = geometry.layout.container
   const shown = lines.filter((l) => slotOf[l.characterId] && geometry.slotBox(slotOf[l.characterId]!))
   if (!shown.length) return null
 
-  const open = openLines(shown, maxOpenBubbles(W), pinned, expanded)
-  const width = expanded && open.has(expanded) ? Math.min(W - 2 * BUBBLE_MARGIN, 380) : bubbleWidth(open.size, W)
+  const open = openLines(shown, maxOpenBubbles(W), pinned)
+  const longest = Math.max(...shown.filter((l) => open.has(l.key)).map((l) => l.text.length))
+  const width = bubbleWidth(open.size, W, longest)
+  // Last resort only: a line taller than the visible scene scrolls inside its bubble.
   const visibleHeight = Math.max(120, H - insets.top - insets.bottom - 2 * BUBBLE_MARGIN)
+  const maxTextHeight = Math.max(60, visibleHeight - BUBBLE_CHROME)
   // Open bubbles first (they win space), then chips.
   const ordered = [...shown.filter((l) => open.has(l.key)), ...shown.filter((l) => !open.has(l.key))]
   const head = (l: SpeechLine) => {
@@ -60,13 +64,6 @@ export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headL
     width: open.has(l.key) ? width : Math.min(160, W - 2 * BUBBLE_MARGIN),
     height: heights[l.key] ?? 0,
   }))
-  // Lines shown before "More": three, or two when that keeps the bubble above the head (phones);
-  // three again when not even two fit above (the bubble then hangs below the face).
-  const lineHeight = W >= 640 ? 24 : 20
-  const clampFor = (l: SpeechLine) => {
-    const room = head(l).y - BUBBLE_GAP - insets.top - BUBBLE_MARGIN
-    return room >= BUBBLE_CHROME + 3 * lineHeight || room < BUBBLE_CHROME + 2 * lineHeight ? 3 : 2
-  }
   const placed = new Map(placeBubbles(requests, { width: W, height: H, top: insets.top, bottom: insets.bottom }).map((p) => [p.id, p]))
   const measured = (key: string) => heights[key] !== undefined
 
@@ -85,10 +82,7 @@ export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headL
               className="absolute z-20 inline-flex h-10 max-w-40 items-center gap-1 justify-self-start rounded-full bg-amber-50 px-3 text-sm font-semibold text-slate-900 shadow-lg ring-1 ring-black/10"
               style={{ ...style, width: 'auto' }}
               aria-label={`Show what ${l.name} said`}
-              onClick={() => {
-                setPinned(l.key)
-                setExpanded(null)
-              }}
+              onClick={() => setPinned(l.key)}
             >
               <span className="truncate">{l.name}</span>
               <span aria-hidden="true">…</span>
@@ -103,16 +97,10 @@ export function SpeechBubbles({ lines, slotOf, insets, onReply, onDismiss, headL
             style={style}
             tailX={p.tailX}
             tailEdge={p.tailEdge}
-            lines={clampFor(l)}
-            expanded={expanded === l.key}
-            maxTextHeight={visibleHeight - 64}
-            onToggle={() => setExpanded((e) => (e === l.key ? null : l.key))}
+            maxTextHeight={maxTextHeight}
             onReply={() => onReply(l.characterId)}
             voice={voice ? { playing: voice.playingKey === l.key, toggle: () => (voice.playingKey === l.key ? voice.onStop() : voice.onPlay(l)) } : undefined}
-            onDismiss={() => {
-              if (expanded === l.key) setExpanded(null)
-              onDismiss(l.key)
-            }}
+            onDismiss={() => onDismiss(l.key)}
           />
         )
       })}
@@ -126,33 +114,14 @@ interface BubbleProps {
   style: { left: number; top: number; width: number; visibility: 'visible' | 'hidden' }
   tailX: number | null
   tailEdge: 'bottom' | 'top'
-  /** Lines shown while collapsed (2 or 3). */
-  lines: number
-  expanded: boolean
+  /** The text scrolls only beyond this (a line taller than the visible scene). */
   maxTextHeight: number
-  onToggle: () => void
   onReply: () => void
   onDismiss: () => void
   voice?: { playing: boolean; toggle: () => void }
 }
 
-function Bubble({ boxRef, line, style, tailX, tailEdge, lines, expanded, maxTextHeight, onToggle, onReply, onDismiss, voice }: BubbleProps) {
-  const [overflowing, setOverflowing] = useState(false)
-  const canToggle = overflowing || expanded
-  const text = (
-    <p
-      // Clamped text taller than its three lines gets "More" (checked after every layout).
-      ref={(el) => {
-        if (!el || expanded) return
-        const over = el.scrollHeight > el.clientHeight + 1
-        if (over !== overflowing) setOverflowing(over)
-      }}
-      className={`text-[15px] leading-5 text-slate-900 sm:text-base sm:leading-6 ${expanded ? 'overflow-y-auto overscroll-contain pr-1' : lines === 2 ? 'line-clamp-2' : 'line-clamp-3'}`}
-      style={expanded ? { maxHeight: Math.max(80, maxTextHeight) } : undefined}
-    >
-      {line.text}
-    </p>
-  )
+function Bubble({ boxRef, line, style, tailX, tailEdge, maxTextHeight, onReply, onDismiss, voice }: BubbleProps) {
   return (
     <section
       ref={boxRef}
@@ -204,18 +173,13 @@ function Bubble({ boxRef, line, style, tailX, tailEdge, lines, expanded, maxText
           ×
         </button>
       </header>
-      {canToggle ? (
-        <button type="button" onClick={onToggle} className="relative block w-full text-left focus:outline-none" aria-expanded={expanded} aria-label={expanded ? undefined : `${line.text} (show all)`}>
-          {text}
-          <span
-            className={`text-xs font-semibold text-amber-800 ${expanded ? 'mt-1 block text-right' : 'absolute bottom-0 right-0 bg-gradient-to-l from-amber-50 from-60% to-transparent pl-10'}`}
-          >
-            {expanded ? 'Less ▴' : 'More ▾'}
-          </span>
-        </button>
-      ) : (
-        text
-      )}
+      <p
+        data-testid="speech-text"
+        className="overflow-y-auto overscroll-contain text-[15px] leading-5 text-slate-900 sm:text-base sm:leading-6"
+        style={{ maxHeight: maxTextHeight }}
+      >
+        {line.text}
+      </p>
       {tailX !== null &&
         (tailEdge === 'top' ? (
           <span
