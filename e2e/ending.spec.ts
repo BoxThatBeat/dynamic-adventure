@@ -59,7 +59,10 @@ test.describe('the ending', () => {
     for (let i = 0; i < 100 && !(await endedCard.count()); i++) {
       // M13: the act's fights come up on the way; the player answers them with the combat buttons.
       const attack = page.getByTestId('combat-controls').getByRole('button', { name: 'Attack', exact: true })
-      if (await attack.isVisible()) await game.act(attack)
+      // The dice can lose a fight: get back up from the checkpoint and carry on.
+      const getUp = page.getByRole('button', { name: 'Get up', exact: true })
+      if (await getUp.isVisible()) await getUp.click()
+      else if (await attack.isVisible()) await game.act(attack)
       else await game.turn('finish the quest')
     }
     await expect(end).toBeVisible()
