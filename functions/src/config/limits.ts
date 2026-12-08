@@ -5,7 +5,8 @@
 
 /**
  * LLM-backed actions (story turns and new adventures) one player may take per UTC day.
- * Counted in `users/{uid}.quota`; failed turns are refunded.
+ * Counted in `users/{uid}.quota`; failed turns are refunded. M13: a long adventure is closed by
+ * turn 90 (100 at most with a fight running), so one full adventure always fits with room to spare.
  */
 export const DAILY_TURN_LIMIT = 300
 
@@ -42,11 +43,14 @@ export const MAX_NARRATION_CHARS = 4000
 
 /**
  * New images (cache misses: generations and edits) one player may cause per UTC day.
- * Counted in `users/{uid}.quota.images`; cache hits are free. At ~$0.034 per image this caps
- * one player at about $2 a day. Over the limit the game keeps going: new assets are stored as
+ * Counted in `users/{uid}.quota.images`; cache hits are free. At ~$0.035 per image this caps
+ * one player at about $3.50 a day. Over the limit the game keeps going: new assets are stored as
  * `deferred` (placeholders with a message) until a later request or a retry tomorrow.
+ * M13 (60 → 100): a long adventure needs about 70 new pictures in typical play and about 100 at
+ * the worst (every scar and look cap used: see NOTES-FOR-USER.md "M13"), so one full adventure
+ * no longer runs into the cap mid-story.
  */
-export const DAILY_IMAGE_LIMIT = 60
+export const DAILY_IMAGE_LIMIT = 100
 
 /** Generation attempts per asset before retries are refused for ASSET_RETRY_COOLDOWN_MS. */
 export const MAX_ASSET_ATTEMPTS = 3
@@ -103,11 +107,13 @@ export type RateLimitName = keyof typeof RATE_LIMITS
  * unit; narration costs 1 unit per started 500 characters. Cache hits are free.
  * Cost (gemini-3.8-flash-lite-tts, audio output $6.00 / 1M tokens at 25 tokens per second until
  * 2026-12-31, $12.00 from 2027; see config/models.ts): a typical 3–6 s line is $0.0005–0.001;
- * the worst case per unit (a full 500 characters, about 30 s of speech) is about $0.0045. So the
- * worst case for one player who uses every unit on uncached text is about $0.90 a day ($1.80 at
- * the 2027 price). Over the cap the game goes on silently.
+ * the worst case per unit (a full 500 characters, about 30 s of speech) is about $0.0045. Over the
+ * cap the game goes on silently.
+ * M13 (200 → 300): a long adventure of up to ~90 turns with about two lines a turn would run out
+ * mid-story at 200 (narration, off by default, adds 1-2 units a turn on top). Worst case now
+ * ≈ $1.35 a day ($2.70 at the 2027 price).
  */
-export const DAILY_TTS_LIMIT = 200
+export const DAILY_TTS_LIMIT = 300
 
 /** Characters per voice unit (narration is billed per started block). */
 export const TTS_CHARS_PER_UNIT = 500
@@ -137,10 +143,12 @@ export const TTS_PIPELINE_VERSION = 1
 export const DAILY_MUSIC_LIMIT = 10
 
 /**
- * New themes one adventure may pay for (`adventure.themesRequested`); worst case $0.20 per
- * adventure. Over either cap no theme is requested and the game simply stays quiet.
+ * New themes one adventure may pay for (`adventure.themesRequested`); worst case $0.32 per
+ * adventure. Over either cap no theme is requested and the game simply stays quiet. M13 (5 → 8):
+ * a long adventure meets about twice as many characters (the engine's own foes and traders share
+ * one cached theme across adventures, so they rarely cost anything).
  */
-export const MAX_THEMES_PER_ADVENTURE = 5
+export const MAX_THEMES_PER_ADVENTURE = 8
 
 /** Generation attempts per theme before it is left failed (a later request after the cooldown may retry). */
 export const MAX_THEME_ATTEMPTS = 3

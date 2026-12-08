@@ -13,7 +13,7 @@ import { PRESET_STYLES } from './prompts'
  * by joining the resolved event summaries. Not used in production; tests may use it too.
  *
  * Keywords: a direction / exit id (go), attack|fight|hit, talk|hello|ask (every friendly character
- * answers), trade|shop (spawns a merchant; "buy" buys), thank|please (trust up), insult|fool (trust
+ * answers), trade|shop (spawns a merchant; "buy" buys, "sell <item>" sells), thank|please (trust up), insult|fool (trust
  * down), take|grab|pick, search|look, use <item>, rest, burn|smash (scar the room), onward
  * (advance act), finish (end). Replies, hotspot taps and Examine (M4) are answered first; memory
  * summaries are deterministic (demoMemory).
@@ -32,7 +32,10 @@ import { PRESET_STYLES } from './prompts'
  * repeating it walks the story through the pacing guards; "finish" (victory), "sacrifice" (bittersweet) and
  * "too late" / "tragedy" (tragedy) end the story once end_adventure is allowed (before that they act like
  * "onward"). The final turn's narration is a deterministic epilogue. Defeat comes from dying three times
- * ("challenge" brings a foe strong enough).
+ * ("challenge" brings a foe strong enough). M13: before raising tension, "onward" works through what the
+ * act still needs: the main quest's steps, then new places (it walks through an unexplored way), then an
+ * owed trader (Pedlar Quill) and an owed fight (a Shadow Lurker); in a fight it attacks. New rooms get
+ * 3-5 hotspots and three ways out (every third one through a stair with its own hotspot).
  * Objectives (M11): the setup proposes a main quest (find the Old Map and reach the Mossy Passage; the
  * Silver Key and the Collapsed Hall; keep the map and reach the Watchtower; the Weary Traveller must
  * live). "onward" / "finish" first work on the main quest's open steps when the act may not move on yet
@@ -108,14 +111,29 @@ const DEMO_SETUPS: Record<Preset, { title: string; room: [string, string, string
   },
 }
 
-/** Demo hotspot rects, placed for the orientation the player is using (portrait: upper band only). */
-function demoHotspots(orientation: Orientation, names: [string, string]) {
+/**
+ * Demo hotspot rects, placed for the orientation the player is using (portrait: upper band only).
+ * Up to four features: the left and right edges, then the top centre and the upper right (the engine
+ * moves any that would overlap: world.ts arrangeHotspots).
+ */
+function demoHotspots(orientation: Orientation, names: readonly string[]) {
   const p = orientation === 'portrait'
-  return [
-    { id: slug(names[0]), label: names[0], kind: 'feature' as const, x: p ? 0.06 : 0.04, y: p ? 0.14 : 0.3, w: p ? 0.24 : 0.14, h: p ? 0.12 : 0.22 },
-    { id: slug(names[1]), label: names[1], kind: 'feature' as const, x: p ? 0.62 : 0.8, y: p ? 0.12 : 0.25, w: p ? 0.3 : 0.15, h: p ? 0.14 : 0.25 },
+  // Portrait: the story sheet covers the picture from about y 0.45, so all stay above that.
+  const rects = [
+    { x: p ? 0.06 : 0.04, y: p ? 0.14 : 0.3, w: p ? 0.24 : 0.14, h: p ? 0.12 : 0.22 },
+    { x: p ? 0.62 : 0.8, y: p ? 0.12 : 0.25, w: p ? 0.3 : 0.15, h: p ? 0.14 : 0.25 },
+    { x: p ? 0.37 : 0.42, y: p ? 0.11 : 0.06, w: p ? 0.24 : 0.16, h: p ? 0.08 : 0.14 },
+    { x: p ? 0.04 : 0.6, y: p ? 0.3 : 0.06, w: p ? 0.22 : 0.14, h: p ? 0.09 : 0.14 },
   ]
+  return names.slice(0, rects.length).map((name, i) => ({ id: slug(name), label: name, kind: 'feature' as const, ...rects[i]! }))
 }
+
+/** Feature names for the n-th demo room: 3 or 4 features (plus, every third room, a hotspot on its third way out). */
+const ROOM_FEATURES = [
+  ['loose stone', 'faded mural', 'cracked statue'],
+  ['iron grate', 'old well', 'broken cart', 'hanging chain'],
+  ['dusty shelf', 'carved door frame', 'rusted brazier'],
+] as const
 
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 
@@ -209,6 +227,11 @@ interface Parsed {
   sideQuests: string[]
   /** M12: the "improve_player: allowed" line of the Player section. */
   canGrow: boolean
+  /** M13: "Places reached in act N: X of at least Y" (null: no places rule). */
+  places: { reached: number; needed: number } | null
+  /** M13: the "## Story debts" section. */
+  owesTrader: boolean
+  owesFight: boolean
 }
 
 interface DemoRef {
@@ -246,6 +269,11 @@ function parseObjectives(text: string) {
     canPropose: sec.includes('propose_objective: allowed'),
     sideQuests: [...sec.matchAll(/^- obj-\d+ "([^"]+)"/gm)].map((m) => m[1]!),
   }
+}
+
+function placesOf(text: string): Parsed['places'] {
+  const m = /^Places reached in act \d: (\d+) of at least (\d+)/m.exec(text)
+  return m ? { reached: Number(m[1]), needed: Number(m[2]) } : null
 }
 
 function firstUserText(messages: readonly Message[]): string {
@@ -320,12 +348,20 @@ export function parseContext(text: string): Parsed {
     canAdvance: text.includes('advance_act: allowed'),
     canEnd: text.includes('end_adventure: allowed'),
     canGrow: text.includes('improve_player: allowed'),
+    places: placesOf(text),
+    owesTrader: /^- DEBT trader/m.test(section(text, 'Story debts')),
+    owesFight: /^- DEBT encounter/m.test(section(text, 'Story debts')),
     goal: /^Act goal: (.+)$/m.exec(text)?.[1]?.trim() ?? null,
     ...parseObjectives(text),
   }
 }
 
-const ROOM_NAMES = ['Mossy Passage', 'Collapsed Hall', 'Quiet Courtyard', 'Narrow Stair', 'Flooded Cellar', 'Old Workshop', 'Watchtower', 'Hidden Garden']
+/**
+ * Names for rooms made by walking, in turn. The later acts' quest rooms (Collapsed Hall, Watchtower)
+ * are not among them: made early by wandering, they would lie far from where the quest needs them
+ * (M13's longer acts walk through many rooms first).
+ */
+const ROOM_NAMES = ['Mossy Passage', 'Quiet Courtyard', 'Narrow Stair', 'Flooded Cellar', 'Old Workshop', 'Hidden Garden', 'Dusty Archive', 'Broken Bridge']
 
 function has(input: string, ...words: string[]): boolean {
   return words.some((w) => new RegExp(`\\b${w}`, 'i').test(input))
@@ -470,7 +506,8 @@ function firstRound(ctx: Parsed) {
     if (foe && has(input, 'parley', 'surrender', 'calm', 'talk', 'reason', 'yield', 'persuade')) {
       return [call('skill_check', { intent: `${PARLEY_INTENT} ${foe.name}`, stat: 'wits', difficulty: 'medium' })]
     }
-    if (foe && has(input, 'attack', 'fight', 'hit', 'strike', 'stab', 'shoot', 'punch', 'kill', 'swing')) {
+    // M13: pushing the story on in a fight means fighting through it.
+    if (foe && (has(input, 'attack', 'fight', 'hit', 'strike', 'stab', 'shoot', 'punch', 'kill', 'swing', 'onward') || endingFor(input))) {
       return [call('attack', { attackerId: 'player', targetId: foe.id, ...weaponArg(ctx) })]
     }
   }
@@ -488,6 +525,13 @@ function firstRound(ctx: Parsed) {
       const calls = fulfil(ctx, g)
       if (calls) return calls
     }
+    // M13: then the places the act still needs, the trader and the fight it owes.
+    if (ctx.places && ctx.places.reached < ctx.places.needed) {
+      const calls = exploreCalls(ctx)
+      if (calls) return calls
+    }
+    if (ctx.owesTrader && !ctx.inCombat) return [call('spawn_character', PEDLAR)]
+    if (ctx.owesFight && !ctx.inCombat && !ctx.characters.some((c) => c.hostile)) return [call('spawn_character', LURKER)]
     return [call('adjust_tension', { delta: 10, reason: 'the pressure builds' })]
   }
 
@@ -495,21 +539,7 @@ function firstRound(ctx: Parsed) {
   const exit = named ?? (has(input, 'back', 'return', 'leave') ? ctx.exits.find((e) => e.explored) : undefined)
   if (exit && (has(input, 'go', 'walk', 'head', 'enter', 'run', 'climb', 'move', 'open') || words.length <= 2)) {
     if (exit.explored) return [call('move', { exitId: exit.id })]
-    const name = ROOM_NAMES[(ctx.roomCount - 1) % ROOM_NAMES.length]!
-    return [
-      call('create_room', {
-        fromExitId: exit.id,
-        name: ctx.roomCount > ROOM_NAMES.length ? `${name} ${ctx.roomCount}` : name,
-        description: `A ${name.toLowerCase()} that smells of dust and old secrets.`,
-        backgroundPrompt: `${name.toLowerCase()}, atmospheric, empty of people`,
-        exits: [
-          { id: 'onward', label: 'A way onward' },
-          { id: 'side-door', label: 'A side door' },
-        ],
-        groundItems: ctx.roomCount % 2 === 0 ? [{ name: 'Strange Coin', description: 'Warm to the touch.', class: 'misc', tags: ['metal', 'valuable'], spritePrompt: 'an old coin', value: 5 }] : [],
-        hotspots: demoHotspots(ctx.orientation, ctx.roomCount % 2 === 0 ? ['loose stone', 'faded mural'] : ['cracked statue', 'iron grate']),
-      }),
-    ]
+    return [newRoom(ctx, exit.id)]
   }
 
   if (has(input, 'challenge', 'champion', 'provoke')) return [call('spawn_character', CHAMPION)]
@@ -534,20 +564,7 @@ function firstRound(ctx: Parsed) {
   if (has(input, 'attack', 'fight', 'hit', 'strike', 'stab', 'shoot', 'punch', 'kill')) {
     const target = ctx.characters.find((c) => c.hostile) ?? ctx.characters[0]
     if (target) return [call('attack', { attackerId: 'player', targetId: target.id, ...weaponArg(ctx) })]
-    return [
-      call('spawn_character', {
-        name: 'Shadow Lurker',
-        description: 'A thin, hissing shape that was waiting in the dark.',
-        spritePrompt: 'a thin shadowy creature with glowing eyes',
-        role: 'enemy',
-        hostile: true,
-        species: 'shade',
-        personality: 'hungry',
-        goal: 'drive intruders away',
-        stats: { maxHp: 6, might: 0, agility: 0, wits: 0, armor: 0, damage: { count: 1, sides: 4 } },
-        inventory: [{ name: 'Lurker Fang', description: 'A long black tooth, cold as ice.', class: 'misc', tags: ['sharp', 'magic'], spritePrompt: 'a long curved black fang', value: 6 }],
-      }),
-    ]
+    return [call('spawn_character', LURKER)]
   }
 
   const friendly = ctx.characters.filter((c) => !c.hostile)
@@ -596,23 +613,13 @@ function firstRound(ctx: Parsed) {
   if (has(input, 'trade', 'buy', 'shop', 'merchant', 'sell')) {
     const merchant = friendly.find((c) => c.role === 'merchant')
     if (merchant && merchant.carries[0] && has(input, 'buy')) return [call('give_item', { itemId: merchant.carries[0], fromCharacterId: merchant.id, price: 6 })]
+    // M13: selling ("sell the lamp oil"): the named item, else the first that is not a weapon; the engine caps the payment at its value.
+    if (merchant && has(input, 'sell')) {
+      const item = ctx.hotbar.find((h) => words.some((w) => w.length > 2 && h.name.toLowerCase().includes(w))) ?? ctx.hotbar.find((h) => h.cls !== 'weapon')
+      if (item) return [call('take_item', { itemId: item.id, toCharacterId: merchant.id, payment: 3, reason: `sold to ${merchant.name}` }), call('speak', { characterId: merchant.id, line: 'A fair trade. Pleasure doing business.' })]
+    }
     if (merchant) return [call('speak', { characterId: merchant.id, line: MERCHANT_PITCH, emotion: 'eager' })]
-    return [
-      call('spawn_character', {
-        name: 'Pedlar Quill',
-        description: 'A wiry pedlar with a cart full of clinking oddments and a grin that never quite reaches the eyes.',
-        spritePrompt: 'a wiry travelling pedlar with a huge backpack of pots and trinkets',
-        role: 'merchant',
-        hostile: false,
-        species: 'human',
-        personality: 'chatty, shrewd',
-        goal: 'turn a profit',
-        stats: { maxHp: 8, might: 0, agility: 1, wits: 2, armor: 0, damage: { count: 1, sides: 3 } },
-        trust: 0,
-        voiceStyle: 'fast and sing-song',
-        inventory: [{ name: 'Lamp Oil', description: 'A small flask of oil.', class: 'consumable', tags: ['flammable', 'liquid'], spritePrompt: 'a small flask of lamp oil', value: 6, uses: 1 }],
-      }),
-    ]
+    return [call('spawn_character', PEDLAR)]
   }
 
   if (friendly.length && KIND_WORDS.some((w) => input.includes(w))) return replyCalls(ctx, friendly[0]!)
@@ -667,6 +674,70 @@ function firstRound(ctx: Parsed) {
     return [call('skill_check', { intent: 'search the area carefully', stat: 'wits', difficulty: 'medium' })]
   }
   return []
+}
+
+// ---------------------------------------------------------------- places, trader, fights (M13)
+
+/** A new room behind `exitId`: the demo's room names in turn, 3-5 hotspots, three ways out (the way back included). */
+function newRoom(ctx: Parsed, exitId: string) {
+  const n = ctx.roomCount
+  const name = ROOM_NAMES[(n - 1) % ROOM_NAMES.length]!
+  const third = n % 3 === 0
+  const features = third ? ROOM_FEATURES[1] : ROOM_FEATURES[n % ROOM_FEATURES.length]!
+  const p = ctx.orientation === 'portrait'
+  return call('create_room', {
+    fromExitId: exitId,
+    name: n > ROOM_NAMES.length ? `${name} ${n}` : name,
+    description: `A ${name.toLowerCase()} that smells of dust and old secrets.`,
+    backgroundPrompt: `${name.toLowerCase()}, atmospheric, empty of people, with ${features.join(', ')}`,
+    // With the way back: three ways out, the third room's through a stair with its own hotspot.
+    exits: [{ id: 'onward', label: 'A way onward' }, third ? { id: 'stair', label: 'A narrow stair' } : { id: 'side-door', label: 'A side door' }],
+    groundItems: n % 2 === 0 ? [{ name: 'Strange Coin', description: 'Warm to the touch.', class: 'misc', tags: ['metal', 'valuable'], spritePrompt: 'an old coin', value: 5 }] : [],
+    hotspots: [
+      ...demoHotspots(ctx.orientation, features),
+      ...(third ? [{ id: 'stair-way', label: 'Narrow stair', kind: 'exit', targetId: 'stair', x: p ? 0.74 : 0.44, y: p ? 0.3 : 0.24, w: p ? 0.22 : 0.12, h: p ? 0.09 : 0.3 }] : []),
+    ],
+  })
+}
+
+/** Somewhere new: through an unexplored way, else on through an explored one (maybe to unexplored ways there). */
+function exploreCalls(ctx: Parsed): ReturnType<typeof call>[] | null {
+  const open = ctx.exits.find((e) => !e.explored && !e.locked)
+  if (open) return [newRoom(ctx, open.id)]
+  const known = ctx.exits.filter((e) => e.explored)
+  const pick = known[ctx.roomCount % Math.max(1, known.length)]
+  return pick ? [call('move', { exitId: pick.id })] : null
+}
+
+const PEDLAR = {
+  name: 'Pedlar Quill',
+  description: 'A wiry pedlar with a cart full of clinking oddments and a grin that never quite reaches the eyes.',
+  spritePrompt: 'a wiry travelling pedlar with a huge backpack of pots and trinkets',
+  role: 'merchant',
+  hostile: false,
+  species: 'human',
+  personality: 'chatty, shrewd',
+  goal: 'turn a profit',
+  stats: { maxHp: 8, might: 0, agility: 1, wits: 2, armor: 0, damage: { count: 1, sides: 3 } },
+  trust: 0,
+  voiceStyle: 'fast and sing-song',
+  inventory: [
+    { name: 'Lamp Oil', description: 'A small flask of oil.', class: 'consumable', tags: ['flammable', 'liquid'], spritePrompt: 'a small flask of lamp oil', value: 6, uses: 1 },
+    { name: 'Travel Bread', description: 'Dense, filling, keeps for weeks.', class: 'consumable', tags: ['edible', 'healing'], spritePrompt: 'a round loaf of dark travel bread', heal: 3, value: 4, singleUse: true },
+  ],
+}
+
+const LURKER = {
+  name: 'Shadow Lurker',
+  description: 'A thin, hissing shape that was waiting in the dark.',
+  spritePrompt: 'a thin shadowy creature with glowing eyes',
+  role: 'enemy',
+  hostile: true,
+  species: 'shade',
+  personality: 'hungry',
+  goal: 'drive intruders away',
+  stats: { maxHp: 6, might: 0, agility: 0, wits: 0, armor: 0, damage: { count: 1, sides: 4 } },
+  inventory: [{ name: 'Lurker Fang', description: 'A long black tooth, cold as ice.', class: 'misc', tags: ['sharp', 'magic'], spritePrompt: 'a long curved black fang', value: 6 }],
 }
 
 // ---------------------------------------------------------------- endings (M7)

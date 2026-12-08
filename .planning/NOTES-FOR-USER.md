@@ -6,6 +6,11 @@ The game is complete through M9 (the last milestone) and has only run on the loc
 provider and (2026-12-06) the real Gemini API: see "Real-model smoke test" at the end. The README (`README.md`) has the full setup, deploy checklist, smoke test and cost table; this section is the
 short version. The per-milestone notes below are the history of decisions; notes that no longer apply are marked **(obsolete)**.
 
+Playtest round 2 (`.planning/ROUND2-plan.md`) is built through **M13** (2026-12-08, not deployed): adventures are now about
+twice as long (50–80 turns, at least 10 places before the finale), every act owes fights and the story owes a trader, and
+rooms offer 3–5 things to look at. Saves made before M13 keep the old, shorter pacing. Pictures per long adventure: about
+72 (≈ $2.45); the daily picture cap went from 60 to 100 so one long adventure fits. Details: section "M13" at the end.
+
 Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm run test:integration` and (since
 2026-12-06) `npm run test:e2e`, a Playwright browser suite of the whole app on the emulators (README "Browser end-to-end
 tests").
@@ -66,26 +71,30 @@ to check:
 | Default | Value | Where |
 |---|---|---|
 | Daily story turns per player (failed turns refunded; combat buttons, drops free) | 300 | `functions/src/config/limits.ts` `DAILY_TURN_LIMIT` |
-| Daily picture generations per player (cache misses only) | 60 (≈ $2 max) | `limits.ts` `DAILY_IMAGE_LIMIT` |
-| Daily voice units per player (line = 1, narration = 1 per 500 chars, cache hits free) | 200 (≈ $0.90 max; $1.80 from 2027) | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` |
+| Daily picture generations per player (cache misses only) | 100 (≈ $3.40 max; one long adventure ≈ 72) | `limits.ts` `DAILY_IMAGE_LIMIT` |
+| Daily voice units per player (line = 1, narration = 1 per 500 chars, cache hits free) | 300 (≈ $1.35 max; $2.70 from 2027) | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` |
 | Short-window rate limits (e.g. turns: 5 at once, then 1 per 3 s) | per callable | `limits.ts` `RATE_LIMITS` |
 | Character themes on (volume 50 %), character voices on, narration off, not muted, pause sound in the background | defaults | `shared/src/settings.ts` `DEFAULT_SETTINGS` |
 | Display/play defaults: medium text, motion follows the device, panel 85 %, dice shown, hotspots via Look, confirm drops, auto-scroll, fantasy preset; all optional pictures on (the tension display and its setting were removed in M11) | defaults | `DEFAULT_SETTINGS` |
-| Quests: 2 steps per act in the main quest, 1–2 per side quest, at most 3 side quests open (16 in a story), none offered in act 3 | | `balance.ts` `PRIMARY_GATES_PER_ACT`, `SECONDARY_GATES`, `MAX_ACTIVE_SECONDARIES`, `MAX_OBJECTIVES` |
-| Missing quest things ("debts"): due 5 / 6 / 3 turns into acts 1 / 2 / 3 (side quests: 4 turns after they start), placed by the engine 2 turns later | | `balance.ts` `DEBT` |
-| Stuck on the main quest: a hint from 4 turns, easier checks from 7; a chapter done in under half the act's minimum turns adds 10 tension | | `balance.ts` `STALL`, `RUSH` |
-| New themes per player per day / per adventure | 10 ($0.40) / 5 ($0.20) | `limits.ts` `DAILY_MUSIC_LIMIT`, `MAX_THEMES_PER_ADVENTURE` |
+| Quests: up to 3 steps per act in the main quest (M13; was 2), 1–2 per side quest, at most 3 side quests open (16 in a story), none offered in act 3 | | `balance.ts` `PRIMARY_GATES_PER_ACT`, `SECONDARY_GATES`, `MAX_ACTIVE_SECONDARIES`, `MAX_OBJECTIVES` |
+| Missing quest things ("debts"): due 10 / 12 / 6 turns into acts 1 / 2 / 3 (side quests: 6 turns after they start), placed by the engine 3 turns later (saves from before M13: 5 / 6 / 3, 4, 2) | | `balance.ts` `DEBT`, `LEGACY_DEBT` |
+| Stuck on the main quest: a hint from 7 turns, easier checks from 12 (before M13: 4 / 7); a chapter done in under half the act's minimum turns adds 10 tension | | `balance.ts` `STALL`, `RUSH` |
+| Places (M13): at least 5 new places in act 1 and 5 in act 2 before the story may move on (none in act 3; a forced act change ignores it); a nudge to the storyteller after 4 turns without a new place; after 6, the engine opens a new way out | | `balance.ts` `ROOMS` |
+| Fights (M13): owed at turns 6, 12 of act 1; 5, 11, 16 of act 2; 4 of act 3; overdue by 3 turns, the engine starts one (only while you have 75 % health or more, are not on your last life and the story is before turn 80) | | `balance.ts` `ENCOUNTERS`, `shared/src/game/debts.ts` |
+| Trader (M13): someone who buys and sells, owed by turn 8 of act 1 (again by turn 6 of act 2 if gone); the engine places a pedlar 3 turns later | | `balance.ts` `TRADER`, `debts.ts` |
+| Hotspots (M13): the storyteller is asked for 3–5 per room (at most 5 kept), 2–3 ways out; laid out apart, within x 0.1–0.9 of the picture | | `balance.ts` `MAX_HOTSPOTS_PER_ROOM`, `HOTSPOT_SIDE_MARGIN`, `functions/src/game/prompts.ts` |
+| New themes per player per day / per adventure | 10 ($0.40) / 8 ($0.32) | `limits.ts` `DAILY_MUSIC_LIMIT`, `MAX_THEMES_PER_ADVENTURE` |
 | Who gets a theme | bosses, merchants; npcs/allies with a proper name; named enemies after they talk | `shared/src/music.ts` |
 | Theme plays twice, then quiet until the cast changes; voices duck music to 30 % | | `src/lib/audio/themePlayer.ts` |
 | Music style per preset | folk-orchestral / retro synth / 1940s noir jazz / eerie chamber | `functions/src/game/prompts.ts` `musicStyle` |
 | Narrator voice per preset | Sadaltager / Iapetus / Algenib / Enceladus | `functions/src/config/models.ts` `NARRATOR_VOICES` |
 | Saves per player | 5 | `shared/src/config.ts` `MAX_SAVES` |
 | Lives (third death ends in defeat) | 3 | `shared/src/game/balance.ts` `MAX_DEATHS` |
-| Story length: ending allowed from turn 25 in act 3; forced bittersweet at 45 | | `balance.ts` `PACING` |
+| Story length (M13): ending allowed from turn 50 in act 3, wrap-up from 80, forced bittersweet at 90, hard stop 100 (saves from before M13: 25 / 40 / 45 / 50) | | `balance.ts` `PACING`, `LEGACY_PACING` |
 | Automatic "wounded" sprite edit at half HP | on | `balance.ts` `AUTO_WOUNDED_VARIANT` |
-| Drawn scars (3 per room, 8 per adventure), drawn looks (3 per character, 12 per adventure) | | `balance.ts` |
+| Drawn scars (3 per room, 12 per adventure), drawn looks (3 per character, 16 per adventure) | | `balance.ts` |
 | Player start: 20 HP, +1 stats, 10 gold; world limits (40 rooms, 4 characters per room, ...) | | `balance.ts` |
-| Earned growth (M12): growths per act 1 / 2 / 1, at least 4 turns apart; +1 might/agility/wits (caps 2 / 3 / 4 by act) or +4 max health (caps 24 / 30 / 34). No change ever comes from a new act | | `balance.ts` `GROWTH` |
+| Earned growth (M12, M13): growths per act 2 / 3 / 2, at least 6 turns apart (before M13: 1 / 2 / 1, 4 apart); +1 might/agility/wits (caps 2 / 3 / 4 by act) or +4 max health (caps 24 / 30 / 34). No change ever comes from a new act | | `balance.ts` `GROWTH` |
 | Player name (M12): at most 24 characters kept (60 accepted before cleaning); empty means a random built-in name for the preset | | `balance.ts` `PLAYER_NAME_MAX`, `shared/src/api.ts` `MAX_PLAYER_NAME_INPUT`, `shared/src/game/names.ts` |
 | Art style fixed per preset (better cache hits) | | `functions/src/game/prompts.ts` |
 | Recipes shared by everyone, keyed by the two item names | | `shared/src/game/crafting.ts` `recipePairKey` |
@@ -833,3 +842,85 @@ MockGemini and the demo storyteller only; nothing is deployed and no real model 
   - The name field and dice on the new-adventure screen.
   - Whether the notice toasts feel helpful or noisy in a fight (several blows from one foe are added up into one).
   - With the real model (never tried): whether it rejects only what it should, and grows the player rarely enough.
+
+## M13 — longer, fuller adventures (2026-12-08)
+
+Details are in the M13 handoff at the bottom of `.planning/ROUND2-plan.md`. Built and tested on the emulators with
+MockGemini and the demo storyteller only. Nothing is deployed and no real model was called.
+
+- **Old saves keep the old pacing.**
+  - Every adventure now has a pacing profile. New ones are "long"; saves from before M13 are "legacy" and keep every M12 number.
+  - The engine stages no fights, trader or new ways for them, and they end on their old schedule (tested, also through Firestore).
+- **Twice as long.**
+  - Every timing was doubled and every tension step halved, so the story builds the same way over twice the turns.
+    - The ending can come from turn 50; the storyteller is told to wrap up from 80; the engine ends it bittersweet at 90.
+    - Acts last about 14–26, 18–32 and 8–20 turns.
+  - Quest deadlines, the stuck-on-the-quest help and the spacing of earned growth were stretched to match (table below). The main quest may now have 3 steps per act.
+- **Twice the places.**
+  - The storyteller may not move to the next act until you have reached 5 new places in act 1 and 5 in act 2. It sees a counter and, after 4 turns without a new place, a nudge to open the map.
+  - If you stay put for 6 turns while places are missing, the engine adds a new way out of the room you are in ("A way onward you had not noticed before").
+  - An act that runs too long still changes by force, so the places rule can never strand you.
+  - Measured with the demo storyteller: a mixed player reached 12 places in 56 turns (old pacing: 7 in 32); a player who only pushes on reached 11 in 50 (old: 4 in 25).
+- **More to choose from, no suggestions.**
+  - The storyteller is asked for 3–5 hotspots per room and 2–3 ways out (the way back included). It is told never to offer menus or lists of options. The game itself suggests nothing.
+  - Hotspots are laid out by the engine:
+    - never overlapping;
+    - within the middle 80 % of the picture's width (a phone shows only about x 0.09–0.91 of the picture);
+    - nudged off where the characters stand. Characters still draw on top.
+  - With Look on, each label sits inside its own outline, so labels no longer pile up on a phone.
+  - Checked with screenshots at 390×844 and 1920×1080: five hotspots and three ways out.
+    - On the phone every outline is whole.
+    - On the desktop with the log open, the two outermost boxes just touch the picture's edges, a few pixels short of whole.
+- **More enemies.**
+  - Each act owes fights: 2 in act 1 (around turns 6 and 12 of the act), 3 in act 2 (5, 11, 16), 1 in act 3 (turn 4). The storyteller sees them as "story debts", with a hint to vary them (ambush, guard, beast, rival) and never to use someone a quest needs. Any fight the story starts pays the next one.
+  - Overdue by 3 turns, the engine starts one itself: with a hostile already in the room, or else a fixed foe for the setting (a roadside cutthroat, a feral beast, ...).
+  - These foes are deliberately weak (act 1: 5 health; act 3: 10 health and 1 armour). A test fights 60 × 3 of them with a starting character: at least 95 % wins.
+  - The engine never starts a fight:
+    - while you are below 75 % health;
+    - while you are on your last life;
+    - from turn 80;
+    - when a hostile character a quest needs is in the room.
+- **A trader in every adventure.**
+  - The story owes someone who buys and sells by turn 8 of act 1 (and again by turn 6 of act 2 if they are gone).
+  - Overdue, the engine places a pedlar with cheap stock clamped to the act's budget.
+  - Tapping a merchant now shows their wares with prices ("Wares · buys goods too"). You still buy and sell by typing ("I buy the lamp oil", "I sell the lamp oil"), and gold changes show the M12 notices.
+- **Cost.**
+  - A long adventure makes about **72 new pictures ≈ $2.45** at $0.034 each: about 16 backgrounds, 16 characters, 25 item icons, 3 scars and 12 new looks. A heavy one makes about 98 ≈ $3.33; an M12-length one about 36 ≈ $1.22.
+  - The engine's foes and pedlars use the same picture prompt for every player of a setting, so after the first time they are free.
+  - Caps changed so one long adventure cannot run out mid-story:
+    - pictures 60 → **100 a day** (≈ $3.40 worst case);
+    - voice units 200 → **300 a day** (≈ $1.35; $2.70 from 2027);
+    - themes per adventure 5 → **8** ($0.32);
+    - drawn scars per adventure 8 → 12;
+    - drawn looks 12 → 16.
+  - Unchanged: turns (300 a day, about 3 long adventures) and themes per day (10).
+  - Two long adventures in one day can reach the picture cap; then new pictures are held back ("deferred", retried on a later request once the cap allows) and the game goes on without them, as before.
+- **Constants (old → new)**, all in `shared/src/game/balance.ts` unless noted. The old values stay as `LEGACY_*` for old saves.
+  - Acts (minimum / storyteller told to move on / forced):
+    - act 1: 7 / 10 / 13 → 14 / 20 / 26;
+    - act 2: 9 / 13 / 16 → 18 / 26 / 32;
+    - act 3 minimum: 4 → 8.
+  - Ending window: 25 / 40 / 45 / 50 → 50 / 80 / 90 / 100.
+  - Tension per turn: 3 → 1.5. Event steps halved: fight +8 → +4, enemy beaten −6 → −3, fled +4 → +2, failed check +3 → +1.5, success −2 → −1, death +5 → +3, per health lost 0.5 → 0.25.
+  - Quests and help:
+    - quest deadlines 5 / 6 / 3 → 10 / 12 / 6; side quests 4 → 6; grace 2 → 3;
+    - stuck help 4 / 7 → 7 / 12;
+    - growth 1 / 2 / 1, 4 apart → 2 / 3 / 2, 6 apart;
+    - main-quest steps per act: 2 → 3.
+  - Hotspots per room 10 → 5. New: `ROOMS`, `ENCOUNTERS`, `TRADER`, `HOTSPOT_SIDE_MARGIN`.
+  - In `functions/src/config/limits.ts`: `DAILY_IMAGE_LIMIT` 100, `DAILY_TTS_LIMIT` 300, `MAX_THEMES_PER_ADVENTURE` 8.
+- **Assumptions and deviations**:
+  - "Twice as many rooms" is guaranteed as a floor (10 places before the finale), not as an exact doubling for every way of playing. The demo's mixed player got about 1.7×; a player who only pushes on got 2.75×. Act 3 has no minimum, so the finale is never held up.
+  - Fights and the trader are owed, but they hold nothing up: an act can move on and the story can end without them.
+  - The engine's fights wait while you are hurt. A player who never heals may meet fewer than the full count.
+  - The wares list is information only (no Buy button), so nothing reads like a suggested action.
+  - The tappable band in portrait still reaches partly under the story sheet, as before M13.
+- **Firestore rules**: unchanged (the new fields are written by the server only).
+- **Please check when playing** (all of this is untested with the real model):
+  - Whether 50–80 turns feels right, or drags in act 2.
+  - Whether the storyteller really makes 3–5 meaningful hotspots and 2–3 exits.
+  - Whether hotspot outlines line up with the painted things now that they are kept apart and off the sides.
+  - Whether the engine's ambushes feel abrupt ("A roadside cutthroat steps out…").
+  - Whether the trader turns up early enough to be useful.
+  - Whether the wares list on a merchant's card is enough of a hint to try buying.
+  - The bill: about $2.50 per long adventure is the expectation.

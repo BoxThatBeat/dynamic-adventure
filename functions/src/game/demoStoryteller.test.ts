@@ -1,4 +1,4 @@
-import { PRESETS, type World } from '@adventure/shared'
+import { PRESETS, ROOMS, type World } from '@adventure/shared'
 import { describe, expect, it } from 'vitest'
 import { demoWorld } from '../../test/fixtures'
 import { MockGemini } from '../gemini'
@@ -47,6 +47,49 @@ describe('demo storyteller (emulator play)', () => {
       ['rusty-lever', 'feature', null],
     ])
     expect(parsed.orientation).toBe('portrait')
+    // M13: the places rule and the story debts (nothing owed yet: the debt lines appear once due soon).
+    expect(parsed.places).toEqual({ reached: 1, needed: ROOMS.minPerAct[1] })
+    expect(parsed.owesTrader).toBe(true)
+    expect(parsed.owesFight).toBe(true)
+  })
+
+  it('M13: once the quest steps and places are done, "onward" brings the owed trader, then the owed fight', async () => {
+    const mock = new MockGemini().setTextHandler(demoTextHandler)
+    let world: World = demoWorld()
+    // Act 1's quest steps and places done (the places rule counts first visits).
+    for (const g of world.adventure.objectives[0]!.steps[0]!.gates) g.state = 'done'
+    world.adventure.objectives[0]!.steps[0]!.completedTurn = 0
+    world.adventure.firstVisits = Array.from({ length: ROOMS.minPerAct[1] }, (_, i) => ({ roomId: `room-${90 + i}-x`, turn: 0, act: 1 as const }))
+    const play = async (input: string) => {
+      const r = await runStoryTurn(mock, { world, input, recent: [], orientation: 'portrait' })
+      world = r.resolution.world
+      return r.resolution.outcomes.map((o) => o.name)
+    }
+    expect(await play('onward')).toEqual(['start_turn', 'spawn_character', 'speak'])
+    expect(Object.values(world.characters).find((c) => c.role === 'merchant')).toMatchObject({ name: 'Pedlar Quill' })
+    expect(await play('onward')).toEqual(['start_turn', 'spawn_character', 'attack'])
+    expect(world.adventure.encounters).toHaveLength(1)
+    // In a fight (unless the first blow ended it), pushing on means fighting.
+    const next = world.adventure.combat ? await play('finish') : ['start_turn', 'attack']
+    expect(next).toEqual(['start_turn', 'attack'])
+  })
+
+  it('M13: new rooms have 3-5 hotspots and 2-3 ways out', async () => {
+    const mock = new MockGemini().setTextHandler(demoTextHandler)
+    let world: World = demoWorld()
+    const counts: [number, number][] = []
+    for (let i = 0; i < 6; i++) {
+      const r = await runStoryTurn(mock, { world, input: 'go onward', recent: [], orientation: 'portrait' })
+      world = r.resolution.world
+      if (i === 0) world = (await runStoryTurn(mock, { world, input: 'go north', recent: [], orientation: 'portrait' })).resolution.world
+      const room = world.rooms[world.adventure.currentRoomId]!
+      counts.push([room.hotspots.length, room.exits.filter((e) => e.targetRoomId === null || e.id !== room.exits[0]!.id).length])
+    }
+    for (const [hotspots] of counts) expect(hotspots).toBeGreaterThanOrEqual(3)
+    expect(Math.max(...counts.map(([h]) => h))).toBe(5)
+    const rooms = Object.values(world.rooms).filter((r) => r.id !== world.adventure.firstVisits[0]!.roomId)
+    for (const r of rooms) expect(r.exits.length).toBeGreaterThanOrEqual(2)
+    for (const r of rooms) expect(r.exits.length).toBeLessThanOrEqual(3) // the way back included
   })
 
   it('plays a short adventure through the real pipeline', async () => {
@@ -139,8 +182,8 @@ describe('demo storyteller (emulator play)', () => {
     expect(passage.resolution.outcomes.map((o) => o.name)).toEqual(['start_turn', 'create_room', 'move'])
     expect(changes(passage)).toEqual(['obj-1 progress', 'obj-1 milestone'])
     expect(primary().steps[0]!.completedTurn).toBe(2)
-    // Nothing open: the pressure builds instead (the act still needs its turns).
-    expect((await play('onward')).resolution.outcomes.map((o) => o.name)).toEqual(['start_turn', 'adjust_tension'])
+    // M13: no quest step open, so the places the act still needs: somewhere new.
+    expect((await play('onward')).resolution.outcomes.map((o) => o.name)).toEqual(['start_turn', 'create_room', 'move'])
     // Narration never reads out the objective bookkeeping.
     expect(map.narration).not.toMatch(/Quest step/)
 

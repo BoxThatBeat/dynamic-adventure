@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   GROWTH,
+  PACING,
   PLAYER_NAMES,
   PLAYER_NAME_MAX,
   PLAYER_STATS,
@@ -19,7 +20,7 @@ import {
   type Resolution,
   type World,
 } from '../index'
-import { OPTS, SETUP, apply, eventOf, eventsOf, itemId, newWorld, ok, patch, spawn } from './fixtures'
+import { OPTS, SETUP, apply, eventOf, eventsOf, itemId, newWorld, ok, patch, spawn, withPlaces } from './fixtures'
 
 /**
  * M12: fair rules. No silent changes to health, max health, gold or stats (every change is a
@@ -110,27 +111,28 @@ describe('no silent changes (M12)', () => {
   })
 
   it('never changes numbers merely because the act changed (chosen or forced)', () => {
-    const w = at(newWorld(), { turn: 9, tension: 40 })
+    const w = withPlaces(at(newWorld(), { turn: PACING.acts[1].minTurns + 1, tension: 40 }), 5)
     const chosen = ok(w, { name: 'advance_act', args: { reason: 'found the tower' } })
     expect(numbers(chosen.world)).toEqual(numbers(w))
     expect(eventOf(chosen.events, 'act_advanced').summary).not.toMatch(/HP|restored/)
-    const forced = startTurn(at(newWorld(), { turn: 30, actStartedTurn: 0 }), OPTS)
+    const forced = startTurn(at(newWorld(), { turn: PACING.acts[1].forceAfterTurns + 1, actStartedTurn: 0 }), OPTS)
     expect(forced.world.adventure.act).toBe(2)
     expect(numbers(forced.world)).toEqual(numbers(newWorld()))
   })
 })
 
 describe('earned growth: improve_player (M12)', () => {
-  it('raises one stat by the step, with the reason, once per act-1', () => {
+  it('raises one stat by the step, with the reason, a few times per act', () => {
     const w = newWorld()
     const r = ok(w, grow({ stat: 'might' }))
     expect(r.world.adventure.player.stats.might).toBe(2)
     expect(eventOf(r.events, 'player_changed')).toMatchObject({ stat: 'might', delta: 1, kind: 'growth', cause: 'weeks of drills with the old sergeant' })
     expect(r.world.adventure.player.growth).toEqual([{ turn: 0, act: 1, stat: 'might', amount: 1, reason: 'weeks of drills with the old sergeant' }])
     expectAnnounced(w, r)
-    // Act 1 allows GROWTH.perAct[1] growths; the next is refused even after the spacing.
-    expect(GROWTH.perAct[1]).toBe(1)
-    expect(apply(at(r.world, { turn: 10 }), grow({ stat: 'wits' })).rejections[0]).toMatchObject({ code: 'capacity', reason: expect.stringContaining('once in this act') })
+    // Act 1 allows GROWTH.perAct[1] growths (M13: two in the longer act); the next is refused even after the spacing.
+    expect(GROWTH.perAct[1]).toBe(2)
+    const twice = ok(at(r.world, { turn: GROWTH.minTurnsBetween }), grow({ stat: 'wits' })).world
+    expect(apply(at(twice, { turn: 3 * GROWTH.minTurnsBetween }), grow({ stat: 'agility' })).rejections[0]).toMatchObject({ code: 'capacity', reason: expect.stringContaining('2 times in this act') })
   })
 
   it('clamps the amount, raises max health with health, and stops at the act cap', () => {

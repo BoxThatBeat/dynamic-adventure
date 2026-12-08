@@ -203,6 +203,12 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
   }),
   ev('checkpoint_restored', { roomId: z.string(), hp: z.int() }),
   /**
+   * M13: the engine put in something the story owed because the storyteller was late: an ambush
+   * (the act's fights), a trader, or a new way out of a room (places per act). The summary is in
+   * fiction (the narrator tells it); the spawn, fight or exit itself has its own events.
+   */
+  ev('story_placed', { what: z.enum(['encounter', 'trader', 'way']), roomId: z.string(), characterId: nullableId, exitId: nullableId }),
+  /**
    * M12: one of the player's numbers changed (health, max health, gold, a stat). Every such change
    * emits exactly this event, with the cause the player reads in a notice ("−3 health: the falling
    * beam"); the engine guarantees it (engine.ts auditPlayer). `kind` says what caused it:

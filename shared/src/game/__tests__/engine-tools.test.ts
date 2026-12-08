@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { HOTBAR_SIZE, MAX_SCARS_PER_ROOM, applyPlayerAction, currentRoom, outcomeToFunctionResponse, type World } from '../index'
+import { HOTBAR_SIZE, HOTSPOT_MAX_SIZE, MAX_SCARS_PER_ROOM, applyPlayerAction, currentRoom, outcomeToFunctionResponse, type World } from '../index'
 import { OPTS, apply, eventOf, eventsOf, itemId, newWorld, ok, patch, spawn, types } from './fixtures'
 
 function withNorthRoom(world: World = newWorld()): World {
@@ -77,7 +77,8 @@ describe('create_room and move', () => {
     const room = Object.values(r.world.rooms).find((x) => x.name === 'Maze')!
     expect(room.exits).toHaveLength(6)
     const big = room.hotspots.find((h) => h.id === 'big')!
-    expect(big.landscape).toEqual({ x: 0, y: 0.5, w: 1, h: 0.2 })
+    // M13: no hotspot wider than HOTSPOT_MAX_SIZE (it would hide its neighbours); kept centred where proposed.
+    expect(big.landscape).toEqual({ x: 0.34, y: 0.5, w: HOTSPOT_MAX_SIZE.w, h: 0.2 })
     expect(room.hotspots.find((h) => h.id === 'ghost')!.kind).toBe('feature')
   })
 })

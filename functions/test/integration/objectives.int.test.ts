@@ -1,4 +1,4 @@
-import { AdventureDocSchema, EMULATOR_PROJECT_ID, TurnRecordSchema, type AdventureDoc, type Orientation, type TurnRecord } from '@adventure/shared'
+import { AdventureDocSchema, EMULATOR_PROJECT_ID, LEGACY_PACING, PACING, TurnRecordSchema, type AdventureDoc, type Orientation, type TurnRecord } from '@adventure/shared'
 import { FieldValue } from 'firebase-admin/firestore'
 import type { CallableRequest } from 'firebase-functions/v2/https'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -85,7 +85,9 @@ describe('objectives (M11)', () => {
     adv = await adventure(id)
     expect(adv.objectives[0]!.steps[0]!.completedTurn).toBe(2)
     expect(changesIn((await log(id)).at(-1)!)).toEqual(['obj-1 progress', 'obj-1 milestone'])
-    for (let i = 0; i < 12 && (await adventure(id)).act === 1; i++) await turn(uid, id, 'onward')
+    // M13: act 1 now needs its minimum turns and places too, and a dice-driven fight can take turns on the way;
+    // the forced act change bounds it whatever the dice do.
+    for (let i = 0; i < PACING.acts[1].forceAfterTurns + 2 && (await adventure(id)).act === 1; i++) await turn(uid, id, 'onward')
     expect((await adventure(id)).act).toBe(2)
     // Act 2's milestone is the one the storyteller is shown now.
     await turn(uid, id, 'look around')
@@ -147,11 +149,13 @@ describe('objectives (M11)', () => {
   it('a save from before M11 (no objectives field) loads and plays without quest gates', async () => {
     const uid = 'm11-old'
     const id = await create(uid)
-    await db().doc(`adventures/${id}`).update({ objectives: FieldValue.delete() })
+    // A save that old also predates M13's pacing profile, fight log and places log.
+    await db().doc(`adventures/${id}`).update({ objectives: FieldValue.delete(), pacingProfile: FieldValue.delete(), encounters: FieldValue.delete(), firstVisits: FieldValue.delete() })
     expect((await db().doc(`adventures/${id}`).get()).get('objectives')).toBeUndefined()
     expect((await adventure(id)).objectives).toEqual([])
     // "onward" only raises tension until the pacing allows the act change: no quest steps to work on.
-    for (let i = 0; i < 12 && (await adventure(id)).act === 1; i++) await turn(uid, id, 'onward')
+    // (The save plays the old pacing; the forced act change bounds the loop either way.)
+    for (let i = 0; i < LEGACY_PACING.acts[1].forceAfterTurns + 2 && (await adventure(id)).act === 1; i++) await turn(uid, id, 'onward')
     const adv = await adventure(id)
     expect(adv.act).toBe(2)
     expect(adv.player.hotbar.some((it) => it?.name === 'Old Map')).toBe(false)

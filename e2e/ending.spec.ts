@@ -31,14 +31,19 @@ async function downloadPostcard(game: Game, shape: 'Phone' | 'Wide') {
 
 test.describe('the ending', () => {
   test('play to the end: end screen, postcards in both shapes, a read-only finished save', async ({ game, page }) => {
-    test.slow() // about 25 turns to an ending the pacing rules allow
+    test.slow() // about 50 turns to an ending the pacing rules allow (M13)
     await game.newAdventure()
     await game.turn('hello, is anyone there?') // someone to remember on the postcard
     const end = page.getByTestId('ending-screen')
     // "finish the quest" pushes the story through the acts; the ending comes when the pacing allows.
     // (The ended card shows at once; the end screen itself is loaded on demand a moment later.)
     const endedCard = page.getByTestId('ended-card')
-    for (let i = 0; i < 45 && !(await endedCard.count()); i++) await game.turn('finish the quest')
+    for (let i = 0; i < 100 && !(await endedCard.count()); i++) {
+      // M13: the act's fights come up on the way; the player answers them with the combat buttons.
+      const attack = page.getByTestId('combat-controls').getByRole('button', { name: 'Attack', exact: true })
+      if (await attack.isVisible()) await game.act(attack)
+      else await game.turn('finish the quest')
+    }
     await expect(end).toBeVisible()
     await expect(end).toHaveAttribute('data-outcome', 'victory')
     await expect(end).toHaveAccessibleName('Victory')
@@ -48,7 +53,8 @@ test.describe('the ending', () => {
     await expect(stats).toHaveAttribute('aria-busy', 'false', { timeout: 30_000 })
     await expect(stats).not.toContainText('…')
     await expect(stats).toContainText(/turns\s*\d+/)
-    await expect(stats).toContainText(/met\s*1/) // the Weary Traveller
+    // The Weary Traveller, the trader and the foes of the act's fights (M13).
+    await expect.poll(async () => Number(/met\s*(\d+)/.exec(await stats.innerText())?.[1] ?? 0)).toBeGreaterThanOrEqual(3)
     // M11: "finish" worked through the main quest on the way; the end screen lists it.
     await expect(end.getByTestId('end-quests')).toContainText('Relight the great lantern')
 

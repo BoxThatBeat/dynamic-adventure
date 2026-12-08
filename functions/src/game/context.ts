@@ -1,11 +1,9 @@
 import {
   AUTO_TENSION_REASON,
-  GROWTH,
+  ENCOUNTER_KINDS,
   MAX_ACTIVE_SECONDARIES,
   MAX_DEATHS,
-  PACING,
   PLAYER_ID,
-  STALL,
   activeSecondaries,
   attitudeOf,
   budgetFor,
@@ -13,11 +11,14 @@ import {
   currentMilestone,
   currentRoom,
   debtLabel,
+  encounterDebt,
   getPacing,
   objectiveDebts,
   primaryOf,
+  rulesFor,
   stallTurns,
   scarEditsLeft,
+  traderDebt,
   trustEffects,
   truncate,
   variantEditsLeft,
@@ -176,7 +177,9 @@ const PHASE_LABEL = { setup: 'set-up', escalation: 'escalation', climax: 'climax
  */
 export function pacingLines(world: World, startEvents: readonly ResolvedEvent[] = []): string[] {
   const adv = world.adventure
-  const pacing = getPacing(adv)
+  const rules = rulesFor(adv)
+  const PACING = rules.pacing
+  const pacing = getPacing(adv, world)
   const out: string[] = ['## Pacing']
   out.push(
     `Story clock: turn ${adv.turn}. The whole story should end between turn ${PACING.minTotalTurnsToEnd} and ${PACING.softTurnLimit}; from turn ${PACING.softTurnLimit} wrap up, and at the end of turn ${PACING.forceEndTurn} the story is closed for you.`,
@@ -195,6 +198,16 @@ export function pacingLines(world: World, startEvents: readonly ResolvedEvent[] 
     out.push(
       `WRAP-UP (from turn ${PACING.softTurnLimit}): settle the climax now and call end_adventure this turn or next; ${pacing.forcedEndIn ? `in ${pacing.forcedEndIn} turns` : 'at the end of this turn'} the story is closed for you with a bittersweet ending.`,
     )
+  }
+  // M13: the story travels. Stable shape: the demo storyteller parses "Places reached in act".
+  if (pacing.placesNeeded > 0 && rules.rooms) {
+    out.push(`Places reached in act ${adv.act}: ${pacing.placesThisAct} of at least ${pacing.placesNeeded} (each new place counts once; advance_act needs them).`)
+    const since = turnsSinceNewPlace(world)
+    if (pacing.placesThisAct < pacing.placesNeeded && since >= rules.rooms.nudgeAfter) {
+      out.push(
+        `EXPLORE: no new place for ${since} turns. Give the player a reason to move on in the story this turn (a sound beyond a door, a guide, a trail, a threat behind them), and make sure this room has an unexplored way out (2-3 ways out per room).`,
+      )
+    }
   }
   out.push(`Guidance: ${pacingGuidance(pacing.directive)}`)
   out.push(pacing.canAdvanceAct ? 'advance_act: allowed once the act goal is reached.' : `advance_act: not yet (${pacing.advanceBlockedReason}).`)
@@ -272,6 +285,7 @@ export function objectiveLines(world: World): string[] {
         )
       }
       const stalled = stallTurns(adv)
+      const STALL = rulesFor(adv).stall
       if (stalled >= STALL.easeAfter) {
         out.push(
           `STUCK for ${stalled} turns: make the next step obvious in the world this turn (a character points the way, the thing is in plain sight). Skill checks are one step easier until the player makes progress.`,
@@ -306,6 +320,41 @@ export function objectiveLines(world: World): string[] {
   return out
 }
 
+/** Turns since the player last reached a new place (or since the act began). */
+function turnsSinceNewPlace(world: World): number {
+  const adv = world.adventure
+  return adv.turn - Math.max(adv.actStartedTurn, ...(adv.firstVisits ?? []).map((v) => v.turn))
+}
+
+/**
+ * The "## Story debts" section (M13): the act's fights and a trader, owed like M11's quest debts.
+ * Due turns are a schedule, not a script: the storyteller picks the moment and the fiction; past the
+ * place turn the engine stages them itself (engine.ts placeOverdueDebts). Stable shapes: the demo
+ * storyteller parses "- DEBT trader" and "- DEBT encounter".
+ */
+export function storyDebtLines(world: World): string[] {
+  const adv = world.adventure
+  if (adv.status !== 'active') return []
+  const trader = traderDebt(world)
+  const fight = adv.combat ? null : encounterDebt(adv)
+  if (!trader && !fight) return []
+  const when = (d: { dueTurn: number; placeTurn: number }) =>
+    adv.turn >= d.dueTurn ? `OVERDUE: bring it in now, or the engine stages one itself at the start of turn ${d.placeTurn}` : `due by turn ${d.dueTurn} (in ${d.dueTurn - adv.turn} turns)`
+  const out = ['## Story debts (owed by the story; nothing waits on them, but the engine stages them itself when overdue)']
+  if (trader) {
+    out.push(
+      `- DEBT trader: nobody in the story buys and sells yet. Bring in a trader who fits the place (spawn_character, role merchant, not hostile, 2-4 wares in inventory with values in the act limits): ${when(trader)}`,
+    )
+  }
+  if (fight) {
+    const kind = ENCOUNTER_KINDS[(adv.encounters ?? []).length % ENCOUNTER_KINDS.length]
+    out.push(
+      `- DEBT encounter (fight ${fight.index + 1} of ${fight.of} this act): danger the player must face or escape, sized to the act limits (spawn_character hostile, then attack). Vary them: ambush, guard, beast, rival (perhaps a ${kind} this time). Not someone a quest needs: ${when(fight)}`,
+    )
+  }
+  return out
+}
+
 /**
  * What improve_player may still do (M12): growths left in this act, when the next is allowed, and
  * the act's caps. Stable shape: the demo storyteller parses "improve_player: allowed".
@@ -313,6 +362,7 @@ export function objectiveLines(world: World): string[] {
 export function growthLine(world: World): string {
   const adv = world.adventure
   const growth = adv.player.growth ?? []
+  const GROWTH = rulesFor(adv).growth
   const left = Math.max(0, GROWTH.perAct[adv.act] - growth.filter((g) => g.act === adv.act).length)
   const last = growth.at(-1)
   const from = last ? last.turn + GROWTH.minTurnsBetween : 0
@@ -359,6 +409,8 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
   out.push('', ...pacingLines(world, startEvents))
   const objectives = objectiveLines(world)
   if (objectives.length) out.push('', ...objectives)
+  const debts = storyDebtLines(world)
+  if (debts.length) out.push('', ...debts)
 
   out.push('', `## Act ${adv.act} limits (the engine clamps above these)`)
   out.push(

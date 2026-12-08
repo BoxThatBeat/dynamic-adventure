@@ -4,6 +4,7 @@ import {
   DEFAULT_SLOTS,
   HOTBAR_SIZE,
   HOTSPOT_BANDS,
+  HOTSPOT_SIDE_MARGIN,
   MAX_DRAWN_SCARS_PER_ADVENTURE,
   MAX_DRAWN_SCARS_PER_ROOM,
   MAX_DRAWN_VARIANTS_PER_ADVENTURE,
@@ -12,11 +13,12 @@ import {
   MAX_GROUND_ITEMS,
   MAX_HOTSPOTS_PER_ROOM,
   MAX_ITEMS_PER_PROPOSAL,
-  PACING,
   PLAYER_START_GOLD,
+  RULES,
   PLAYER_START_STATS,
   TEXT_LIMITS,
 } from './balance'
+import { SPRITE_HEIGHT } from '../assets'
 import { clampItem, clampText, type ClampSink } from './budgets'
 import type { AssetTarget, ImageRequest, ResolvedEvent } from './events'
 import { Rng, seedRng } from './rng'
@@ -360,6 +362,103 @@ export function remapRect(rect: Rect, from: Orientation, to: Orientation): Rect 
   return fitHotspotRect({ x: cx - w / 2, y: cy - h / 2, w, h }, to)
 }
 
+// ---------------------------------------------------------------- hotspot layout (M13)
+
+/**
+ * Smallest hotspot per orientation (0-1 of the picture). Portrait: about 44 px on a 390x844 phone
+ * (the 9:16 picture is drawn about 475 px wide there), so tap areas are not grown into each other.
+ */
+export const HOTSPOT_MIN_SIZE: Record<Orientation, { w: number; h: number }> = { portrait: { w: 0.12, h: 0.06 }, landscape: { w: 0.07, h: 0.07 } }
+/** Largest hotspot (0-1); a bigger one would hide its neighbours. */
+export const HOTSPOT_MAX_SIZE = { w: 0.32, h: 0.25 } as const
+/** Gap kept between two hotspots (0-1), so their outlines and labels stay apart. */
+export const HOTSPOT_GAP = 0.02
+
+/** Typical sprite width / height (3:4 sprites trimmed to the figure). */
+const SPRITE_ASPECT_GUESS = 0.6
+
+/**
+ * Where a character drawn at one of the two front slots covers the picture (0-1), per orientation:
+ * those slots fill first, so hotspots are nudged away from them. Sprites are drawn above hotspots,
+ * so a hotspot can never cover a character; this only keeps hotspots reachable when someone stands there.
+ */
+export function frontSpriteZones(orientation: Orientation): Rect[] {
+  const imageHOverW = orientation === 'portrait' ? 16 / 9 : 9 / 16
+  return DEFAULT_SLOTS.slice(0, 2).map((slot) => {
+    const pos = slot[orientation]
+    const h = SPRITE_HEIGHT[orientation] * pos.scale
+    const w = h * SPRITE_ASPECT_GUESS * imageHOverW
+    return { x: pos.x - w / 2, y: pos.y - h, w, h }
+  })
+}
+
+/** Area where `a`, grown by `gap` on every side, overlaps `b`. */
+function overlapArea(a: Rect, b: Rect, gap = 0): number {
+  const w = Math.min(a.x + a.w + gap, b.x + b.w) - Math.max(a.x - gap, b.x)
+  const h = Math.min(a.y + a.h + gap, b.y + b.h) - Math.max(a.y - gap, b.y)
+  return w > 0 && h > 0 ? w * h : 0
+}
+
+/**
+ * Lay out a room's hotspots for one orientation (M13: rooms have 3-5): sizes kept between
+ * HOTSPOT_MIN_SIZE and HOTSPOT_MAX_SIZE, all inside the orientation's tappable band (and clear of
+ * the side margins that narrower screens crop: HOTSPOT_SIDE_MARGIN), no two
+ * overlapping (HOTSPOT_GAP apart), and nudged away from where the front characters stand. Each
+ * keeps its proposed place unless that clashes: then it moves to the nearest free spot (grid
+ * search; the model places hotspots without seeing the picture, so positions are approximate
+ * anyway), shrinking towards the tappable minimum when no clear spot fits its size. Earlier
+ * hotspots keep priority. Pure and deterministic.
+ */
+export function arrangeHotspots(rects: readonly Rect[], orientation: Orientation): Rect[] {
+  const band = HOTSPOT_BANDS[orientation]
+  const min = HOTSPOT_MIN_SIZE[orientation]
+  const side = HOTSPOT_SIDE_MARGIN[orientation]
+  const zones = frontSpriteZones(orientation)
+  const placed: Rect[] = []
+  const STEP = 0.02
+  const search = (raw: Rect, w: number, h: number): { rect: Rect; clash: number } => {
+    const want = { x: clamp(raw.x + (raw.w - w) / 2, side, 1 - side - w), y: clamp(raw.y + (raw.h - h) / 2, band.top, band.bottom - h), w, h }
+    // Overlap is a hard rule: any clear spot beats any clashing one; among clear spots, the nearest
+    // to the proposal wins, with a small push off the figures.
+    const score = (c: Rect): [number, number] => {
+      const clash = placed.reduce((sum, p) => sum + overlapArea(c, p, HOTSPOT_GAP), 0) / (c.w * c.h)
+      const behind = zones.reduce((sum, z) => sum + overlapArea(c, z), 0) / (c.w * c.h)
+      return [clash, Math.hypot(c.x - want.x, c.y - want.y) + 0.1 * behind]
+    }
+    const better = (a: [number, number], b: [number, number]) => (Math.abs(a[0] - b[0]) > 1e-9 ? a[0] < b[0] : a[1] < b[1] - 1e-9)
+    let best = want
+    let bestScore = score(want)
+    if (bestScore[0] > 0 || bestScore[1] > 0) {
+      for (let y = band.top; y <= band.bottom - h + 1e-9; y += STEP) {
+        for (let x = side; x <= 1 - side - w + 1e-9; x += STEP) {
+          const c = { x, y, w, h }
+          const k = score(c)
+          if (better(k, bestScore)) {
+            best = c
+            bestScore = k
+          }
+        }
+      }
+    }
+    return { rect: best, clash: bestScore[0] }
+  }
+  for (const raw of rects) {
+    let w = clamp(raw.w, min.w, HOTSPOT_MAX_SIZE.w)
+    let h = clamp(raw.h, min.h, Math.min(HOTSPOT_MAX_SIZE.h, band.bottom - band.top))
+    // No clear spot at the proposed size: shrink it (never below the tappable minimum) until one is
+    // found. Only a room too full even for that keeps the least overlap at the smallest size.
+    let found = search(raw, w, h)
+    while (found.clash > 1e-9 && (w > min.w + 1e-9 || h > min.h + 1e-9)) {
+      w = Math.max(min.w, w * 0.85)
+      h = Math.max(min.h, h * 0.85)
+      found = search(raw, w, h)
+    }
+    const best = found.rect
+    placed.push(round3(best))
+  }
+  return placed
+}
+
 const round3 = (r: Rect): Rect => ({ x: Math.round(r.x * 1000) / 1000, y: Math.round(r.y * 1000) / 1000, w: Math.round(r.w * 1000) / 1000, h: Math.round(r.h * 1000) / 1000 })
 
 export type RoomProposal = Omit<ToolArgs<'create_room'>, 'fromExitId' | 'returnExitId' | 'returnExitLabel'>
@@ -463,6 +562,15 @@ export function buildRoom(p: RoomProposal, opts: BuildRoomOptions, sink: ClampSi
       [opts.orientation]: rect,
       [other]: round3(remapRect(rect, opts.orientation, other)),
     } as Hotspot)
+  }
+  // M13: 3-5 hotspots per room, laid out so none covers another and they keep clear of the front
+  // characters where they can (both orientations; the other one from the remapped estimate).
+  for (const o of ['portrait', 'landscape'] as const) {
+    const arranged = arrangeHotspots(
+      hotspots.map((h) => h[o]),
+      o,
+    )
+    hotspots.forEach((h, i) => (h[o] = arranged[i]!))
   }
 
   return {
@@ -573,7 +681,7 @@ export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOpti
     act: 1,
     turn: 0,
     actStartedTurn: 0,
-    tension: PACING.acts[1].startTension,
+    tension: RULES.long.pacing.acts[1].startTension,
     player: {
       // M12: the player's own name (already sanitised by the server), else one the premise named,
       // else a random one from the preset's list. Always sanitised: it goes into every prompt.
@@ -594,6 +702,10 @@ export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOpti
     checkSucceededTurn: null,
     themesRequested: 0,
     objectives: [],
+    // M13: new adventures play by the long rules (old saves default to legacy).
+    pacingProfile: 'long',
+    encounters: [],
+    firstVisits: [{ roomId, turn: 0, act: 1 }],
     seq,
     createdAtMs: opts.nowMs,
     updatedAtMs: opts.nowMs,

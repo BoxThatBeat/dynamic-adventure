@@ -2,7 +2,9 @@ import {
   AdventureDocSchema,
   EMULATOR_PROJECT_ID,
   MAX_SAVES,
+  LEGACY_PACING,
   PACING,
+  ROOMS,
   TurnRecordSchema,
   seedRng,
   selectKeyScenes,
@@ -15,6 +17,7 @@ import {
   type Room,
   type TurnRecord,
 } from '@adventure/shared'
+import { FieldValue } from 'firebase-admin/firestore'
 import type { CallableRequest } from 'firebase-functions/v2/https'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createAdventure, deleteAdventure, renameAdventure } from '../../src/callables/adventures'
@@ -53,15 +56,22 @@ async function create(uid: string, seed: string): Promise<string> {
 }
 const turn = async (uid: string, id: string, text: string) => takeTurn.run(req({ adventureId: id, text, orientation: PORTRAIT, expectedTurn: (await adventure(id)).turn }, uid))
 
-/** Test-only fast path: jump the pacing fields to late in act 3 (the guards still decide). */
-async function lateInActThree(id: string, turnNo = 30): Promise<void> {
+/** Late enough in act 3 for an ending (M13: the long pacing). */
+const LATE = PACING.minTotalTurnsToEnd + 5
+
+/**
+ * Test-only fast path: jump the pacing fields to late in act 3 (the guards still decide). M13: the
+ * act's owed fight counts as fought, so no engine ambush gets in the way of the ending under test.
+ */
+async function lateInActThree(id: string, turnNo = LATE): Promise<void> {
   // M11: the main quest is done by now too (a victory needs it; the full-length run plays it out).
   const objectives = (await adventure(id)).objectives.map((o) =>
     o.kind === 'primary'
       ? { ...o, status: 'completed' as const, closedTurn: turnNo - 1, steps: o.steps.map((m) => ({ ...m, completedTurn: turnNo - 1, gates: m.gates.map((g) => ({ ...g, state: 'done' as const, doneTurn: turnNo - 1 })) })) }
       : o,
   )
-  await db().doc(`adventures/${id}`).update({ act: 3, turn: turnNo, actStartedTurn: turnNo - 6, tension: 70, objectives })
+  const encounters = [{ turn: turnNo - 1, act: 3, by: 'story' }]
+  await db().doc(`adventures/${id}`).update({ act: 3, turn: turnNo, actStartedTurn: turnNo - PACING.acts[3].minTurns - 2, tension: 70, objectives, encounters })
 }
 
 beforeAll(async () => {
@@ -78,11 +88,13 @@ describe('endings (M7)', () => {
   it('a full-length playthrough reaches its ending inside the window, and premature endings are refused', async () => {
     const uid = 'm7-full'
     const id = await create(uid, 'full-1')
-    // "finish" asks for the ending every turn; the guards turn it into act advances and rising
-    // tension until the ending is allowed.
-    for (let i = 0; i < 60 && (await adventure(id)).status === 'active'; i++) await turn(uid, id, 'finish the quest')
+    // "finish" asks for the ending every turn; the guards turn it into act advances, new places,
+    // the owed trader and fights (it attacks in a fight) and rising tension until the ending is allowed.
+    for (let i = 0; i < 110 && (await adventure(id)).status === 'active'; i++) await turn(uid, id, 'finish the quest')
     const adv = await adventure(id)
-    expect(adv).toMatchObject({ status: 'ended', act: 3, ending: { outcome: 'victory', turn: PACING.minTotalTurnsToEnd } })
+    expect(adv).toMatchObject({ status: 'ended', act: 3, ending: { outcome: 'victory' } })
+    // Fights take dice-dependent turns, so the earliest allowed turn or a little after it.
+    expect(adv.turn).toBeGreaterThanOrEqual(PACING.minTotalTurnsToEnd)
     expect(adv.turn).toBeLessThanOrEqual(PACING.softTurnLimit)
     const records = await log(id)
     const acts = records.flatMap((r) => r.events.filter((e) => e.type === 'act_advanced'))
@@ -95,10 +107,18 @@ describe('endings (M7)', () => {
     const rooms = Object.fromEntries((await db().collection(`adventures/${id}/rooms`).get()).docs.map((d) => [d.id, RoomSchema.parse(d.data())])) as Record<string, Room>
     const characters = Object.fromEntries((await db().collection(`adventures/${id}/characters`).get()).docs.map((d) => [d.id, CharacterSchema.parse(d.data())])) as Record<string, Character>
     const scenes = selectKeyScenes({ adventure: adv, turns: records, rooms, characters })
-    expect(scenes.map((s) => s.kind)).toEqual(['opening', 'act', 'act', 'ending'])
+    const kinds = scenes.map((s) => s.kind)
+    expect(kinds[0]).toBe('opening')
+    expect(kinds.at(-1)).toBe('ending')
+    expect(kinds.filter((k) => k === 'act')).toHaveLength(2)
     expect(scenes.every((s) => !s.approximate)).toBe(true)
-    // M11: "finish" worked through the main quest on the way: one new place per act.
-    expect(adventureStats(adv, records, rooms, characters)).toMatchObject({ turns: PACING.minTotalTurnsToEnd, rooms: 4, fights: 0, deaths: 0 })
+    // M11 + M13: "finish" worked through the main quest and the places each act needs, met the
+    // trader and fought the act's fights on the way (other engine events may join: no exact lists).
+    const stats = adventureStats(adv, records, rooms, characters)
+    expect(stats.turns).toBe(adv.turn)
+    expect(stats.rooms).toBeGreaterThanOrEqual(ROOMS.minPerAct[1] + ROOMS.minPerAct[2])
+    expect(stats.fights).toBeGreaterThanOrEqual(3)
+    expect(Object.values(characters).some((c) => c.role === 'merchant')).toBe(true)
     const primary = adv.objectives.find((o) => o.kind === 'primary')!
     expect(primary.status).toBe('completed')
     expect(primary.steps.map((m) => m.completedTurn !== null)).toEqual([true, true, true])
@@ -118,18 +138,34 @@ describe('endings (M7)', () => {
     for (const [input, outcome] of cases) {
       const id = await create(uid, `outcome-${outcome}`)
       await lateInActThree(id)
-      // One turn early is still refused by the guards (act 3 needs 4 turns in it: give it 2).
-      await db().doc(`adventures/${id}`).update({ actStartedTurn: 29 })
+      // One turn early is still refused by the guards (act 3 needs its minimum turns in it).
+      await db().doc(`adventures/${id}`).update({ actStartedTurn: LATE - PACING.acts[3].minTurns + 2 })
       await turn(uid, id, input)
       expect((await adventure(id)).status).toBe('active')
-      await lateInActThree(id, 31)
+      await lateInActThree(id, LATE + 1)
       await turn(uid, id, input)
       const adv = await adventure(id)
-      expect(adv).toMatchObject({ status: 'ended', ending: { outcome, turn: 32 } })
+      expect(adv).toMatchObject({ status: 'ended', ending: { outcome, turn: LATE + 2 } })
       expect(adv.ending!.summary.length).toBeGreaterThan(20)
     }
     // Defeat comes only from dying (M6's combat test covers the final death); the tool refuses it.
     expect(cases.map((c) => c[1])).not.toContain('defeat')
+  })
+
+  it('M13: a save from before M13 (no pacing profile, fight or places log) plays on and ends on the old schedule', async () => {
+    const uid = 'm13-old'
+    const id = await create(uid, 'old-1')
+    await db().doc(`adventures/${id}`).update({ pacingProfile: FieldValue.delete(), encounters: FieldValue.delete(), firstVisits: FieldValue.delete() })
+    expect(await adventure(id)).toMatchObject({ pacingProfile: 'legacy', encounters: [], firstVisits: [] })
+    for (let i = 0; i < 60 && (await adventure(id)).status === 'active'; i++) await turn(uid, id, 'finish the quest')
+    const adv = await adventure(id)
+    expect(adv).toMatchObject({ status: 'ended', ending: { outcome: 'victory' } })
+    expect(adv.turn).toBeGreaterThanOrEqual(LEGACY_PACING.minTotalTurnsToEnd)
+    expect(adv.turn).toBeLessThanOrEqual(LEGACY_PACING.softTurnLimit)
+    // Nothing was staged by the engine for it: no ambushes, no trader, no ways opened.
+    const placed = (await log(id)).flatMap((r) => r.events.filter((e) => e.type === 'story_placed'))
+    expect(placed).toEqual([])
+    expect((await db().doc(`adventures/${id}`).get()).get('pacingProfile')).toBe('legacy')
   })
 
   it('a story still running at the force-end turn is closed (bittersweet) with an epilogue', async () => {

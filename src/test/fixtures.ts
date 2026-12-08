@@ -39,6 +39,9 @@ export function adventureDoc(overrides: Partial<AdventureDoc> = {}): AdventureDo
     lastError: null,
     thumbnailAssetId: null,
     objectives: [],
+    pacingProfile: 'long',
+    encounters: [],
+    firstVisits: [],
     ...overrides,
   }
 }

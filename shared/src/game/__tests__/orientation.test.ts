@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  HOTSPOT_MAX_SIZE,
+  HOTSPOT_SIDE_MARGIN,
   applyToolCalls,
   assetIdAt,
   currentBackgroundTarget,
@@ -19,7 +21,7 @@ describe('per-orientation backgrounds', () => {
     expect(room.background.variants.portrait).toBeNull()
     const r = applyToolCalls(
       w,
-      [{ name: 'create_room', args: { fromExitId: 'north', name: 'Lane', description: '', backgroundPrompt: 'lane', exits: [], hotspots: [{ id: 'gate', label: 'Gate', kind: 'feature', x: 0.1, y: 0.2, w: 0.3, h: 0.4 }] } }],
+      [{ name: 'create_room', args: { fromExitId: 'north', name: 'Lane', description: '', backgroundPrompt: 'lane', exits: [], hotspots: [{ id: 'gate', label: 'Gate', kind: 'feature', x: 0.1, y: 0.2, w: 0.3, h: 0.25 }] } }],
       { orientation: 'portrait' },
     )
     const lane = Object.values(r.world.rooms).find((x) => x.name === 'Lane')!
@@ -30,10 +32,12 @@ describe('per-orientation backgrounds', () => {
     expect(lane.background.variants).toMatchObject({ portrait: { assetId: null }, landscape: null })
     // Proposed for portrait (the client's orientation); landscape gets a remapped estimate.
     const spot = lane.hotspots[0]!
-    expect(spot.portrait).toEqual({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 })
-    expect(spot.landscape.x).toBeCloseTo(0.056, 2)
-    expect(spot.landscape.y).toBeCloseTo(0.216, 2)
-    expect(spot.landscape.h).toBeGreaterThan(spot.portrait.h)
+    expect(spot.portrait).toEqual({ x: 0.1, y: 0.2, w: 0.3, h: 0.25 })
+    // Remapped to x 0.063, then kept off the cropped side margin (M13).
+    expect(spot.landscape.x).toBeCloseTo(HOTSPOT_SIDE_MARGIN.landscape, 2)
+    // The remapped rect is taller than HOTSPOT_MAX_SIZE allows (M13), so it is cut down around its centre.
+    expect(spot.landscape.y).toBeCloseTo(0.311, 2)
+    expect(spot.landscape.h).toBe(HOTSPOT_MAX_SIZE.h)
     expect(lane.slots[0]!.portrait).not.toEqual(lane.slots[0]!.landscape)
   })
 

@@ -1,5 +1,5 @@
-import { DEFAULT_SLOTS, type Character, type Room } from '@adventure/shared'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { DEFAULT_SLOTS, priceFor, type Character, type Room } from '@adventure/shared'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SpeechLine } from '../../lib/dialogue'
@@ -57,6 +57,7 @@ const character = (id: string, name: string, over: Partial<Character> = {}) =>
     hostile: false,
     stats: { hp: 8, maxHp: 8 },
     sprite: { prompt: name, assetId: null, variants: [], activeVariant: null },
+    inventory: [],
     ...over,
   }) as unknown as Character
 const mira = character('char-1-mira', 'Mira')
@@ -177,5 +178,21 @@ describe('characters', () => {
     expect(onExamine).toHaveBeenCalled()
     await userEvent.keyboard('{Escape}')
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('M13: a trader’s card lists their wares at the price they would charge, and that they buy; no buy buttons', async () => {
+    const ware = (id: string, name: string, value: number) => ({ id, name, attributes: { value } })
+    const trader = { ...joss, inventory: [ware('item-1-salve', 'Healing Salve', 6), ware('item-2-lantern', 'Hooded Lantern', 8)] } as unknown as Character
+    await renderScene(<CharacterCard character={trader} slotId="right" insets={insets} busy={false} onTalk={() => {}} onExamine={() => {}} onClose={() => {}} />)
+    const wares = screen.getByTestId('wares')
+    expect(wares).toHaveTextContent('Wares · buys goods too')
+    expect(wares).toHaveTextContent(`Healing Salve${priceFor(6, -40)} gold`)
+    expect(wares).toHaveTextContent(`Hooded Lantern${priceFor(8, -40)} gold`)
+    // Talk is how the player trades: the card suggests nothing to do.
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['×', 'Talk', 'Examine'])
+    // Not for someone who does not trade, nor for a hostile merchant.
+    cleanup()
+    await renderScene(<CharacterCard character={mira} slotId="left" insets={insets} busy={false} onTalk={() => {}} onExamine={() => {}} onClose={() => {}} />)
+    expect(screen.queryByTestId('wares')).toBeNull()
   })
 })

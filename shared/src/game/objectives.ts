@@ -1,16 +1,14 @@
 import {
-  DEBT,
   MAX_ACTIVE_SECONDARIES,
   MAX_FAIL_CONDITIONS,
   MAX_GROUND_ITEMS,
   MAX_OBJECTIVES,
-  PACING,
   PRIMARY_GATES_PER_ACT,
   RUSH,
   SECONDARY_GATES,
   SKILL_DCS,
-  STALL,
   TRUST,
+  rulesFor,
 } from './balance'
 import { budgetFor, clampItem } from './budgets'
 import { reject, type Ctx } from './context'
@@ -105,7 +103,7 @@ export function stallTurns(adv: Pick<Adventure, 'objectives' | 'act' | 'turn' | 
 
 /** Skill-check difficulty after the stall counter's easing (one step easier once stuck). */
 export function easedDifficulty(adv: Adventure, difficulty: keyof typeof SKILL_DCS): keyof typeof SKILL_DCS {
-  if (stallTurns(adv) < STALL.easeAfter) return difficulty
+  if (stallTurns(adv) < rulesFor(adv).stall.easeAfter) return difficulty
   const order = Object.keys(SKILL_DCS) as (keyof typeof SKILL_DCS)[]
   return order[Math.max(0, order.indexOf(difficulty) - 1)]!
 }
@@ -113,6 +111,7 @@ export function easedDifficulty(adv: Adventure, difficulty: keyof typeof SKILL_D
 // ================================================================ debts
 
 export interface Debt {
+  kind: 'objective'
   objective: Objective
   ref: ObjectiveRef
   /** From this turn the storyteller is told it is overdue. */
@@ -127,7 +126,8 @@ export interface Debt {
  * Outstanding debts: refs of open steps in active objectives (the primary's current milestone
  * only) that are not in the story yet. Deduplicated per objective by kind and name.
  */
-export function objectiveDebts(adv: Pick<Adventure, 'objectives' | 'act' | 'actStartedTurn'>): Debt[] {
+export function objectiveDebts(adv: Pick<Adventure, 'objectives' | 'act' | 'actStartedTurn' | 'pacingProfile'>): Debt[] {
+  const DEBT = rulesFor(adv).debt
   const out: Debt[] = []
   for (const o of objectivesOf(adv)) {
     if (o.status !== 'active') continue
@@ -142,7 +142,7 @@ export function objectiveDebts(adv: Pick<Adventure, 'objectives' | 'act' | 'actS
         if (ref.id !== null || seen.has(key)) continue
         seen.add(key)
         const foe = m.gates.some((x) => x.state === 'open' && x.type === 'defeat_character' && x.character && sameRef(x.character, ref))
-        out.push({ objective: o, ref, dueTurn: due, placeTurn: due + DEBT.graceTurns, foe })
+        out.push({ kind: 'objective', objective: o, ref, dueTurn: due, placeTurn: due + DEBT.graceTurns, foe })
       }
     }
   }
@@ -646,7 +646,7 @@ function completeMilestone(ctx: Ctx, o: Objective, m: Milestone): void {
   }
   // Rush: a milestone falling much faster than the act's pacing adds pressure (a complication).
   const inAct = adv.turn - adv.actStartedTurn
-  if (m.act === adv.act && m.gates.length > 0 && inAct < PACING.acts[adv.act].minTurns * RUSH.fraction) ctx.addTension(RUSH.tension, 'the player raced ahead')
+  if (m.act === adv.act && m.gates.length > 0 && inAct < rulesFor(adv).pacing.acts[adv.act].minTurns * RUSH.fraction) ctx.addTension(RUSH.tension, 'the player raced ahead')
   if (m.act === 3 || o.steps.every((s) => s.completedTurn !== null)) {
     closeObjective(ctx, o, 'completed', null)
     emitObjective(ctx, o, 'completed', null, '')

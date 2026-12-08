@@ -1,4 +1,4 @@
-import { applyToolCalls, startTurn, type TurnRecord } from '@adventure/shared'
+import { DEBT, ENCOUNTERS, ROOMS, STALL, TRADER, applyToolCalls, startTurn, type TurnRecord } from '@adventure/shared'
 import { describe, expect, it } from 'vitest'
 import { demoWorld } from '../../test/fixtures'
 import { HAPPENED_HEADER, buildNarratorContext, buildTurnContext, fallbackNarration, narratableEvents, objectiveLines } from './context'
@@ -103,15 +103,15 @@ describe('turn context builder', () => {
     expect(lines).toContain('Act 1 milestone (needed before advance_act):')
     expect(lines).toContain('- [ ] g1 has_item item:"Old Map"(not in the story yet) — Find the old map')
     expect(lines).toContain('Keep alive: character:"Weary Traveller"(not in the story yet)')
-    expect(lines).toMatch(/- DEBT item "Old Map" for obj-1: due by turn 5 \(in 5 turns\)/)
+    expect(lines).toContain(`- DEBT item "Old Map" for obj-1: due by turn ${DEBT.primaryDueTurns[1]} (in ${DEBT.primaryDueTurns[1]} turns)`)
     expect(lines).toContain('propose_objective: allowed')
     // Overdue and stuck.
-    world.adventure.turn = 7
+    world.adventure.turn = STALL.easeAfter
     const late = objectiveLines(world).join('\n')
-    expect(late).toMatch(/OVERDUE: introduce it now, or the engine places it itself at the start of turn 7/)
-    expect(late).toMatch(/STUCK for 7 turns/)
-    world.adventure.turn = 4
-    expect(objectiveLines(world).join('\n')).toMatch(/^Stuck for 4 turns: offer a clear hint/m)
+    expect(late).toContain(`OVERDUE: introduce it now, or the engine places it itself at the start of turn ${DEBT.primaryDueTurns[1] + DEBT.graceTurns}`)
+    expect(late).toContain(`STUCK for ${STALL.easeAfter} turns`)
+    world.adventure.turn = STALL.hintAfter
+    expect(objectiveLines(world).join('\n')).toMatch(new RegExp(`^Stuck for ${STALL.hintAfter} turns: offer a clear hint`, 'm'))
     // Done early: a complication, not a new step.
     world.adventure.turn = 2
     for (const g of world.adventure.objectives[0]!.steps[0]!.gates) g.state = 'done'
@@ -122,6 +122,32 @@ describe('turn context builder', () => {
     world.adventure.objectives = []
     expect(objectiveLines(world)).toEqual([])
     expect(buildTurnContext({ world, recent: [], input: 'look' })).not.toContain('## Objectives')
+  })
+
+  it('M13: places per act, the explore nudge and the story debts (fights, a trader); old saves get none', () => {
+    const world = demoWorld()
+    let ctx = buildTurnContext({ world, recent: [], input: 'look' })
+    expect(ctx).toContain(`Places reached in act 1: 1 of at least ${ROOMS.minPerAct[1]} (each new place counts once; advance_act needs them).`)
+    expect(ctx).not.toContain('EXPLORE:')
+    expect(ctx).toContain('## Story debts')
+    expect(ctx).toContain(`- DEBT trader: nobody in the story buys and sells yet.`)
+    expect(ctx).toContain(`due by turn ${TRADER.dueTurns[1]}`)
+    expect(ctx).toMatch(new RegExp(`- DEBT encounter \\(fight 1 of ${ENCOUNTERS.dueTurns[1].length} this act\\): .*ambush, guard, beast, rival \\(perhaps a ambush this time\\)`))
+    world.adventure.turn = ROOMS.nudgeAfter + ENCOUNTERS.dueTurns[1][0]!
+    ctx = buildTurnContext({ world, recent: [], input: 'look' })
+    expect(ctx).toContain(`EXPLORE: no new place for ${world.adventure.turn} turns`)
+    expect(ctx).toMatch(/- DEBT encounter .*OVERDUE: bring it in now, or the engine stages one itself at the start of turn \d+/)
+    // A trader in the story pays that debt; old saves owe nothing and have no places rule.
+    const traded = applyToolCalls(
+      world,
+      [{ name: 'spawn_character', args: { name: 'Mags', description: 'A trader.', spritePrompt: 'trader', role: 'merchant', hostile: false, species: 'human', personality: 'shrewd', goal: 'sell', stats: { maxHp: 6, might: 0, agility: 0, wits: 0, armor: 0, damage: { count: 1, sides: 3 } } } }],
+      { orientation: 'portrait' },
+    ).world
+    expect(buildTurnContext({ world: traded, recent: [], input: 'look' })).not.toContain('- DEBT trader')
+    const old = { ...world, adventure: { ...world.adventure, pacingProfile: 'legacy' as const } }
+    const legacyCtx = buildTurnContext({ world: old, recent: [], input: 'look' })
+    expect(legacyCtx).not.toContain('## Story debts')
+    expect(legacyCtx).not.toContain('Places reached')
   })
 
   it('M11: objective bookkeeping is not narrated, but things the engine placed are', () => {

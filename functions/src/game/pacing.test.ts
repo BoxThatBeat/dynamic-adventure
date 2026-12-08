@@ -1,6 +1,6 @@
 import { PACING, type ResolvedEvent, type World } from '@adventure/shared'
 import { describe, expect, it } from 'vitest'
-import { demoWorld } from '../../test/fixtures'
+import { demoWorld, fightWithButtons, placesShort, travel } from '../../test/fixtures'
 import { MockGemini, type MockTextReply, type TextRequest } from '../gemini'
 import { demoTextHandler } from './demoStoryteller'
 import { TAGS, runStoryTurn } from './pipeline'
@@ -9,6 +9,8 @@ import { TAGS, runStoryTurn } from './pipeline'
  * M7: whole playthroughs through the real turn pipeline (orchestrator context → engine guards →
  * narrator), with storytellers of different temperaments. The story must reach an ending inside
  * the intended window whatever the storyteller does, and premature endings stay rejected.
+ * M13: the window is the long one (50-80 turns), and the engine stages fights when the storyteller
+ * does not: the player answers them with the free combat buttons (no story turn), as in the game.
  */
 
 type Orchestrate = (context: string, req: TextRequest) => MockTextReply
@@ -38,12 +40,13 @@ interface Played {
   forced: boolean
 }
 
-async function play(mock: MockGemini, maxTurns = 70, { objectives = true } = {}): Promise<Played> {
+async function play(mock: MockGemini, maxTurns = 110, { objectives = true } = {}): Promise<Played> {
   let world = demoWorld('fantasy', 'pacing-sim')
   // Without objectives (an M10 save): only the pacing guards decide (M11 adds the quest gates).
   if (!objectives) world.adventure.objectives = []
   const out: Played = { world, contexts: [], events: [], narrations: [], narratorRequests: [], forced: false }
   for (let i = 0; i < maxTurns && world.adventure.status === 'active'; i++) {
+    world = fightWithButtons(world)
     const before = mock.calls.text.length
     const r = await runStoryTurn(mock, { world, input: INPUTS[i % INPUTS.length]!, recent: [], orientation: 'portrait' })
     const calls = mock.calls.text.slice(before)
@@ -63,17 +66,21 @@ const allowed = (ctx: string, what: 'advance_act' | 'end_adventure') => ctx.incl
 const turnsInAct = (ctx: string) => Number(/, (\d+) turns in/.exec(ctx)?.[1] ?? 0)
 
 describe('pacing through the turn pipeline (M7)', () => {
-  it('a storyteller that follows the guidance ends the story between turn 25 and 40', async () => {
-    // Takes its time: advances an act only a few turns after it may, and lets the climax run
-    // three turns once the ending is allowed, building tension when the guidance says to.
+  it(`a storyteller that follows the guidance ends the story between turn ${PACING.minTotalTurnsToEnd} and ${PACING.softTurnLimit}`, async () => {
+    // Takes its time: travels every few turns while the act needs places, advances an act only a few
+    // turns after it may, and lets the climax run once the ending is allowed, building tension when
+    // the guidance says to.
+    let rooms = 0
     const played = await play(
       storyteller((ctx) => {
-        if (allowed(ctx, 'end_adventure') && turnsInAct(ctx) >= 7) return call('end_adventure', { outcome: 'victory', summary: 'The lantern burns again.' })
-        if (allowed(ctx, 'advance_act') && turnsInAct(ctx) >= 9) return call('advance_act', { reason: 'goal reached' })
+        if (allowed(ctx, 'end_adventure') && turnsInAct(ctx) >= 14) return call('end_adventure', { outcome: 'victory', summary: 'The lantern burns again.' })
+        if (allowed(ctx, 'advance_act') && turnsInAct(ctx) >= 17) return call('advance_act', { reason: 'goal reached' })
+        const go = placesShort(ctx) && turnsInAct(ctx) % 3 === 0 ? travel(ctx, `Place ${++rooms}`) : null
+        if (go) return go
         if (/Guidance: Act 2, escalation/.test(ctx)) return call('adjust_tension', { delta: 5, reason: 'the stakes rise' })
         return MockGemini.textReply('')
       }),
-      70,
+      110,
       // This storyteller ignores the quest: with the main quest's gates it could never win (see
       // 'a storyteller that ignores the main quest' below).
       { objectives: false },
@@ -133,20 +140,20 @@ describe('pacing through the turn pipeline (M7)', () => {
     }
     const adv = played.world.adventure
     expect(adv).toMatchObject({ status: 'ended', act: 3, ending: { outcome: 'tragedy' } })
-    // Acts were forced along (this storyteller never advances), so act 3 starts at turn 29 and
-    // needs 4 turns in it.
+    // Acts were forced along (this storyteller never advances), so act 3 starts at the second forced
+    // change and needs its minimum turns.
     expect(adv.turn).toBe(PACING.acts[1].forceAfterTurns + PACING.acts[2].forceAfterTurns + PACING.acts[3].minTurns)
     expect(adv.turn).toBeLessThanOrEqual(PACING.softTurnLimit)
     expect(rejections.length).toBe(adv.turn - 1)
     expect(rejections[0]).toMatch(/act 1; endings happen in act 3/)
-    expect(rejections.at(-1)).toMatch(/act 3 needs at least 4 turns/)
+    expect(rejections.at(-1)).toMatch(new RegExp(`act 3 needs at least ${PACING.acts[3].minTurns} turns`))
   })
 
   it('an eager storyteller (the demo "onward" / "finish" path) ends at the earliest allowed turn', async () => {
     const mock = new MockGemini().setTextHandler(demoTextHandler)
     let world = demoWorld('fantasy', 'pacing-eager')
     let n = 0
-    while (world.adventure.status === 'active' && n < 60) {
+    while (world.adventure.status === 'active' && n < 110) {
       world = (await runStoryTurn(mock, { world, input: 'finish', recent: [], orientation: 'portrait' })).resolution.world
       n++
     }

@@ -49,6 +49,8 @@ const kinds = (scenes: KeyScene[]) => scenes.map((s) => s.kind)
 
 function fullStory(): Story {
   const s = new Story()
+  // A short story on the old (pre-M13) pacing: the recap does not care how long the story was.
+  s.set((w) => void (w.adventure.pacingProfile = 'legacy'))
   const firstRoom = s.world.adventure.currentRoomId
   // A friend, a scar in the first room, a new room, a fight won there, a new look, an act change, the end.
   s.calls({ name: 'spawn_character', args: { name: 'Mira', description: 'A ferrywoman.', spritePrompt: 'ferrywoman', role: 'npc', hostile: false, species: 'human', personality: 'kind', goal: 'cross', stats: { maxHp: 8, might: 0, agility: 0, wits: 0, armor: 0, damage: { count: 1, sides: 3 } } } })

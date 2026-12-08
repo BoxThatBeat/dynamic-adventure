@@ -41,7 +41,7 @@ export function PlayerPanel({ adventure, room, disabled, onSuggest, tools }: Pro
           <span className="shrink-0 text-xs text-slate-400">Ways out</span>
           <div className="-my-0.5 flex min-w-0 flex-1 gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none]">
             {room.exits.map((e) => (
-              <button key={e.id} type="button" className={`${btn.chip} shrink-0`} disabled={disabled} onClick={() => onSuggest(`go ${e.id}`)} title={e.label}>
+              <button key={e.id} type="button" data-testid="exit-chip" className={`${btn.chip} shrink-0`} disabled={disabled} onClick={() => onSuggest(`go ${e.id}`)} title={e.label}>
                 {exitName(e.id)}
                 {e.locked && <span className="text-xs text-slate-400">(locked)</span>}
               </button>

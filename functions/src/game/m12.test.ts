@@ -109,9 +109,12 @@ describe('reject_input voids the turn (M12)', () => {
 })
 
 describe('growth through the demo storyteller (M12)', () => {
-  it('grows once when earned, then the context says none are left', async () => {
+  it('grows when earned, then the context says none are left', async () => {
     mock.setTextHandler(demoTextHandler)
+    // M13: act 1 allows two growths; one is already spent here.
     let world = demoWorld()
+    world.adventure.player.growth = [{ turn: 0, act: 1, stat: 'wits', amount: 1, reason: 'a lesson' }]
+    world.adventure.turn = GROWTH.minTurnsBetween
     expect(growthLine(world)).toMatch(/^improve_player: allowed when the story earns it \(1 left this act; caps this act: might\/agility\/wits 2, max HP 24\)\.$/)
     const r = await turn(world, 'I train with my sword all afternoon')
     world = r.resolution.world
@@ -129,7 +132,7 @@ describe('growth through the demo storyteller (M12)', () => {
   it('reports spacing and fights in the context line', () => {
     const w = demoWorld()
     const act2 = { ...w, adventure: { ...w.adventure, act: 2 as const, turn: 11, player: { ...w.adventure.player, growth: [{ turn: 10, act: 2 as const, stat: 'wits' as const, amount: 1, reason: 'study' }] } } }
-    expect(growthLine(act2)).toBe(`improve_player: not before turn ${10 + GROWTH.minTurnsBetween} (1 left this act; caps this act: might/agility/wits 3, max HP 30).`)
+    expect(growthLine(act2)).toBe(`improve_player: not before turn ${10 + GROWTH.minTurnsBetween} (${GROWTH.perAct[2] - 1} left this act; caps this act: might/agility/wits 3, max HP 30).`)
   })
 })
 

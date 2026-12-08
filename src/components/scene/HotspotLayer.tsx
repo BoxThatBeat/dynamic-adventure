@@ -59,8 +59,9 @@ export function HotspotLayer({ hotspots, revealed, disabled, onActivate, topInse
     <div ref={layerRef} data-testid="hotspot-layer" className="absolute inset-0">
       {items.map(({ h, box, hit }) => {
         const shown = revealed || armed === h.id || hovered === h.id
-        // Every label at once (Look, or "always outlined"): short labels that fit their own box,
-        // so neighbours do not overlap; the full action shows on hover / focus.
+        // Every label at once (Look, or "always outlined"): short labels inside their own box, at its
+        // top, so neighbours (which never overlap, M13) cannot collide, even stacked one above the
+        // other on a phone; the full action shows above / below on hover / focus.
         const compact = revealed && hovered !== h.id && armed !== h.id
         const action = usingItem ? itemUseText(usingItem, { label: h.label }) : hotspotActionText(h)
         const verb = usingItem ? `Use ${usingItem} on` : hotspotVerb(h.kind)
@@ -95,8 +96,12 @@ export function HotspotLayer({ hotspots, revealed, disabled, onActivate, topInse
             {shown && (
               <span
                 aria-hidden="true"
-                className={`pointer-events-none absolute z-10 rounded-full bg-slate-950/85 px-2.5 py-1 text-xs font-semibold text-amber-100 shadow ${compact ? 'w-max whitespace-normal rounded-xl text-center leading-tight' : 'whitespace-nowrap'}`}
-                style={{ ...align, ...(compact && { maxWidth: Math.max(80, box.width) }), ...(labelAbove ? { bottom: hit.top + hit.height - box.top + 4 } : { top: box.top - hit.top + box.height + 4 }) }}
+                className={`pointer-events-none absolute z-10 bg-slate-950/85 font-semibold text-amber-100 shadow ${compact ? 'w-max whitespace-normal rounded-lg px-1.5 py-0.5 text-center text-[11px] leading-tight' : 'whitespace-nowrap rounded-full px-2.5 py-1 text-xs'}`}
+                style={
+                  compact
+                    ? { left: box.left - hit.left + box.width / 2, top: box.top - hit.top + 3, transform: 'translateX(-50%)', maxWidth: Math.max(64, box.width - 4) }
+                    : { ...align, ...(labelAbove ? { bottom: hit.top + hit.height - box.top + 4 } : { top: box.top - hit.top + box.height + 4 }) }
+                }
               >
                 {armed === h.id && !revealed ? `Tap again: ${verb} ${h.label}` : compact ? h.label.charAt(0).toUpperCase() + h.label.slice(1) : `${verb} ${h.label}`}
               </span>

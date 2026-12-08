@@ -114,3 +114,27 @@ export function eventsOf<T extends EventType>(events: readonly ResolvedEvent[], 
 export function types(r: Resolution): string[] {
   return r.events.map((e) => e.type)
 }
+
+/**
+ * M13: pretend the player has already reached `n` places in the current act (the places rule of
+ * advance_act). Ids need not exist: only the count per act is read.
+ */
+export function withPlaces(world: World, n: number): World {
+  return patch(world, (w) => {
+    const act = w.adventure.act
+    w.adventure.firstVisits = [
+      ...(w.adventure.firstVisits ?? []).filter((v) => v.act !== act),
+      ...Array.from({ length: n }, (_, i) => ({ roomId: `room-90${i}-somewhere`, turn: w.adventure.actStartedTurn, act })),
+    ]
+  })
+}
+
+/** A save as it was before M13: no pacing profile (legacy rules), no encounter or visit records. */
+export function legacyWorld(seed = 'test-seed'): World {
+  return patch(newWorld(seed), (w) => {
+    const adv = w.adventure as Partial<World['adventure']>
+    delete adv.pacingProfile
+    delete adv.encounters
+    delete adv.firstVisits
+  })
+}

@@ -81,11 +81,25 @@ test.describe('the player character (M12)', () => {
     await expect(sheet.getByTestId('player-growth')).toContainText('+1 might: hours of hard training')
     await game.tap(sheet.getByRole('button', { name: 'Close your character' }))
 
-    // Buying names the price and the seller.
+    // M13: a trader's card shows their wares at the price they would charge, and that they buy.
     await game.turn('trade')
+    // The pedlar's greeting bubble can cover the figure on a phone: close it first.
+    await game.tap(page.getByRole('button', { name: "Dismiss Pedlar Quill's words" }))
+    await game.tap(page.getByRole('button', { name: 'Pedlar Quill: talk or examine' }))
+    const card = page.getByTestId('character-card')
+    await expect(card.getByTestId('wares')).toContainText('Wares · buys goods too')
+    await expect(card.getByTestId('wares')).toContainText(/Lamp Oil\s*\d+ gold/)
+    await expect(card.getByRole('button')).toHaveText(['×', 'Talk', 'Examine']) // no buy buttons: the player says what they want
+    await page.keyboard.press('Escape')
+    await expect(card).toHaveCount(0)
+
+    // Buying names the price and the seller.
     await game.turn('I buy something')
     await expect(page.getByTestId('objective-toast').filter({ hasText: /^.−\d+ gold: .+ from Pedlar Quill$/ })).toBeVisible()
     await expect(game.lastEntry.getByTestId('log-notice')).toContainText([/−\d+ gold: .+ from Pedlar Quill/])
     await expect(status.getByTestId('player-gold')).not.toHaveAccessibleName('Gold 10')
+    // Selling names the buyer and what they paid for (M13).
+    await game.turn('I sell the lamp oil')
+    await expect(game.lastEntry.getByTestId('log-notice')).toContainText([/\+\d+ gold: Pedlar Quill paid for Lamp Oil/])
   })
 })

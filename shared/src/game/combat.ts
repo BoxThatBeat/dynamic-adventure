@@ -1,4 +1,4 @@
-import { COMBAT, MAX_ENEMIES_IN_COMBAT, PACING, TRUST } from './balance'
+import { COMBAT, MAX_ENCOUNTER_LOG, MAX_ENEMIES_IN_COMBAT, TRUST, rulesFor } from './balance'
 import { reject, type Ctx } from './context'
 import { averageDamage, rollD20, rollDamage, type DiceRoll, type DiceSpec } from './dice'
 import {
@@ -169,9 +169,22 @@ function rollInitiative(ctx: Ctx, id: string, agility: number): DiceRoll {
 
 /**
  * Start a fight in the current room. `focusIds` join first; other hostile characters present
- * join up to MAX_ENEMIES_IN_COMBAT. Runs enemy turns that come before the player's.
+ * join up to MAX_ENEMIES_IN_COMBAT. Runs enemy turns that come before the player's. Every fight
+ * that starts is recorded as an encounter (M13: the act's fights owed); `by` 'engine' marks an
+ * ambush the engine staged because the storyteller was late.
  */
-export function startCombat(ctx: Ctx, initiatorId: string, focusIds: string[]): void {
+/**
+ * Log a fight for the act's encounter budget (M13). Called when combat starts, and by attack when
+ * the player's first blow ends it before it could (the danger was still met).
+ */
+export function recordEncounter(ctx: Ctx, by: 'story' | 'engine'): void {
+  ctx.adv.encounters ??= []
+  ctx.adv.encounters.push({ turn: ctx.adv.turn, act: ctx.adv.act, by })
+  // Only the current act's fights are ever counted: the oldest can go (the schema caps the list).
+  if (ctx.adv.encounters.length > MAX_ENCOUNTER_LOG) ctx.adv.encounters.splice(0, ctx.adv.encounters.length - MAX_ENCOUNTER_LOG)
+}
+
+export function startCombat(ctx: Ctx, initiatorId: string, focusIds: string[], by: 'story' | 'engine' = 'story'): void {
   if (ctx.adv.combat) return
   const present = charactersInRoom(ctx.world)
   const ids: string[] = []
@@ -205,7 +218,8 @@ export function startCombat(ctx: Ctx, initiatorId: string, focusIds: string[]): 
     order: order.map((o) => o.id),
     initiatorId,
   })
-  ctx.addTension(PACING.deltas.combatStarted, 'combat started')
+  recordEncounter(ctx, by)
+  ctx.addTension(rulesFor(ctx.adv).pacing.deltas.combatStarted, 'combat started')
   runEnemyTurns(ctx, 0)
 }
 
@@ -386,7 +400,7 @@ function flee(ctx: Ctx): void {
   if (!success) return
   ctx.adv.combat = null
   ctx.emit({ type: 'combat_ended', summary: `${ctx.adv.player.name} escapes the fight.`, outcome: 'fled', enemyIds: combat.enemyIds })
-  ctx.addTension(PACING.deltas.combatFled, 'fled a fight')
+  ctx.addTension(rulesFor(ctx.adv).pacing.deltas.combatFled, 'fled a fight')
   if (back) {
     const room = ctx.world.rooms[ctx.adv.currentRoomId]
     const exit = room?.exits.find((e) => e.targetRoomId === back)

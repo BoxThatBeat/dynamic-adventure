@@ -301,21 +301,24 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Image size cap | `models.ts` `MAX_IMAGE_SIZE` | `1K` (2K/4K never requested) |
 | Narrator voices per preset | `models.ts` `NARRATOR_VOICES` | fantasy Sadaltager, sci-fi Iapetus, noir Algenib, horror Enceladus |
 | Daily story turns per player | `functions/src/config/limits.ts` `DAILY_TURN_LIMIT` | 300 (UTC day; failed turns refunded; combat buttons and drops free) |
-| Daily image generations per player | `limits.ts` `DAILY_IMAGE_LIMIT` | 60 (cache misses only) |
-| Daily voice units per player | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` | 200 units; a line is 1 unit, narration 1 per started 500 chars; cache hits free |
+| Daily image generations per player | `limits.ts` `DAILY_IMAGE_LIMIT` | 100 (cache misses only; one long adventure ≈ 72) |
+| Daily voice units per player | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` | 300 units; a line is 1 unit, narration 1 per started 500 chars; cache hits free |
 | Short-window rate limits | `limits.ts` `RATE_LIMITS` | e.g. turns: 5 at once then 1 per 3 s; see the file |
 | Turn lock timeout, function timeouts | `limits.ts` `TURN_LOCK_TTL_MS`, `LLM_CALLABLE_TIMEOUT_SECONDS` | 150 s, 120 s |
 | Asset retries | `limits.ts` `MAX_ASSET_ATTEMPTS`, `ASSET_RETRY_COOLDOWN_MS`, `ASSET_CLAIM_TTL_MS` | 3 attempts, 6 h cooldown, 6 min stuck claim |
 | Game balance (HP, pacing, deaths, caps on scars/variants) | `shared/src/game/balance.ts` | see `.planning/NOTES-FOR-USER.md` |
-| Quests (steps per chapter, side-quest cap, debt deadlines, stall and rush) | `balance.ts` `PRIMARY_GATES_PER_ACT`, `SECONDARY_GATES`, `MAX_ACTIVE_SECONDARIES`, `DEBT`, `STALL`, `RUSH` | 2 steps per act, 1–2 per side quest, 3 open side quests; see `.planning/NOTES-FOR-USER.md` (M11) |
-| Earned growth (M12) | `balance.ts` `GROWTH` | growths per act 1 / 2 / 1, at least 4 turns apart; +1 might/agility/wits (caps 2 / 3 / 4 by act) or +4 max health (caps 24 / 30 / 34) |
+| Quests (steps per chapter, side-quest cap, debt deadlines, stall and rush) | `balance.ts` `PRIMARY_GATES_PER_ACT`, `SECONDARY_GATES`, `MAX_ACTIVE_SECONDARIES`, `DEBT`, `STALL`, `RUSH` | up to 3 steps per act, 1–2 per side quest, 3 open side quests; see `.planning/NOTES-FOR-USER.md` (M11, M13) |
+| Story length and places (M13) | `balance.ts` `PACING`, `ROOMS`, `rulesFor` | 50–80 turns (forced end at 90); at least 5 new places in each of acts 1 and 2; saves from before M13 keep `LEGACY_PACING` (25–45 turns) |
+| Fights and trader (M13) | `balance.ts` `ENCOUNTERS`, `TRADER`; `shared/src/game/debts.ts` | fights owed 2 / 3 / 1 per act, a trader by turn 8; the engine stages them when overdue |
+| Hotspots per room (M13) | `balance.ts` `MAX_HOTSPOTS_PER_ROOM`, `HOTSPOT_SIDE_MARGIN`, `HOTSPOT_GAP` | 3–5 asked for, at most 5; kept apart and within x 0.1–0.9 |
+| Earned growth (M12, M13) | `balance.ts` `GROWTH` | growths per act 2 / 3 / 2, at least 6 turns apart; +1 might/agility/wits (caps 2 / 3 / 4 by act) or +4 max health (caps 24 / 30 / 34) |
 | Player name (M12) | `balance.ts` `PLAYER_NAME_MAX`, `shared/src/api.ts` `MAX_PLAYER_NAME_INPUT`, `shared/src/game/names.ts` `PLAYER_NAMES` | 24 characters kept (60 accepted before cleaning); 12–14 built-in names per preset |
 | Saves per player | `shared/src/config.ts` `MAX_SAVES` | 5 |
 | Guest list cache (how long a removed player may still call functions) | `functions/src/access/allowlist.ts` `ALLOWLIST_CACHE_TTL_MS` | 60 s per warm instance; refusals never cached |
 | Functions region, max instances | `shared/src/config.ts` `FUNCTIONS_REGION`, `functions/src/globalOptions.ts` | `northamerica-northeast1` (must match the Firestore database region), 10 |
 | Music model, stored bitrate | `models.ts` `MODELS.music`, `MUSIC_OUTPUT` | `lyria-3-clip-preview`, 64 kbit/s mono MP3 (≈ 240 kB per 30 s) |
 | New themes per player per day | `limits.ts` `DAILY_MUSIC_LIMIT` | 10 (cache hits free) |
-| New themes per adventure | `limits.ts` `MAX_THEMES_PER_ADVENTURE` | 5 |
+| New themes per adventure | `limits.ts` `MAX_THEMES_PER_ADVENTURE` | 8 |
 | Theme retries | `limits.ts` `MAX_THEME_ATTEMPTS`, `THEME_RETRY_COOLDOWN_MS`, `THEME_CLAIM_TTL_MS` | 3 attempts, 6 h cooldown, 6 min stuck claim |
 | Who gets a theme | `shared/src/music.ts` `themeEligibility`, `GENERIC_NAME_WORDS` | bosses, merchants; named npcs/allies; named enemies who talked |
 | Music style per preset | `functions/src/game/prompts.ts` `musicStyle` | folk-orchestral, retro synth, 1940s noir jazz, eerie chamber |
@@ -365,11 +368,14 @@ List prices from https://aistudio.google.com/docs/pricing, checked 2026-12-06. N
 | Cached picture, line or theme (anyone already made it) | free |
 
 - A new adventure usually needs 3–6 pictures; each new room adds 1, each drawn scar or new look 1 (scars twice if you
-  play the room in both orientations). Caps per adventure: 8 drawn scars, 12 drawn appearance changes.
-- **Worst case per player per day**: pictures 60 × $0.035 ≈ $2.10; voices 200 units, worst unit ≈ 500 characters ≈ 30 s
-  ≈ $0.0045, so ≈ $0.90 (≈ $1.80 from 2027), typically far less because most lines are short and repeated lines are cached;
+  play the room in both orientations). Caps per adventure: 12 drawn scars, 16 drawn appearance changes.
+- **Per adventure (M13, estimated, not billed)**: a long adventure (50–80 turns, 12–16 places) makes about 72 new
+  pictures (≈ 16 backgrounds, 16 characters, 25 item icons, 3 scars, 12 looks) ≈ $2.45; a heavy one about 98 ≈ $3.33.
+  Before M13 it was about 36 ≈ $1.22. The engine's own foes and pedlars use one prompt per preset, so they are mostly cache hits.
+- **Worst case per player per day**: pictures 100 × $0.034–0.035 ≈ $3.50; voices 300 units, worst unit ≈ 500 characters ≈ 30 s
+  ≈ $0.0045, so ≈ $1.35 (≈ $2.70 from 2027), typically far less because most lines are short and repeated lines are cached;
   text turns 300 × the text model price (not estimated here; see the pricing page for `gemini-3.8-flash`).
-- **Themes**: at most 5 new themes per adventure ($0.20) and 10 per player per day ($0.40). A theme is shared by every
+- **Themes**: at most 8 new themes per adventure ($0.32) and 10 per player per day ($0.40). A theme is shared by every
   player whose character gets the same prompt, so popular characters (the demo's merchant, recurring boss types) are paid
   once. Players who switch themes off cost nothing: the server then requests none.
 - Players can switch off wounded looks, room changes and character changes in Settings; those edits are then told in text

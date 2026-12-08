@@ -1,5 +1,11 @@
 import { expect, test, type Game } from './fixtures'
 
+async function shot(game: Game, name: string): Promise<void> {
+  const dir = process.env.E2E_SHOTS_DIR
+  if (!dir) return
+  await game.page.screenshot({ path: `${dir}/${test.info().project.name}-${name}.png` })
+}
+
 /** Natural size of the background picture on show. */
 async function backgroundSize(game: Game) {
   return game.scene.locator('[data-testid=scene-background] img[data-layer=shown]').evaluate((img: HTMLImageElement) => ({ w: img.naturalWidth, h: img.naturalHeight }))
@@ -136,4 +142,63 @@ test.describe('the scene', () => {
     const typed = await game.turn('examine the rusty lever again')
     await expect(typed).toContainText('examine the rusty lever again')
   })
+
+  test('M13: a room with five hotspots and three ways out: hotspots apart, under the characters, every way out reachable', async ({ game, page }) => {
+    test.slow()
+    await game.newAdventure()
+    await game.sceneSettled()
+    // The demo's third new room has four features, a stair with its own hotspot and three ways out.
+    // ("onward" would push the story instead of walking: take the side doors.)
+    await game.turn('go north')
+    await game.turn('go side-door')
+    await game.turn('go side-door')
+    await expect(page.getByTestId('exit-chip')).toHaveCount(3)
+    await game.turn('hello, is anyone there?')
+    await game.turn('trade')
+    await game.sceneSettled({ sprites: 2 })
+    await game.tap(page.getByRole('button', { name: "Dismiss Pedlar Quill's words" }))
+    if (!game.touch) await page.mouse.move(1, 1)
+    await game.tap(page.getByRole('button', { name: 'Look for things to examine' }))
+    const spots = page.getByTestId('hotspot')
+    await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(5)
+    await shot(game, 'm13-five-hotspots')
+
+    // No two painted areas overlap.
+    const outlines = await spots.evaluateAll((els) => els.map((el) => (el.firstElementChild as HTMLElement).getBoundingClientRect().toJSON() as DOMRect))
+    for (let i = 0; i < outlines.length; i++) {
+      for (let j = i + 1; j < outlines.length; j++) {
+        const [a, b] = [outlines[i]!, outlines[j]!]
+        const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+        const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+        expect(overlapX <= 0.5 || overlapY <= 0.5, `hotspots ${i} and ${j} overlap`).toBe(true)
+      }
+    }
+    // Characters are drawn above hotspots: the middle of each sprite is the sprite, never a hotspot.
+    for (const name of ['Weary Traveller', 'Pedlar Quill']) {
+      const figure = game.scene.getByRole('figure', { name })
+      const box = (await figure.locator('img[data-layer=shown]').boundingBox())!
+      const hit = await page.evaluate(([x, y]) => {
+        const el = document.elementFromPoint(x!, y!)
+        return { inFigure: !!el?.closest('figure'), hotspot: !!el?.closest('[data-testid=hotspot]') }
+      }, [box.x + box.width / 2, box.y + box.height / 2])
+      expect(hit, name).toEqual({ inFigure: true, hotspot: false })
+    }
+    await game.tap(page.getByRole('button', { name: 'Stop looking' }))
+
+    // Three ways out, each a chip the player can reach (scrolled into view if the row is full).
+    const viewport = page.viewportSize()!
+    const chips = page.getByTestId('exit-chip')
+    await expect(chips).toHaveCount(3)
+    for (let i = 0; i < 3; i++) {
+      const chip = chips.nth(i)
+      await chip.scrollIntoViewIfNeeded()
+      const b = (await chip.boundingBox())!
+      expect(b.x).toBeGreaterThanOrEqual(0)
+      expect(b.x + b.width).toBeLessThanOrEqual(viewport.width)
+      expect(b.height).toBeGreaterThanOrEqual(game.touch ? 32 : 24)
+    }
+    await chips.first().scrollIntoViewIfNeeded()
+    await shot(game, 'm13-three-ways-out')
+  })
 })
+

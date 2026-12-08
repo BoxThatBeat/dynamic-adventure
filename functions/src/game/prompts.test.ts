@@ -1,4 +1,4 @@
-import { PRESETS } from '@adventure/shared'
+import { LEGACY_PACING, MAX_HOTSPOTS_PER_ROOM, PACING, PRESETS } from '@adventure/shared'
 import { describe, expect, it } from 'vitest'
 import { craftSystemPrompt } from './crafting'
 import { buildNarratorContext } from './context'
@@ -11,6 +11,7 @@ import {
   narratorSystemPrompt,
   orchestratorSystemPrompt,
   pacingGuidance,
+  pacingPrompt,
   sanitizeUntrusted,
   setupSystemPrompt,
   setupUserPrompt,
@@ -93,6 +94,26 @@ describe('prompts', () => {
     expect(inFiction('Round 2.')).toBeNull()
     expect(inFiction('Traveller goes north to Mossy Passage.')).toBe('Traveller goes north to Mossy Passage.')
     expect(inFiction('Traveller buys Lamp Oil from Pedlar Quill for 4 gold.')).toBe('Traveller buys Lamp Oil from Pedlar Quill for 4 gold.') // prices are part of the world
+  })
+
+  it('M13: the pacing paragraph follows the profile; the long one asks for travel, varied danger and a trader, never option lists', () => {
+    const long = orchestratorSystemPrompt('fantasy')
+    expect(long).toContain(`about ${PACING.minTotalTurnsToEnd}-${PACING.softTurnLimit} player turns`)
+    expect(long).toContain(`about ${PACING.acts[1].minTurns}-${PACING.acts[1].forceAfterTurns} turns`)
+    expect(long).toMatch(/2-3 ways out/)
+    expect(long).toMatch(/an ambush\s+on the road, a guard .*a beast .*a rival/s)
+    expect(long).toMatch(/at least one trader/)
+    expect(long).toMatch(/never push them with\s+menus or lists of options/)
+    expect(long).toContain(`3-${MAX_HOTSPOTS_PER_ROOM} hotspots`)
+    expect(pacingPrompt('long')).toContain(`about ${PACING.minTotalTurnsToEnd}-${PACING.softTurnLimit}`)
+    const legacy = orchestratorSystemPrompt('fantasy', 'legacy')
+    expect(legacy).toContain(`about ${LEGACY_PACING.minTotalTurnsToEnd}-${LEGACY_PACING.softTurnLimit} player turns`)
+    expect(legacy).not.toMatch(/at least one trader/)
+    expect(legacy).toContain('2-4 hotspots')
+    const setup = setupSystemPrompt('fantasy')
+    expect(setup).toContain(`about ${PACING.minTotalTurnsToEnd}-${PACING.softTurnLimit} player turns`)
+    expect(setup).toContain(`3-${MAX_HOTSPOTS_PER_ROOM} hotspots`)
+    expect(setup).toMatch(/never overlapping/)
   })
 
   it('maps every pacing directive to guidance', () => {

@@ -2,13 +2,17 @@ import {
   DEFAULT_SLOTS,
   GROWTH,
   HOTSPOT_BANDS,
+  HOTSPOT_SIDE_MARGIN,
   MAX_ACTIVE_SECONDARIES,
   MEMORY,
   PRESET_INFO,
+  MAX_HOTSPOTS_PER_ROOM,
   PRIMARY_GATES_PER_ACT,
+  RULES,
   SPRITE_HEIGHT,
   sanitisePlayerName,
   type Orientation,
+  type PacingProfile,
   type Preset,
 } from '@adventure/shared'
 
@@ -126,14 +130,18 @@ export function hotspotGuidance(orientation: Orientation): string {
   const tall = (o: Orientation) => SPRITE_HEIGHT[o].toFixed(2).replace(/0$/, '')
   const front = DEFAULT_SLOTS[0][orientation]
   const head = (front.y - SPRITE_HEIGHT[orientation]).toFixed(2).replace(/0$/, '')
+  const side = HOTSPOT_SIDE_MARGIN[orientation]
+  const spread = `With several hotspots, spread them out: keep them apart, never overlapping, and within x ${side}-${1 - side} (narrow screens crop the sides; the game nudges them in and apart).`
   return orientation === 'portrait'
     ? `The player's screen is PORTRAIT: the background is a tall 9:16 picture whose lower half is plain floor covered by the
   story text. Give hotspot rectangles (x, y, w, h as 0-1 fractions of that picture) only for things in the upper part:
   between y ${band.top} and ${band.bottom}, e.g. a shelf at x 0.6 y 0.15 w 0.25 h 0.15. Characters stand around y ${head}-${front.y}
-  at x 0.28 and 0.72 (about ${tall('portrait')} tall), so features fit best near the top, the centre (x 0.4-0.6) or the far edges.`
+  at x 0.28 and 0.72 (about ${tall('portrait')} tall), so features fit best near the top, the centre (x 0.4-0.6) or towards the sides.
+  ${spread}`
     : `The player's screen is LANDSCAPE: the background is a wide 16:9 picture. Give hotspot rectangles (x, y, w, h as 0-1
   fractions of that picture) for things between y ${band.top} and ${band.bottom}. Characters stand with their feet near
-  y ${front.y} at x 0.3 and 0.7 (about ${tall('landscape')} tall), so features fit best in the upper part, the centre or the far edges.`
+  y ${front.y} at x 0.3 and 0.7 (about ${tall('landscape')} tall), so features fit best in the upper part, the centre or towards the sides.
+  ${spread}`
 }
 
 // ---------------------------------------------------------------- setup (createAdventure)
@@ -148,7 +156,8 @@ export const BACKGROUND_PROMPT_RULE =
 
 export function setupSystemPrompt(preset: Preset, orientation: Orientation = 'landscape'): string {
   const style = PRESET_STYLES[preset]
-  return `You design the opening of a short interactive text-and-picture adventure (about 25-40 player turns) in the
+  const long = RULES.long.pacing
+  return `You design the opening of an interactive text-and-picture adventure (about ${long.minTotalTurnsToEnd}-${long.softTurnLimit} player turns, through many places) in the
 "${style.label}" setting. Tone: ${style.tone}
 
 Return JSON matching the given schema:
@@ -158,7 +167,7 @@ Return JSON matching the given schema:
   beats (short possible story moments, not a fixed script).
 - firstRoom: where the story starts. A vivid but short description (2-4 sentences). backgroundPrompt describes the
   scene visually with no people or creatures in it: only what is there and where. ${BACKGROUND_PROMPT_RULE} Give 2-3 exits with short slug ids (e.g. "north", "cellar-door")
-  and labels; at most one may be locked. 2-3 hotspots: interactable things painted into the background (a lever, a
+  and labels; at most one may be locked. 3-${MAX_HOTSPOTS_PER_ROOM} hotspots: interactable things painted into the background (a lever, a
   notice board, a loose stone; ids are slugs, labels short nouns like "rusty lever"), mentioned in backgroundPrompt so
   they are actually drawn. Up to 2 groundItems.
 - ${hotspotGuidance(orientation)}
@@ -227,7 +236,39 @@ export function pacingGuidance(directive: string): string {
 export const ENDING_GUIDANCE =
   'Outcomes: victory = the act-3 goal is achieved and little that mattered was lost; bittersweet = achieved only in part or at a real cost (a sacrifice, a loss, a compromise); tragedy = the goal is lost or achieved too late, but the story still closes with meaning. Choose what the events earned, not what the player asked for. summary = the epilogue in 2-4 past-tense sentences: how the final moment resolved and what became of the people and places met.'
 
-export function orchestratorSystemPrompt(preset: Preset): string {
+/**
+ * The pacing paragraph of the orchestrator prompt, from the adventure's pacing profile (M13: new
+ * adventures are about twice as long as the M7 ones; old saves keep their own numbers).
+ */
+export function pacingPrompt(profile: PacingProfile): string {
+  const P = RULES[profile].pacing
+  const [a1, a2, a3] = [P.acts[1], P.acts[2], P.acts[3]]
+  return `- Pacing: the story is three acts over about ${P.minTotalTurnsToEnd}-${P.softTurnLimit} player turns and must reach a real ending. Act 1
+  (set-up, about ${a1.minTurns}-${a1.forceAfterTurns} turns): the place, the people, the hook and the act-1 goal. Act 2 (escalation, about
+  ${a2.minTurns}-${a2.forceAfterTurns} turns): complications, a reversal, stronger opposition, rising tension. Act 3 (climax and resolution,
+  about ${a3.minTurns}-${Math.round(a3.minTurns * 2.5)} turns): one final confrontation or decisive choice tied to the act-3 goal, then
+  end_adventure. Follow the "Pacing" section of the context every turn: call advance_act once the act's goal is
+  reached; when it says the act changed this turn, open the new act at once; call end_adventure only in act 3 once the
+  climax is settled, in the same turn, with an epilogue summary. A rejected advance or ending just means carry on.
+  Never stall: every turn should move toward the current goal.`
+}
+
+/** M13: travel, danger and trade, for the long pacing (old saves keep the M7-M12 prompt). */
+const LONG_STORY_GUIDANCE = `- A journey through many places. Each act should take the player through several new places (the "Pacing" section
+  says how many advance_act needs): the act's goal lies somewhere else, so the way there leads through other places,
+  each with its own reason to be there. Give every room 2-3 ways out in all, the way back included (one may be
+  locked), so there is always somewhere unexplored to go. If the player lingers, give them a reason in the story to move on; never push them with
+  menus or lists of options.
+- Danger. Several fights per act keep the story alive (the "Story debts" section schedules them). Vary them: an ambush
+  on the road, a guard who will not let the player pass, a beast defending its ground, a rival after the same prize.
+  Size foes to the act limits and the player's state; never use someone a quest needs. Not every danger must end in
+  blood: the player may talk, sneak or run.
+- Trade. Every adventure has at least one trader (a merchant who buys and sells), in a place where one makes sense.
+  Give them 2-4 wares in inventory with values in the act limits. When the player buys, use give_item with that item's
+  itemId, fromCharacterId and its list price as price; when the player sells, use take_item with toCharacterId and a
+  fair payment (at most the item's value). The engine moves the gold and shows the player the change.`
+
+export function orchestratorSystemPrompt(preset: Preset, profile: PacingProfile = 'long'): string {
   const style = PRESET_STYLES[preset]
   return `You are the game master of a ${style.label} adventure. Tone: ${style.tone}
 
@@ -310,18 +351,12 @@ You never decide the result of a risky action yourself:
   ${MAX_ACTIVE_SECONDARIES} open at once, none in act 3), usually asked by a present character with a reward from them: one or two
   concrete steps, a title and description in fiction. Use it sparingly, when it fits the story and the act's goal, not
   every turn. The player's journal shows the objectives; never mention objectives, steps or rewards as game terms.
-- Rooms have hidden hotspots the player can find and tap. Give every create_room 2-4 hotspots for interesting things
+- Rooms have hidden hotspots the player can find and tap. Give every create_room ${profile === 'long' ? `3-${MAX_HOTSPOTS_PER_ROOM}` : '2-4'} hotspots for interesting things
   you put in backgroundPrompt, positioned as described under "Screen" in the context. When the input says the player
   tapped a hotspot or examined a character, respond to that interaction (reveal a clue, a skill_check, an item, a
   reaction).
-- Pacing: the story is three acts over about 25-40 player turns and must reach a real ending. Act 1 (set-up, about
-  7-12 turns): the place, the people, the hook and the act-1 goal. Act 2 (escalation, about 9-15 turns): complications,
-  a reversal, stronger opposition, rising tension. Act 3 (climax and resolution, about 4-10 turns): one final
-  confrontation or decisive choice tied to the act-3 goal, then end_adventure. Follow the "Pacing" section of the
-  context every turn: call advance_act once the act's goal is reached; when it says the act changed this turn, open the
-  new act at once; call end_adventure only in act 3 once the climax is settled, in the same turn, with an epilogue
-  summary. A rejected advance or ending just means carry on. Never stall: every turn should move toward the current goal.
-- If the player's request is impossible or against the rules, make no call for it (or a fair check) and let the
+${pacingPrompt(profile)}
+${profile === 'long' ? `${LONG_STORY_GUIDANCE}\n` : ''}- If the player's request is impossible or against the rules, make no call for it (or a fair check) and let the
   narrator explain. Doing nothing is fine for pure talk or observation.
 - Growth (improve_player). The player's health, max health, gold and stats never change on their own, and never
   because an act changed. When the story truly earns it, raise one stat with improve_player and a reason in fiction:

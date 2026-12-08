@@ -1,4 +1,4 @@
-import type { Act, StatBlock } from './state'
+import type { Act, Adventure, PacingProfile, StatBlock } from './state'
 
 /**
  * Every tunable number of the rules engine lives here. Change values, not code.
@@ -7,7 +7,11 @@ import type { Act, StatBlock } from './state'
 export const HOTBAR_SIZE = 8
 export const MAX_ROOMS = 40
 export const MAX_EXITS_PER_ROOM = 6
-export const MAX_HOTSPOTS_PER_ROOM = 10
+/**
+ * Hotspots kept per room (M13: the storyteller is asked for 3-5; more would cover each other and the
+ * characters on a 390 px phone, so extras are dropped). See world.ts arrangeHotspots.
+ */
+export const MAX_HOTSPOTS_PER_ROOM = 5
 export const MAX_GROUND_ITEMS = 12
 export const MAX_ITEMS_PER_PROPOSAL = 4
 export const MAX_CHARACTER_INVENTORY = 8
@@ -22,10 +26,12 @@ export const MAX_VARIANTS_PER_CHARACTER = 6
  * as text (the story stays consistent) but no picture is edited.
  */
 export const MAX_DRAWN_SCARS_PER_ROOM = 3
-export const MAX_DRAWN_SCARS_PER_ADVENTURE = 8
+/** M13: 8 → 12 (twice as many rooms per adventure). */
+export const MAX_DRAWN_SCARS_PER_ADVENTURE = 12
 /** Includes the automatic "wounded" variant. Also bounds a sprite's edit chain depth. */
 export const MAX_DRAWN_VARIANTS_PER_CHARACTER = 3
-export const MAX_DRAWN_VARIANTS_PER_ADVENTURE = 12
+/** M13: 12 → 16 (more fights, so more automatic wounded looks). */
+export const MAX_DRAWN_VARIANTS_PER_ADVENTURE = 16
 /** alter_character_appearance with this key restores the original sprite (free: no new image). */
 export const BASE_VARIANT_KEY = 'base'
 
@@ -86,15 +92,30 @@ export const PLAYER_NAME_MAX = 24
  *  - `statStep` / `maxHpStep`: most one growth can add (might, agility, wits / max health; a max
  *    health growth raises current health by the same amount);
  *  - `statCap` / `maxHpCap`: the highest a stat / max health may reach in each act.
+ * M13 (adventures twice as long): growths per act 1/2/1 → 2/3/2 and spacing 4 → 6 turns, so growth
+ * per story turn stays about the same; the caps are unchanged (they follow the act budgets, which
+ * did not change). Old saves keep LEGACY_GROWTH (see RULES).
  */
-export const GROWTH = {
-  perAct: { 1: 1, 2: 2, 3: 1 } as Record<Act, number>,
-  minTurnsBetween: 4,
+export interface GrowthRules {
+  perAct: Record<Act, number>
+  minTurnsBetween: number
+  statStep: number
+  maxHpStep: number
+  statCap: Record<Act, number>
+  maxHpCap: Record<Act, number>
+}
+
+export const GROWTH: GrowthRules = {
+  perAct: { 1: 2, 2: 3, 3: 2 },
+  minTurnsBetween: 6,
   statStep: 1,
   maxHpStep: 4,
-  statCap: { 1: 2, 2: 3, 3: 4 } as Record<Act, number>,
-  maxHpCap: { 1: 24, 2: 30, 3: 34 } as Record<Act, number>,
-} as const
+  statCap: { 1: 2, 2: 3, 3: 4 },
+  maxHpCap: { 1: 24, 2: 30, 3: 34 },
+}
+
+/** M12 growth, kept for adventures created before M13. */
+export const LEGACY_GROWTH: GrowthRules = { ...GROWTH, perAct: { 1: 1, 2: 2, 3: 1 }, minTurnsBetween: 4 }
 
 export interface ActBudget {
   /** Spawned characters (enemies and NPCs alike). */
@@ -229,6 +250,14 @@ export const HOTSPOT_BANDS = {
   portraitXSpread: 0.9,
 } as const
 
+/**
+ * M13: horizontal margin (0-1 of the image) kept clear of hotspots, because the picture is
+ * cropped at the sides when the screen is narrower than it: a 390×844 phone shows about x 0.09-0.91
+ * of the 9:16 picture (a 360×800 one 0.1-0.9), a 1440×1024 desktop scene (log open) about 0.1-0.9
+ * of the 16:9 one. Keeping hotspots inside 0.1-0.9 keeps them whole on all of these.
+ */
+export const HOTSPOT_SIDE_MARGIN = { portrait: 0.1, landscape: 0.1 } as const
+
 export const SKILL_DCS = { trivial: 5, easy: 8, medium: 12, hard: 15, very_hard: 18 } as const
 
 export const SKILL = {
@@ -253,8 +282,11 @@ export const COMBAT = {
 
 // ---------------------------------------------------------------- objectives (M11)
 
-/** Gates in each act's milestone of the primary objective (extra proposed gates are dropped). */
-export const PRIMARY_GATES_PER_ACT = 2
+/**
+ * Gates in each act's milestone of the primary objective (extra proposed gates are dropped).
+ * M13: 2 → 3, for acts twice as long (applies when an adventure is created; old saves keep theirs).
+ */
+export const PRIMARY_GATES_PER_ACT = 3
 /** Gates a side objective must have. */
 export const SECONDARY_GATES = { min: 1, max: 2 } as const
 /** Side objectives active at once; propose_objective is refused above this. */
@@ -265,32 +297,88 @@ export const MAX_OBJECTIVES = 16
 export const MAX_FAIL_CONDITIONS = 2
 
 /**
- * Debts: things an active objective needs that the storyteller has not put in the story yet.
+ * Debts: things the story owes the player that the storyteller has not put in yet (M11: what an
+ * active objective needs; M13 also: the act's fights and a trader, see ENCOUNTERS and TRADER).
  * Each has a due turn (shown to the storyteller); from the due turn the context says "overdue",
- * and `graceTurns` later the engine places it itself at the start of a turn (current room, or a
- * neighbour). A debt never fails the player: if even the engine cannot place it, the step is waived.
+ * and `graceTurns` later the engine places it itself at the start of a turn. A debt never fails
+ * the player: if even the engine cannot place an objective's thing, the step is waived.
  */
-export const DEBT = {
+export interface DebtRules {
   /** Turns into the act by which the primary's current-milestone things must exist. */
-  primaryDueTurns: { 1: 5, 2: 6, 3: 3 } as Record<Act, number>,
+  primaryDueTurns: Record<Act, number>
   /** Turns after a side objective was accepted. */
-  secondaryDueTurns: 4,
+  secondaryDueTurns: number
   /** Turns past the due turn before the engine places the thing itself. */
-  graceTurns: 2,
-} as const
+  graceTurns: number
+}
+
+/** M13: due turns doubled with the acts (5/6/3 → 10/12/6); side quests 4 → 6 (still short errands); grace 2 → 3. */
+export const DEBT: DebtRules = {
+  primaryDueTurns: { 1: 10, 2: 12, 3: 6 },
+  secondaryDueTurns: 6,
+  graceTurns: 3,
+}
+export const LEGACY_DEBT: DebtRules = { primaryDueTurns: { 1: 5, 2: 6, 3: 3 }, secondaryDueTurns: 4, graceTurns: 2 }
 
 /**
  * Stall counter: story turns without progress on the primary's current milestone. From `hintAfter`
  * the storyteller is told to give a clear hint; from `easeAfter` to lower a barrier, and skill
- * checks are one difficulty step easier until progress is made.
+ * checks are one difficulty step easier until progress is made. M13: 4/7 → 7/12 (longer acts,
+ * three steps per act instead of two).
  */
-export const STALL = { hintAfter: 4, easeAfter: 7 } as const
+export interface StallRules {
+  hintAfter: number
+  easeAfter: number
+}
+export const STALL: StallRules = { hintAfter: 7, easeAfter: 12 }
+export const LEGACY_STALL: StallRules = { hintAfter: 4, easeAfter: 7 }
 
 /**
  * Rush counter: a milestone finished in fewer than `fraction` × the act's minimum turns raises
  * tension by `tension` (the context then asks for a complication before the act may move on).
+ * Unchanged in M13 (the act minimums it scales with doubled).
  */
 export const RUSH = { fraction: 0.5, tension: 10 } as const
+
+/**
+ * Places (M13): an act may not advance until the player has reached this many places in it for
+ * the first time (act 1 counts the starting room). Never strands the player: the engine opens a
+ * new way out of the current room when they have found nothing new for `openWayAfter` turns and
+ * no unexplored way is left here, the act still moves on when it is forced (PACING), and the rule
+ * lapses once the world is full (MAX_ROOMS). From `nudgeAfter` turns without a new place the
+ * storyteller is asked to make a way onward inviting.
+ */
+export interface RoomRules {
+  minPerAct: Record<Act, number>
+  nudgeAfter: number
+  openWayAfter: number
+}
+export const ROOMS: RoomRules = { minPerAct: { 1: 5, 2: 5, 3: 0 }, nudgeAfter: 4, openWayAfter: 6 }
+
+/**
+ * Fights (M13): each act owes this many hostile encounters (a fight that actually starts), due the
+ * given number of turns into the act. The storyteller is told; `DEBT.graceTurns` after a due turn
+ * passes without a fight, the engine stages an ambush itself at the start of a turn (a foe at about
+ * half the act's limits, so it stays winnable; never during a fight, never while the player is
+ * below half health, never with a character a quest needs). One per turn at most.
+ */
+export interface EncounterRules {
+  dueTurns: Record<Act, readonly number[]>
+}
+/** Fights kept in adventure.encounters (oldest dropped first; only the current act's are counted). */
+export const MAX_ENCOUNTER_LOG = 60
+
+export const ENCOUNTERS: EncounterRules = { dueTurns: { 1: [6, 12], 2: [5, 11, 16], 3: [4] } }
+
+/**
+ * Trader (M13): someone who buys and sells must be in the story (an active, non-hostile merchant
+ * anywhere) by this many turns into acts 1 and 2 (null: not owed in that act). Late, the engine
+ * places one in the current room with a few goods clamped to the act budget.
+ */
+export interface TraderRules {
+  dueTurns: Record<Act, number | null>
+}
+export const TRADER: TraderRules = { dueTurns: { 1: 8, 2: 6, 3: null } }
 
 export interface ActPacing {
   /** Turns spent in the act before advance_act is accepted. */
@@ -305,27 +393,80 @@ export interface ActPacing {
   startTension: number
 }
 
-export const PACING = {
-  acts: {
-    1: { minTurns: 7, advanceTension: 35, relaxAfterTurns: 10, forceAfterTurns: 13, startTension: 10 },
-    2: { minTurns: 9, advanceTension: 60, relaxAfterTurns: 13, forceAfterTurns: 16, startTension: 35 },
-    3: { minTurns: 4, advanceTension: 100, relaxAfterTurns: 99, forceAfterTurns: 99, startTension: 60 },
-  } satisfies Record<Act, ActPacing>,
+export interface PacingRules {
+  acts: Record<Act, ActPacing>
   /** end_adventure needs act 3, ≥ acts[3].minTurns in it, and this many turns overall. */
-  minTotalTurnsToEnd: 25,
+  minTotalTurnsToEnd: number
   /** From here the pacing directive says to resolve the story now. */
-  softTurnLimit: 40,
+  softTurnLimit: number
   /**
    * M7: if the story is still running at the end of this turn (and no fight is on), the turn
    * pipeline closes it itself with a bittersweet ending (forceEnding). The storyteller is warned
    * from softTurnLimit on, so this is only a safety net for a storyteller that never wraps up.
    */
-  forceEndTurn: 45,
+  forceEndTurn: number
   /** From here end_adventure is accepted in any act, and a forced ending ends a fight too. */
-  hardTurnLimit: 50,
-  /** Tension added by startTurn each story turn. */
-  tensionPerTurn: 3,
+  hardTurnLimit: number
+  /**
+   * Tension added by startTurn each story turn. May be fractional: turn t adds
+   * floor(t × rate) − floor((t − 1) × rate), so 1.5 alternates 1 and 2 (see tensionRise).
+   */
+  tensionPerTurn: number
   /** Largest change one adjust_tension call may make. */
+  adjustTensionMax: number
+  /** Per-event tension changes (summed per engine call, then rounded). */
+  deltas: {
+    combatStarted: number
+    enemyDefeated: number
+    combatFled: number
+    skillFailure: number
+    skillSuccess: number
+    playerDied: number
+    playerHurtPerHp: number
+  }
+}
+
+/**
+ * Pacing of adventures created from M13 on: twice as long as before (the owner's "twice as long,
+ * twice as many rooms"). Every turn count doubled (acts, ending window, forced limits); tension per
+ * turn and per event halved, so each act still climbs from its start tension to its advance
+ * tension over its (now doubled) length and the arc lands as before.
+ */
+export const PACING: PacingRules = {
+  acts: {
+    1: { minTurns: 14, advanceTension: 35, relaxAfterTurns: 20, forceAfterTurns: 26, startTension: 10 },
+    2: { minTurns: 18, advanceTension: 60, relaxAfterTurns: 26, forceAfterTurns: 32, startTension: 35 },
+    3: { minTurns: 8, advanceTension: 100, relaxAfterTurns: 999, forceAfterTurns: 999, startTension: 60 },
+  },
+  minTotalTurnsToEnd: 50,
+  softTurnLimit: 80,
+  forceEndTurn: 90,
+  hardTurnLimit: 100,
+  tensionPerTurn: 1.5,
+  adjustTensionMax: 10,
+  deltas: {
+    combatStarted: 4,
+    enemyDefeated: -3,
+    combatFled: 2,
+    skillFailure: 1.5,
+    skillSuccess: -1,
+    playerDied: 3,
+    playerHurtPerHp: 0.25,
+  },
+}
+
+/** M7–M12 pacing (about 25–45 turns), kept for adventures created before M13. */
+export const LEGACY_PACING: PacingRules = {
+  acts: {
+    1: { minTurns: 7, advanceTension: 35, relaxAfterTurns: 10, forceAfterTurns: 13, startTension: 10 },
+    2: { minTurns: 9, advanceTension: 60, relaxAfterTurns: 13, forceAfterTurns: 16, startTension: 35 },
+    3: { minTurns: 4, advanceTension: 100, relaxAfterTurns: 99, forceAfterTurns: 99, startTension: 60 },
+  },
+  minTotalTurnsToEnd: 25,
+  softTurnLimit: 40,
+  forceEndTurn: 45,
+  hardTurnLimit: 50,
+  tensionPerTurn: 3,
   adjustTensionMax: 10,
   deltas: {
     combatStarted: 8,
@@ -336,4 +477,39 @@ export const PACING = {
     playerDied: 5,
     playerHurtPerHp: 0.5,
   },
-} as const
+}
+
+/** Tension the per-turn rise adds at the start of story turn `turn` (integer; see PacingRules.tensionPerTurn). */
+export function tensionRise(rate: number, turn: number): number {
+  return Math.floor(turn * rate) - Math.floor((turn - 1) * rate)
+}
+
+/**
+ * Every rule that depends on how long an adventure is meant to be (M13). `long` is what new
+ * adventures get; `legacy` is the M7–M12 rule set, kept for saves created before M13 (their
+ * `pacingProfile` defaults to it), so an old save finishes on the schedule it started with and
+ * owes no places, fights or trader.
+ */
+export interface Rules {
+  profile: PacingProfile
+  pacing: PacingRules
+  debt: DebtRules
+  stall: StallRules
+  growth: GrowthRules
+  /** null: no places rule. */
+  rooms: RoomRules | null
+  /** null: no fights owed. */
+  encounters: EncounterRules | null
+  /** null: no trader owed. */
+  trader: TraderRules | null
+}
+
+export const RULES: Record<PacingProfile, Rules> = {
+  long: { profile: 'long', pacing: PACING, debt: DEBT, stall: STALL, growth: GROWTH, rooms: ROOMS, encounters: ENCOUNTERS, trader: TRADER },
+  legacy: { profile: 'legacy', pacing: LEGACY_PACING, debt: LEGACY_DEBT, stall: LEGACY_STALL, growth: LEGACY_GROWTH, rooms: null, encounters: null, trader: null },
+}
+
+/** The rule set an adventure plays by (hand-built adventures without the field count as legacy). */
+export function rulesFor(adv: Partial<Pick<Adventure, 'pacingProfile'>>): Rules {
+  return RULES[adv.pacingProfile ?? 'legacy']
+}

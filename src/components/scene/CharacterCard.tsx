@@ -1,4 +1,4 @@
-import { SPRITE_FACE_DEPTH, attitudeOf, truncate, type Character } from '@adventure/shared'
+import { SPRITE_FACE_DEPTH, attitudeOf, priceFor, truncate, type Character } from '@adventure/shared'
 import { useEffect, useRef } from 'react'
 import { BUBBLE_MARGIN, placeBubbles } from '../../lib/bubbleLayout'
 import { useMeasuredHeights } from './useMeasuredHeights'
@@ -23,8 +23,13 @@ const MOOD_COLOURS = { bad: 'bg-red-400', neutral: 'bg-slate-300', good: 'bg-eme
 /**
  * Shown when the player taps a character sprite (M4): name, a short description and a
  * light-touch attitude (a word, a five-step meter and what it means for help and prices; the
- * raw trust score is never shown), with Talk (address them) and Examine (a story turn).
+ * raw trust score is never shown), with Talk (address them) and Examine (a story turn). A trader
+ * also shows their wares at the price they would charge the player (M13), so trading is visible;
+ * the player still says what they want in their own words (no buy buttons, no suggestions).
  */
+
+/** Wares listed on a trader's card before "and N more". */
+const WARES_SHOWN = 5
 export function CharacterCard({ character, slotId, insets, busy, onTalk, onExamine, onClose, usingItem = null, onUseItem }: Props) {
   const geometry = useSceneGeometry()
   const { heights, ref } = useMeasuredHeights()
@@ -106,6 +111,22 @@ export function CharacterCard({ character, slotId, insets, busy, onTalk, onExami
           {a.prices ? ` · ${a.prices}` : ''}
         </p>
       </div>
+      {character.role === 'merchant' && !character.hostile && (
+        <div className="mt-2 rounded-lg bg-slate-800/80 px-2.5 py-2" data-testid="wares">
+          <p className="text-xs font-semibold text-slate-300">{character.inventory.length ? 'Wares' : 'Sold out'} · buys goods too</p>
+          {character.inventory.length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-sm">
+              {character.inventory.slice(0, WARES_SHOWN).map((it) => (
+                <li key={it.id} className="flex items-baseline justify-between gap-2">
+                  <span className="truncate">{it.name}</span>
+                  <span className="shrink-0 text-xs font-semibold text-amber-200">{priceFor(it.attributes.value, character.trust)} gold</span>
+                </li>
+              ))}
+              {character.inventory.length > WARES_SHOWN && <li className="text-xs text-slate-400">and {character.inventory.length - WARES_SHOWN} more</li>}
+            </ul>
+          )}
+        </div>
+      )}
       {usingItem && onUseItem && (
         <button
           type="button"

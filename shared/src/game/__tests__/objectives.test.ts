@@ -21,7 +21,7 @@ import {
   type PrimaryProposal,
   type World,
 } from '../index'
-import { OPTS, SETUP, apply, eventOf, eventsOf, itemId, ok, patch, spawn } from './fixtures'
+import { OPTS, SETUP, apply, eventOf, eventsOf, itemId, ok, patch, spawn, withPlaces } from './fixtures'
 
 const QUEST: PrimaryProposal = {
   title: 'Silence the drowned king',
@@ -31,7 +31,8 @@ const QUEST: PrimaryProposal = {
       steps: [
         { type: 'has_item', item: 'Bell Clapper', label: 'Find the bell clapper' },
         { type: 'reach_room', room: 'Bell Tower' },
-        { type: 'meet_character', character: 'Third Step' },
+        { type: 'has_item', item: 'Torch', label: 'Carry a light' },
+        { type: 'meet_character', character: 'Fourth Step' },
       ],
     },
     { steps: [{ type: 'deliver_item', item: 'Bell Clapper', character: 'Old Sexton' }] },
@@ -82,7 +83,7 @@ describe('the primary objective', () => {
     expect(p).toMatchObject({ id: 'obj-1', kind: 'primary', status: 'active', title: 'Silence the drowned king' })
     expect(p.steps.map((m) => m.act)).toEqual([1, 2, 3])
     expect(p.steps[0]!.gates).toHaveLength(PRIMARY_GATES_PER_ACT)
-    expect(p.steps[0]!.gates.map((g) => g.label)).toEqual(['Find the bell clapper', 'Reach Bell Tower'])
+    expect(p.steps[0]!.gates.map((g) => g.label)).toEqual(['Find the bell clapper', 'Reach Bell Tower', 'Carry a light'])
     expect(p.failConditions).toEqual([{ type: 'character_dies', character: { kind: 'character', name: 'Old Sexton', id: null }, label: 'Keep Old Sexton alive: if they fall, the quest is lost.' }])
     // Nothing exists yet: every ref of act 1 is a debt with a due turn from the pacing budget.
     expect(objectiveDebts(w.adventure).map((d) => [d.ref.name, d.dueTurn, d.placeTurn])).toEqual([
@@ -92,7 +93,8 @@ describe('the primary objective', () => {
   })
 
   it('binds by name, ticks gates from the world only, and gates advance_act on the milestone', () => {
-    let w = at(questWorld(), { turn: 8, tension: 50 })
+    const turn = PACING.acts[1].minTurns
+    let w = withPlaces(at(questWorld(), { turn, tension: 50 }), 5)
     const blocked = apply(w, { name: 'advance_act', args: { reason: 'onward' } })
     expect(blocked.rejections[0]).toMatchObject({ code: 'too_early', reason: expect.stringContaining('Find the bell clapper') })
     expect(getPacing(w.adventure).canAdvanceAct).toBe(false)
@@ -104,7 +106,7 @@ describe('the primary objective', () => {
     expect(primary(w).steps[0]!.gates[0]).toMatchObject({ state: 'done', item: { id: itemId(w, 'Bell Clapper') } })
 
     w = toTower(w)
-    expect(primary(w).steps[0]!.completedTurn).toBe(8)
+    expect(primary(w).steps[0]!.completedTurn).toBe(turn)
     expect(getPacing(w.adventure).canAdvanceAct).toBe(true)
     const adv = ok(w, { name: 'advance_act', args: { reason: 'the clapper is found' } })
     expect(adv.world.adventure.act).toBe(2)
@@ -112,8 +114,10 @@ describe('the primary objective', () => {
 
   it('old saves without objectives parse and are never gated', () => {
     const w = questWorld()
-    const { objectives: _gone, ...old } = w.adventure
+    // An old save also predates M13's pacing profile, fights log and places log.
+    const { objectives: _gone, pacingProfile: _p, encounters: _e, firstVisits: _f, ...old } = w.adventure
     const parsed = AdventureSchema.parse(old)
+    expect(parsed.pacingProfile).toBe('legacy')
     expect(parsed.objectives).toEqual([])
     const r = apply({ ...w, adventure: { ...parsed, turn: 8, tension: 50 } }, { name: 'advance_act', args: { reason: 'x' } })
     expect(r.rejections).toEqual([])
@@ -125,13 +129,14 @@ describe('the primary objective', () => {
     const w = at(questWorld(), { turn: PACING.acts[1].forceAfterTurns - 1 })
     const r = startTurn(w, OPTS)
     expect(r.world.adventure.act).toBe(2)
-    expect(primary(r.world).steps[0]!.gates.map((g) => g.state)).toEqual(['waived', 'waived'])
+    // The torch gate was true from the start but no call ever ticked it before the act was forced.
+    expect(primary(r.world).steps[0]!.gates.map((g) => g.state)).toEqual(['waived', 'waived', 'waived'])
     expect(primary(r.world).status).toBe('active')
     expect(eventsOf(r.events, 'objective_updated').map((e) => e.change)).toContain('waived')
   })
 
   it('victory needs the completed main quest; other endings do not', () => {
-    const w = at(questWorld(), { act: 3, turn: 30, actStartedTurn: 20 })
+    const w = at(questWorld(), { act: 3, turn: PACING.minTotalTurnsToEnd, actStartedTurn: PACING.minTotalTurnsToEnd - PACING.acts[3].minTurns })
     const victory = apply(w, { name: 'end_adventure', args: { outcome: 'victory', summary: 'Won.' } })
     expect(victory.rejections[0]).toMatchObject({ code: 'not_allowed', reason: expect.stringContaining('main quest') })
     expect(apply(w, { name: 'end_adventure', args: { outcome: 'bittersweet', summary: 'Partly.' } }).rejections).toEqual([])
@@ -172,7 +177,7 @@ describe('debts', () => {
       x.adventure.turn = DEBT.primaryDueTurns[1] + DEBT.graceTurns * 2 - 1
     })
     const r = startTurn(full, OPTS)
-    expect(primary(r.world).steps[0]!.gates.map((g) => g.state)).toEqual(['waived', 'waived'])
+    expect(primary(r.world).steps[0]!.gates.map((g) => g.state)).toEqual(['waived', 'waived', 'done'])
     expect(primary(r.world).steps[0]!.completedTurn).not.toBeNull()
   })
 

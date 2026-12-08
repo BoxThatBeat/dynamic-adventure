@@ -224,3 +224,132 @@ No client or functions code writes player numbers (checked with grep).
 - `npm run test:rules`: 20.
 - `npm run test:integration` ×3: 70 in 10 each time (was 68).
 - `npm run test:e2e`: 60 (was 58; new `e2e/player.spec.ts` on phone and desktop).
+
+### M13 handoff (2026-12-08)
+
+Built on `feature/playtest-round-2` with the emulators, MockGemini and the demo storyteller only (no deploy, no push, no
+real model). Owner-facing summary: `.planning/NOTES-FOR-USER.md`, section "M13".
+
+**Approach: pacing profiles.**
+- `adventure.pacingProfile` is `'long'` for new adventures (`createAdventure`). It is `'legacy'` for saves without the field (the zod default).
+- `rulesFor(adv)` in `balance.ts` returns that profile's `pacing`, `debt`, `stall`, `growth`, `rooms`, `encounters` and `trader`.
+- Every rule reads the profile through it: pacing, objectives, debts, growth, context and prompt.
+- Legacy keeps the M12 numbers exactly and stages nothing new, so old saves finish on their old schedule.
+- New adventure fields:
+  - `encounters[]` (`{turn, act, by: story|engine}`, at most `MAX_ENCOUNTER_LOG` 60);
+  - `firstVisits[]` (`{roomId, turn, act}`, at most 80).
+  Both default to `[]`.
+
+**What was built, per item**
+1. *Twice as long, twice the places*:
+   - Act lengths, forced changes, the ending window, tension per turn and the tension deltas were all halved or doubled together (`PACING`, below), so the tension arc lands at the same act boundaries over twice the turns.
+   - Tension rises by a fractional rate: `tensionRise` adds floor(t·r) − floor((t−1)·r).
+   - Places rule (`pacing.ts`):
+     - `placesThisAct` counts the act's first visits;
+     - `placesNeeded` is `ROOMS.minPerAct` (5 / 5 / 0), lapsing at `MAX_ROOMS`;
+     - `checkAdvanceAct` refuses a chosen `advance_act` with a reason until the places are reached;
+     - the forced act change ignores it (the M11 never-strand rule).
+   - `openWayIfStuck` (engine `startTurn`): after `ROOMS.openWayAfter` (6) turns with no new place and too few places, the engine adds an unexplored exit to the current room ("A way onward you had not noticed before"; event `story_placed` what `way`).
+   - The context shows "Places reached in act N: X of at least Y" and an EXPLORE nudge after `nudgeAfter` (4) turns.
+   - The setup and orchestrator prompts get `pacingPrompt(profile)` (act ranges from the rules) and `LONG_STORY_GUIDANCE` (journey, danger variety, trade).
+   - Growth spacing, debt deadlines and stall thresholds were re-derived (below).
+2. *More options*:
+   - The prompts ask for 3–5 hotspots per room (legacy: 2–4) and "2-3 ways out in all, the way back included". They also say "never push them with menus or lists of options". `MAX_HOTSPOTS_PER_ROOM` is 10 → 5 (the schema maximum).
+   - `arrangeHotspots` (`world.ts`) lays out every created room's hotspots:
+     - inside the tappable band and the new `HOTSPOT_SIDE_MARGIN` (x 0.1–0.9; phones and the desktop scene with the log open crop about 9–10 % per side of the picture);
+     - at least `HOTSPOT_GAP` apart (a hard rule: any clear spot beats any clashing one, and a hotspot shrinks towards `HOTSPOT_MIN_SIZE` if no clear spot fits its size);
+     - then nearest to the proposal, lightly pushed off the front sprite zones.
+   - Sprites draw above hotspots (as before).
+   - Look mode (`HotspotLayer.tsx`) puts each short label inside its own box at the top, so stacked hotspots on a phone can no longer collide.
+   - No suggested actions were added anywhere.
+3. *More enemies*:
+   - `ENCOUNTERS.dueTurns` (act 1: turns 6, 12; act 2: 5, 11, 16; act 3: 4, counted into the act) is a fight debt in `debts.ts`.
+   - Any started fight pays it (`recordEncounter` in `combat.ts`, also for a first blow that kills outside combat).
+   - The context lists it under "## Story debts" with a variety hint (ambush, guard, beast, rival; one suggested kind per fight) and the rule "not someone a quest needs".
+   - Once overdue by the grace turns, `placeOverdueDebts` → `stageEncounter` starts a fight itself (by `engine`):
+     - with a hostile already present, or else a fixed per-preset foe (`ENGINE_FOES[preset][kind]`, cache-friendly prompts);
+     - stats from a small table (act 1: 5 HP, 1d4; act 2: 8 HP, might 1; act 3: 10 HP, armour 1).
+   - It waits while:
+     - the player is below 75 % health;
+     - the player is on the last life;
+     - the story is at or past the soft limit;
+     - a hostile character a quest needs is present.
+   - M11 quest protection holds: the engine never makes a needed character the foe, and fights gate nothing.
+   - Winnability is a test: 60 seeds × 3 acts against a starting player with a short sword, ≥ 95 % wins, ≤ 5 % deaths.
+4. *A trader*:
+   - `TRADER.dueTurns` (act 1 turn 8, act 2 turn 6, none in act 3) is a debt paid by any merchant character.
+   - Overdue, the engine places a fixed per-preset pedlar whose stock is clamped to the act budget.
+   - Client:
+     - `CharacterCard` shows a merchant's wares ("Wares · buys goods too", up to 5 items with `priceFor` prices, "and N more"). It is information only; there are no buy buttons.
+     - Buying and selling stay typed or spoken.
+     - The M12 gold notices show (e2e checks the sell notice).
+   - The exit chips gained `data-testid="exit-chip"`.
+5. *Cost*: see below and the NOTES.
+6. *Old saves*:
+   - A save without the M13 fields parses as legacy with empty logs.
+   - It plays and ends on the old schedule with nothing staged (shared test and an integration test that deletes the fields in Firestore).
+7. *Schemas*: no tool schema changed shape (the `story_placed` event is new; the tools stay flat). All new state is zod-validated.
+
+**Constants (old → new; old values kept as `LEGACY_*` for old saves)**
+- `PACING` acts (minTurns / relaxAfter / forceAfter):
+  - act 1: 7 / 10 / 13 → 14 / 20 / 26;
+  - act 2: 9 / 13 / 16 → 18 / 26 / 32;
+  - act 3: minTurns 4 → 8.
+- `PACING` story length and tension:
+  - `minTotalTurnsToEnd` 25 → 50; `softTurnLimit` 40 → 80; `forceEndTurn` 45 → 90; `hardTurnLimit` 50 → 100;
+  - `tensionPerTurn` 3 → 1.5;
+  - deltas (combat started / enemy defeated / fled / skill failure / skill success / died / per hp lost): 8 / −6 / 4 / 3 / −2 / 5 / 0.5 → 4 / −3 / 2 / 1.5 / −1 / 3 / 0.25.
+- Quests and growth:
+  - `DEBT` primary 5 / 6 / 3 → 10 / 12 / 6, secondary 4 → 6, grace 2 → 3;
+  - `STALL` 4 / 7 → 7 / 12;
+  - `GROWTH.perAct` 1 / 2 / 1 → 2 / 3 / 2, `minTurnsBetween` 4 → 6;
+  - `PRIMARY_GATES_PER_ACT` 2 → 3.
+- New: `ROOMS` {minPerAct 5 / 5 / 0, nudgeAfter 4, openWayAfter 6}; `ENCOUNTERS`; `TRADER`; `MAX_ENCOUNTER_LOG` 60; `HOTSPOT_SIDE_MARGIN` 0.1.
+- Hotspots and drawn edits: `MAX_HOTSPOTS_PER_ROOM` 10 → 5; `MAX_DRAWN_SCARS_PER_ADVENTURE` 8 → 12; `MAX_DRAWN_VARIANTS_PER_ADVENTURE` 12 → 16.
+- `limits.ts`: `DAILY_IMAGE_LIMIT` 60 → 100; `DAILY_TTS_LIMIT` 200 → 300; `MAX_THEMES_PER_ADVENTURE` 5 → 8. `DAILY_TURN_LIMIT` (300) and `DAILY_MUSIC_LIMIT` (10) are unchanged.
+
+**Measured** (demo storyteller through `runStoryTurn`, `functions/src/game/longAdventure.test.ts`, about 3 s):
+
+| Player | Long profile | Legacy profile |
+|---|---|---|
+| Mixed (look, walk, talk, search, trade, push) | 56 turns, 12 places; 3 story fights + 2 engine fights; victory | 32 turns, 7 places |
+| "finish" every turn | 50 turns, 11 places, 6 fights | 25 turns, 4 places |
+
+- A storyteller that never calls a tool: the trader is placed; 6 engine fights; acts forced; a bittersweet end at turn 90.
+- A player who never leaves the first room is offered ways on; the story still ends.
+- Earlier, 4 presets × 3 seeds all gave 56 turns and 15–16 rooms (vs 32 / 8).
+- Integration full playthrough (`endings.int.test.ts`): turn 50–80, ≥ 10 rooms, ≥ 3 fights, a merchant.
+
+**Cost** (at ~$0.034 per picture):
+- A typical long adventure makes about 72 new pictures (~16 backgrounds, ~16 sprites, ~25 icons, ~3 scars, ~12 looks), ≈ $2.45.
+- A heavy one makes about 98, ≈ $3.33.
+- An M12-length one made about 36, ≈ $1.22.
+- The demo playthrough requested 21 distinct pictures in 56 turns, but the demo reuses prompts.
+- The engine's foes and pedlar use fixed prompts per preset, so they are usually cache hits.
+- The 100-picture daily cap fits one heavy long adventure (≈ $3.40 a day worst case per player).
+
+**Deviations / assumptions**
+- The demo's mixed player reaches about 1.7× the old places, not 2×; the eager player reaches 2.75×.
+  - The engine guarantees at least 10 places across acts 1–2 (5 + 5), not a doubling for every player style.
+  - Act 3 has no places minimum, so the finale is not held up.
+- Engine fights wait while the player is hurt or on the last life, so a player who never heals may meet fewer engine fights than are owed. The debt is then simply dropped at the act's end, and nothing is gated on it.
+- The trader and fights are debts with fallbacks, but neither gates an act or the ending.
+- The wares list on the character card is information only (no buy button), to avoid anything that reads like a suggested action.
+- The portrait tappable band still runs partly under the story sheet (pre-existing).
+- A forced act change still waives a step already true (pre-existing M11 behaviour).
+
+**Test counts (final run, all passing)**
+- `npm run build`: OK.
+- `npm run lint`: clean (0 warnings, 0 errors).
+- `npm test`:
+  - client + shared: 454 tests in 50 files (was 430 in 49);
+  - functions: 240 in 27 (was 232 in 26).
+- `npm run test:rules`: 20.
+- `npm run test:integration` ×3: 71 in 10 each time (was 70).
+  - An earlier set of three runs failed once: `objectives.int.test.ts` gave act 1 only 12 "onward" turns, and a dice fight made act 1 run longer than that.
+  - The loop is now bounded by the forced act change; the three runs after the fix all passed.
+- `npm run test:e2e`: 62 (was 60; new M13 scene test on phone and desktop).
+  - One earlier full run failed on the phone: in `player.spec.ts` the pedlar's speech bubble covered his figure. The test now dismisses the bubble first; the next full run gave 62 passed.
+- Screenshots looked at (5 hotspots, 3 exits):
+  - phone 390×844: all outlines whole, apart, labels inside;
+  - desktop 1920×1080 with the log open: apart and labelled, but the two outer boxes touch the picture's edge (about 10.4 % cropped per side against the 10 % margin).

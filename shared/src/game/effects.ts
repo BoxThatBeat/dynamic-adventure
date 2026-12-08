@@ -5,7 +5,7 @@ import {
   MAX_DEATHS,
   MAX_GROUND_ITEMS,
   MAX_VARIANTS_PER_CHARACTER,
-  PACING,
+  rulesFor,
 } from './balance'
 import { reject, type Ctx } from './context'
 import type { CallOutcome, EventOf, PlayerStat } from './events'
@@ -230,7 +230,7 @@ export function damagePlayer(ctx: Ctx, amount: number, cause: string, sourceId: 
     hpAfter: s.hp,
     cause,
   })
-  ctx.addTension((before - s.hp) * PACING.deltas.playerHurtPerHp, 'player hurt')
+  ctx.addTension((before - s.hp) * rulesFor(ctx.adv).pacing.deltas.playerHurtPerHp, 'player hurt')
   if (s.hp <= 0) playerDies(ctx, cause)
 }
 
@@ -361,7 +361,7 @@ export function defeatCharacter(ctx: Ctx, c: Character): void {
   for (const it of lootWithoutIcon) {
     ctx.emit({ type: 'image_requested', summary: `Draw icon for ${it.name}.`, request: itemIconRequest(it, ctx.adv.artStyle) })
   }
-  if (c.hostile) ctx.addTension(PACING.deltas.enemyDefeated, 'enemy defeated')
+  if (c.hostile) ctx.addTension(rulesFor(ctx.adv).pacing.deltas.enemyDefeated, 'enemy defeated')
   checkCombatOver(ctx)
 }
 
@@ -445,7 +445,7 @@ export function playerDies(ctx: Ctx, cause: string, kind: 'died' | 'objective_lo
     roomId: cp.roomId,
     hp: p.stats.hp,
   })
-  ctx.addTension(PACING.deltas.playerDied, 'player died')
+  ctx.addTension(rulesFor(ctx.adv).pacing.deltas.playerDied, 'player died')
   ctx.halt('superseded', 'the player died and was returned to the checkpoint')
 }
 
@@ -457,6 +457,8 @@ export function enterRoom(ctx: Ctx, toRoomId: string, exitId: string): void {
   if (!room) reject('not_found', `room "${toRoomId}" is not loaded`)
   const firstVisit = room.visits === 0
   room.visits += 1
+  // M13: places per act count first visits.
+  if (firstVisit) recordFirstVisit(ctx, toRoomId)
   ctx.adv.previousRoomId = from
   ctx.adv.currentRoomId = toRoomId
   ctx.emit({ type: 'moved', summary: `${ctx.adv.player.name} goes ${exitId} to ${room.name}.`, fromRoomId: from, toRoomId, exitId, firstVisit })
@@ -464,11 +466,19 @@ export function enterRoom(ctx: Ctx, toRoomId: string, exitId: string): void {
   ctx.emit({ type: 'checkpoint_taken', summary: `Checkpoint: ${room.name}.`, roomId: toRoomId, hp: ctx.adv.checkpoint.playerHp })
 }
 
+/** Note the first time the player stands in a room (M13 places per act; once per room). */
+export function recordFirstVisit(ctx: Ctx, roomId: string): void {
+  const adv = ctx.adv
+  adv.firstVisits ??= []
+  if (adv.firstVisits.some((v) => v.roomId === roomId)) return
+  adv.firstVisits.push({ roomId, turn: adv.turn, act: adv.act })
+}
+
 // ---------------------------------------------------------------- story
 
 export function advanceAct(ctx: Ctx, reason: string, forced: boolean): void {
   if (!forced) {
-    const check = checkAdvanceAct(ctx.adv)
+    const check = checkAdvanceAct(ctx.adv, ctx.world)
     if (!check.ok) reject(ctx.adv.act === 3 ? 'not_allowed' : 'too_early', check.reason)
   }
   if (ctx.adv.act === 3) return
@@ -489,7 +499,7 @@ export function advanceAct(ctx: Ctx, reason: string, forced: boolean): void {
   })
   onActAdvanced(ctx, from, forced)
   const before = ctx.adv.tension
-  ctx.adv.tension = PACING.acts[to].startTension
+  ctx.adv.tension = rulesFor(ctx.adv).pacing.acts[to].startTension
   if (before !== ctx.adv.tension) {
     ctx.emit({ type: 'tension_changed', summary: `Tension reset to ${ctx.adv.tension} for act ${to}.`, before, after: ctx.adv.tension, reason: `act ${to} begins` })
   }

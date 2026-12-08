@@ -1,6 +1,6 @@
-import { PACING } from './balance'
+import { MAX_ROOMS, rulesFor } from './balance'
 import { milestoneBlock } from './objectives'
-import type { Adventure } from './state'
+import type { Adventure, World } from './state'
 
 export type PacingDirective = 'establish' | 'develop' | 'escalate' | 'climax' | 'resolve' | 'resolve_now'
 
@@ -46,21 +46,46 @@ export interface PacingInfo {
   wrapUp: boolean
   /** Turns left before the pipeline closes the story itself (only shown during the wrap-up). */
   forcedEndIn: number | null
+  /** M13: places first reached in this act, and how many advance_act needs (0: no rule). */
+  placesThisAct: number
+  placesNeeded: number
 }
 
 export function turnsInAct(adv: Pick<Adventure, 'turn' | 'actStartedTurn'>): number {
   return adv.turn - adv.actStartedTurn
 }
 
-export function checkAdvanceAct(adv: Adventure): { ok: true } | { ok: false; reason: string } {
+/** M13: rooms the player first entered during the current act (act 1 includes the starting room). */
+export function placesThisAct(adv: Pick<Adventure, 'act' | 'firstVisits'>): number {
+  return (adv.firstVisits ?? []).filter((v) => v.act === adv.act).length
+}
+
+/**
+ * M13: how many places the current act needs before advance_act (0: no rule — old saves, act 3,
+ * or a world already at MAX_ROOMS, where nothing new can be made; `roomCount` comes from the world).
+ */
+export function placesNeeded(adv: Pick<Adventure, 'act' | 'pacingProfile'>, roomCount = 0): number {
+  const rooms = rulesFor(adv).rooms
+  if (!rooms || roomCount >= MAX_ROOMS) return 0
+  return rooms.minPerAct[adv.act]
+}
+
+/** `world` (optional) lets the places rule lapse when the world is full. */
+export function checkAdvanceAct(adv: Adventure, world?: Pick<World, 'rooms'>): { ok: true } | { ok: false; reason: string } {
   if (adv.act === 3) return { ok: false, reason: 'already in the final act; use end_adventure' }
   // M11: the main quest's milestone for this act comes first (saves without objectives: no gate).
   const quest = milestoneBlock(adv)
   if (quest) return { ok: false, reason: quest }
-  const p = PACING.acts[adv.act]
+  const p = rulesFor(adv).pacing.acts[adv.act]
   const inAct = turnsInAct(adv)
   if (inAct < p.minTurns) {
     return { ok: false, reason: `act ${adv.act} needs at least ${p.minTurns} turns (${inAct} so far)` }
+  }
+  // M13: the story must travel; the act moves on once enough new places were reached in it.
+  const needed = placesNeeded(adv, world ? Object.keys(world.rooms).length : 0)
+  const reached = placesThisAct(adv)
+  if (reached < needed) {
+    return { ok: false, reason: `the player has reached ${reached} of at least ${needed} places in act ${adv.act}; open the way to somewhere new first` }
   }
   if (adv.tension < p.advanceTension && inAct < p.relaxAfterTurns) {
     return {
@@ -72,6 +97,7 @@ export function checkAdvanceAct(adv: Adventure): { ok: true } | { ok: false; rea
 }
 
 export function checkEnd(adv: Adventure): { ok: true } | { ok: false; reason: string } {
+  const PACING = rulesFor(adv).pacing
   if (adv.turn >= PACING.hardTurnLimit) return { ok: true }
   if (adv.act !== 3) return { ok: false, reason: `the story is in act ${adv.act}; endings happen in act 3` }
   const inAct = turnsInAct(adv)
@@ -84,8 +110,9 @@ export function checkEnd(adv: Adventure): { ok: true } | { ok: false; reason: st
   return { ok: true }
 }
 
-export function getPacing(adv: Adventure): PacingInfo {
-  const advance = checkAdvanceAct(adv)
+export function getPacing(adv: Adventure, world?: Pick<World, 'rooms'>): PacingInfo {
+  const PACING = rulesFor(adv).pacing
+  const advance = checkAdvanceAct(adv, world)
   const end = checkEnd(adv)
   const inAct = turnsInAct(adv)
   let directive: PacingDirective
@@ -108,6 +135,8 @@ export function getPacing(adv: Adventure): PacingInfo {
     tensionBand: tensionBand(adv.tension),
     wrapUp: adv.turn >= PACING.softTurnLimit,
     forcedEndIn: adv.turn >= PACING.softTurnLimit ? Math.max(0, PACING.forceEndTurn - adv.turn) : null,
+    placesThisAct: placesThisAct(adv),
+    placesNeeded: placesNeeded(adv, world ? Object.keys(world.rooms).length : 0),
   }
 }
 
@@ -115,7 +144,8 @@ export function getPacing(adv: Adventure): PacingInfo {
  * M7 safety net, checked by the turn pipeline after the storyteller's calls: a story still
  * running at PACING.forceEndTurn is closed (not during a fight, unless the hard limit is reached).
  */
-export function shouldForceEnding(adv: Pick<Adventure, 'status' | 'turn' | 'combat'>): boolean {
+export function shouldForceEnding(adv: Pick<Adventure, 'status' | 'turn' | 'combat' | 'pacingProfile'>): boolean {
+  const PACING = rulesFor(adv).pacing
   if (adv.status !== 'active' || adv.turn < PACING.forceEndTurn) return false
   return !adv.combat || adv.turn >= PACING.hardTurnLimit
 }

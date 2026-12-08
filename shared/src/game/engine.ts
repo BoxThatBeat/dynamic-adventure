@@ -2,21 +2,21 @@ import { z } from 'zod'
 import {
   BASE_VARIANT_KEY,
   BOSS_MIN_ACT,
-  DEBT,
-  GROWTH,
   HOTBAR_SIZE,
   MAX_EXITS_PER_ROOM,
   MAX_CHARACTER_INVENTORY,
+  MAX_DEATHS,
   MAX_ENEMIES_IN_COMBAT,
   MAX_GROUND_ITEMS,
   MAX_ITEMS_PER_PROPOSAL,
   MAX_ROOMS,
   MAX_SCARS_PER_ROOM,
-  PACING,
   SKILL,
   SKILL_DCS,
   TEXT_LIMITS,
   TRUST,
+  rulesFor,
+  tensionRise,
 } from './balance'
 import { budgetFor, clampItem, clampStats, clampText } from './budgets'
 import {
@@ -28,6 +28,7 @@ import {
   playerAttacks,
   playerCombatTurn,
   playerWeapon,
+  recordEncounter,
   startCombat,
   applyHealingItem,
   type CombatAction,
@@ -66,13 +67,13 @@ import {
   isItemProtected,
   liveObjective,
   neededCharacters,
-  objectiveDebts,
   updateObjectives,
   victoryBlock,
   waiveDebt,
   type Debt,
 } from './objectives'
-import { checkEnd, turnsInAct } from './pacing'
+import { ENCOUNTER_KINDS, ENGINE_FOES, ENGINE_TRADERS, encounterFoeStats, storyDebts } from './debts'
+import { checkEnd, placesNeeded, placesThisAct, turnsInAct } from './pacing'
 import { pickVoice } from './voices'
 import { PLAYER_ID, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
 import { ItemProposalSchema, parseToolCall, type ItemProposal, type ToolArgs, type ToolCall, type ToolName } from './tools'
@@ -80,6 +81,7 @@ import { applyTrustDelta, priceFor, trustChangeSummary, trustEffects, trustTier 
 import { clampInt, slugify } from './util'
 import {
   buildRoom,
+  charactersInRoom,
   currentBackgroundTarget,
   currentRoom,
   firstFreeSlot,
@@ -235,7 +237,8 @@ function skillCheck(ctx: Ctx, input: CheckInput): { success: boolean; margin: nu
     success,
     margin,
   })
-  ctx.addTension(success ? PACING.deltas.skillSuccess : PACING.deltas.skillFailure, success ? 'skill success' : 'skill failure')
+  const deltas = rulesFor(ctx.adv).pacing.deltas
+  ctx.addTension(success ? deltas.skillSuccess : deltas.skillFailure, success ? 'skill success' : 'skill failure')
   return { success, margin }
 }
 
@@ -541,6 +544,8 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
       playerAttacks(ctx, target, weapon)
       if (ctx.halted) return
       startCombat(ctx, PLAYER_ID, target.status === 'active' ? [target.id] : [])
+      // Felled by the first blow: no fight started, but the danger was met (M13 encounter budget).
+      if (!ctx.adv.combat && target.status !== 'active') recordEncounter(ctx, 'story')
       return
     }
     if (targetId !== PLAYER_ID) reject('not_allowed', 'characters may only attack the player')
@@ -653,7 +658,7 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
   },
 
   adjust_tension(ctx, { delta, reason }) {
-    const max = PACING.adjustTensionMax
+    const max = rulesFor(ctx.adv).pacing.adjustTensionMax
     const applied = clampInt(delta, -max, max)
     if (applied !== delta) ctx.clamp('delta', delta, applied, `max ±${max} per call`)
     ctx.addTension(applied, text(ctx, reason, TEXT_LIMITS.reason, 'reason'))
@@ -775,6 +780,7 @@ const GROWTH_WORDS: Record<ToolArgs<'improve_player'>['stat'], string> = { might
 function improvePlayer(ctx: Ctx, args: ToolArgs<'improve_player'>): void {
   const adv = ctx.adv
   const p = adv.player
+  const GROWTH = rulesFor(adv).growth
   p.growth ??= []
   const reason = text(ctx, args.reason, 200, 'reason').replace(/\s+/g, ' ').trim()
   if (reason.length < 3) reject('invalid_args', 'growth needs a reason from the story (what the player did or received)')
@@ -971,9 +977,10 @@ export const AUTO_TENSION_REASON = 'time passes'
 export function startTurn(world: World, opts: EngineOptions): Resolution {
   const ctx = new Ctx(world, opts.orientation, opts.draw)
   const outcome = runOne(ctx, 0, 'start_turn', () => {
+    const PACING = rulesFor(ctx.adv).pacing
     ctx.adv.turn += 1
     ctx.emit({ type: 'turn_started', summary: `Turn ${ctx.adv.turn} (act ${ctx.adv.act}).`, turn: ctx.adv.turn, act: ctx.adv.act })
-    ctx.addTension(PACING.tensionPerTurn, AUTO_TENSION_REASON)
+    ctx.addTension(tensionRise(PACING.tensionPerTurn, ctx.adv.turn), AUTO_TENSION_REASON)
     ctx.flushTension()
     if (ctx.adv.act < 3 && turnsInAct(ctx.adv) >= PACING.acts[ctx.adv.act].forceAfterTurns) {
       advanceAct(ctx, 'the act ran out of time', true)
@@ -983,35 +990,155 @@ export function startTurn(world: World, opts: EngineOptions): Resolution {
   return finish(world, ctx, [outcome])
 }
 
-// ================================================================ debts (M11)
+// ================================================================ debts (M11, M13)
 
 /**
- * Overdue debts are placed by the engine at the start of a turn (not during a fight): an item on
- * the ground here, a person in a free slot here (a foe if a step says to defeat them), a place
- * behind a free (or newly found) way out of this room. If even that is impossible for
- * DEBT.graceTurns more turns, the steps that need it are waived: a debt never strands the player.
+ * Overdue debts (debts.ts storyDebts) are placed by the engine at the start of a turn, never during
+ * a fight:
+ *  - a quest's thing (M11): an item on the ground here, a person in a free slot here (a foe if a
+ *    step says to defeat them), a place behind a free (or newly found) way out of this room. If even
+ *    that is impossible for DEBT.graceTurns more turns, the steps that need it are waived;
+ *  - the trader (M13): a merchant with a few goods in a free slot here;
+ *  - the act's next fight (M13): an ambush (stageEncounter).
+ * At most one trader or fight per turn. Then a way onward is opened if the player has found no new
+ * place for a while (openWayIfStuck). A debt never strands the player.
  */
 function placeOverdueDebts(ctx: Ctx): void {
   if (ctx.adv.combat || ctx.adv.status !== 'active') return
   const clamps = ctx.clamps.length
-  for (const debt of objectiveDebts(ctx.adv)) {
-    if (ctx.adv.turn < debt.placeTurn) continue
+  let staged = false
+  for (const debt of storyDebts(ctx.world)) {
+    if (ctx.adv.turn < debt.placeTurn || ctx.adv.combat || ctx.adv.status !== 'active' || ctx.halted) continue
+    if (debt.kind !== 'objective' && staged) continue
     const snap = ctx.snapshot()
     let placed: string | null = null
     try {
-      placed = placeDebt(ctx, debt)
+      placed = debt.kind === 'objective' ? placeDebt(ctx, debt) : debt.kind === 'trader' ? placeTrader(ctx) : stageEncounter(ctx)
     } catch (err) {
       if (!(err instanceof RuleRejection)) throw err
       ctx.restore(snap)
+    }
+    if (debt.kind !== 'objective') {
+      staged ||= !!placed
+      continue
     }
     const o = liveObjective(ctx, debt.objective.id)
     if (placed && o) {
       bindRefs(ctx.world)
       emitObjective(ctx, o, 'placed', null, placed)
-    } else if (ctx.adv.turn >= debt.placeTurn + DEBT.graceTurns) waiveDebt(ctx, debt)
+    } else if (ctx.adv.turn >= debt.placeTurn + rulesFor(ctx.adv).debt.graceTurns) waiveDebt(ctx, debt)
   }
+  if (!ctx.adv.combat && ctx.adv.status === 'active' && !ctx.halted) openWayIfStuck(ctx)
   // Placement is bookkeeping, not the storyteller's call: its clamps are not reported.
   ctx.clamps.length = clamps
+}
+
+/** Id of the character the last spawn_character in this ctx created. */
+function lastSpawnedId(ctx: Ctx): string | null {
+  for (let i = ctx.events.length - 1; i >= 0; i--) {
+    const e = ctx.events[i]!
+    if (e.type === 'character_spawned') return e.characterId
+  }
+  return null
+}
+
+/**
+ * The act's next fight is overdue (M13): a hostile character already here who never struck (a
+ * threat that only threatened) attacks now, else a foe from ENGINE_FOES of the next kind in turn
+ * (ambush, guard, beast, rival) springs out of a free slot and attacks. Foes are small
+ * (encounterFoeStats), so the fight stays winnable. Not while the player is below three quarters
+ * of their health, on their last life or the story is wrapping up, and never where a hostile
+ * character a quest needs stands (the fight would pull them in; M11 protection): the debt waits.
+ */
+function stageEncounter(ctx: Ctx): string | null {
+  const adv = ctx.adv
+  if (adv.turn >= rulesFor(adv).pacing.softTurnLimit) return null
+  // Only a fit player is ambushed, and never on the last life: an engine fight must not end the story.
+  const hp = adv.player.stats
+  if (hp.hp * 4 < hp.maxHp * 3 || adv.player.deaths >= MAX_DEATHS - 1) return null
+  const needed = neededCharacters(adv)
+  const here = currentRoom(ctx.world)
+  // A fight pulls in every hostile here, so none may be someone a quest needs (they wait for elsewhere).
+  const present = charactersInRoom(ctx.world)
+  if (present.some((c) => c.hostile && needed.has(c.id))) return null
+  let foe = present.find((c) => c.hostile) ?? null
+  if (!foe) {
+    if (!here.slots.some((s) => !s.characterId)) return null
+    const kind = ENCOUNTER_KINDS[(adv.encounters ?? []).length % ENCOUNTER_KINDS.length]!
+    const t = ENGINE_FOES[adv.preset][kind]
+    HANDLERS.spawn_character(ctx, {
+      name: t.name,
+      description: t.description,
+      spritePrompt: t.spritePrompt,
+      role: 'enemy',
+      hostile: true,
+      species: t.species,
+      personality: t.personality,
+      goal: t.goal,
+      voiceStyle: t.voiceStyle,
+      stats: encounterFoeStats(adv.act),
+    })
+    const id = lastSpawnedId(ctx)
+    foe = id ? (ctx.world.characters[id] ?? null) : null
+    if (!foe) return null
+  }
+  const summary = `${foe.name} attacks without warning!`
+  ctx.emit({ type: 'story_placed', summary, what: 'encounter', roomId: here.id, characterId: foe.id, exitId: null })
+  startCombat(ctx, foe.id, [foe.id], 'engine')
+  return summary
+}
+
+/** A trader is overdue (M13): one from ENGINE_TRADERS sets up in a free slot here, goods clamped to the act. */
+function placeTrader(ctx: Ctx): string | null {
+  const adv = ctx.adv
+  const here = currentRoom(ctx.world)
+  if (!here.slots.some((s) => !s.characterId)) return null
+  const t = ENGINE_TRADERS[adv.preset]
+  const taken = new Set(Object.values(ctx.world.characters).map((c) => c.name.toLowerCase()))
+  const name = t.names.find((n) => !taken.has(n.toLowerCase())) ?? t.names[0]
+  HANDLERS.spawn_character(ctx, {
+    name,
+    description: t.description,
+    spritePrompt: t.spritePrompt,
+    role: 'merchant',
+    hostile: false,
+    species: t.species,
+    personality: t.personality,
+    goal: 'buy low, sell fair',
+    voiceStyle: t.voiceStyle,
+    stats: { maxHp: 8, might: 0, agility: 1, wits: 2, armor: 0, damage: { count: 1, sides: 3 } },
+    trust: 10,
+    inventory: t.stock.map((it) => ({ ...it, ...(it.damage && { damage: { ...it.damage, sides: adv.act === 1 ? 6 : adv.act === 2 ? 8 : 10 } }) })),
+  })
+  const id = lastSpawnedId(ctx)
+  if (!id) return null
+  const summary = `${name} has set out wares here, ready to buy and sell.`
+  ctx.emit({ type: 'story_placed', summary, what: 'trader', roomId: here.id, characterId: id, exitId: null })
+  return summary
+}
+
+const WAY_IDS = ['onward', 'hidden-way', 'narrow-way', 'far-door', 'old-path', 'side-passage']
+
+/**
+ * Places per act (M13): the act still needs new places, the player has found none for
+ * ROOMS.openWayAfter turns, and this room offers no unexplored, unlocked way: the engine opens one
+ * (no picture needed; the storyteller builds the room behind it when the player takes it).
+ */
+function openWayIfStuck(ctx: Ctx): void {
+  const adv = ctx.adv
+  const rooms = rulesFor(adv).rooms
+  if (!rooms) return
+  const needed = placesNeeded(adv, Object.keys(ctx.world.rooms).length)
+  if (placesThisAct(adv) >= needed) return
+  const lastNew = Math.max(adv.actStartedTurn, ...(adv.firstVisits ?? []).map((v) => v.turn))
+  if (adv.turn - lastNew < rooms.openWayAfter) return
+  const here = currentRoom(ctx.world)
+  if (here.exits.length >= MAX_EXITS_PER_ROOM || here.exits.some((e) => !e.targetRoomId && !e.locked)) return
+  const id = WAY_IDS.find((w) => !here.exits.some((e) => e.id === w))
+  if (!id) return
+  const label = 'A way onward you had not noticed before'
+  here.exits.push({ id, label, targetRoomId: null, locked: false, keyId: null })
+  ctx.emit({ type: 'story_placed', summary: `${label} opens up from ${here.name}.`, what: 'way', roomId: here.id, characterId: null, exitId: id })
 }
 
 function placeDebt(ctx: Ctx, debt: Debt): string | null {
@@ -1062,7 +1189,8 @@ function placeDebt(ctx: Ctx, debt: Debt): string | null {
         name,
         description: `${name}. You have heard of this place.`,
         backgroundPrompt: `${name}, a place that fits the story so far, with no people in it`,
-        exits: [],
+        // M13: never a dead end: a way on besides the way back.
+        exits: [{ id: 'onward', label: 'A way onward' }],
       })
       return `A way to ${name} opens from here.`
     }

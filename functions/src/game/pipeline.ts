@@ -179,7 +179,7 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
   let current = started.world
   const via = resolveVia(current, turn.via)
   const tools = toolDeclarations()
-  const system = orchestratorSystemPrompt(preset)
+  const system = orchestratorSystemPrompt(preset, original.adventure.pacingProfile ?? 'legacy')
   const context = buildTurnContext({ world: current, recent: turn.recent, startEvents: started.events, input: turn.input, orientation: turn.orientation, via })
   const messages: Message[] = [{ role: 'user', parts: [{ text: context }] }]
   let budget = MAX_TOOL_CALLS_PER_TURN

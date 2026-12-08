@@ -480,6 +480,30 @@ export const ObjectiveSchema = z.object({
 })
 export type Objective = z.infer<typeof ObjectiveSchema>
 
+/**
+ * Which rule set an adventure plays by (M13, balance.ts RULES): `long` for adventures created from
+ * M13 on (twice as long, places per act, fights and a trader owed), `legacy` for older saves.
+ */
+export const PACING_PROFILES = ['legacy', 'long'] as const
+export const PacingProfileSchema = z.enum(PACING_PROFILES)
+export type PacingProfile = z.infer<typeof PacingProfileSchema>
+
+/** A fight that started (M13 encounter count): story turn, act, and whether the engine staged it. */
+export const EncounterSchema = z.object({
+  turn: z.int().min(0),
+  act: ActSchema,
+  by: z.enum(['story', 'engine']),
+})
+export type Encounter = z.infer<typeof EncounterSchema>
+
+/** The first time the player stood in a room (M13 places per act). */
+export const FirstVisitSchema = z.object({
+  roomId: IdSchema,
+  turn: z.int().min(0),
+  act: ActSchema,
+})
+export type FirstVisit = z.infer<typeof FirstVisitSchema>
+
 export const ENDING_OUTCOMES = ['victory', 'bittersweet', 'tragedy', 'defeat'] as const
 export const EndingOutcomeSchema = z.enum(ENDING_OUTCOMES)
 export type EndingOutcome = z.infer<typeof EndingOutcomeSchema>
@@ -527,6 +551,12 @@ export const AdventureSchema = z.object({
    * or victory.
    */
   objectives: z.array(ObjectiveSchema).max(24).default([]),
+  /** M13 rule set (balance.ts RULES). Saves from before M13 have none: legacy pacing, nothing extra owed. */
+  pacingProfile: PacingProfileSchema.default('legacy'),
+  /** M13: every fight that started, oldest first (the act's fights owed are counted from it). */
+  encounters: z.array(EncounterSchema).max(60).default([]),
+  /** M13: rooms in the order the player first entered them (places per act). Older saves: none recorded. */
+  firstVisits: z.array(FirstVisitSchema).max(80).default([]),
   /** Counter for engine-generated ids. */
   seq: z.int().min(0),
   createdAtMs: z.number(),
