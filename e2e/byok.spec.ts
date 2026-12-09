@@ -18,7 +18,9 @@ async function submitKey(game: Game, key: string): Promise<void> {
   const field = game.page.getByLabel('Your Gemini API key')
   await field.fill(key)
   await game.tap(game.page.getByRole('button', { name: 'Use my key' }))
-  await expect(field).toHaveValue('')
+  // The field is emptied on submit; a key accepted quickly takes the whole screen away first.
+  // (evaluateAll never waits for the element, so a field that vanishes mid-check reads as empty.)
+  await expect.poll(() => field.evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value).join(''))).toBe('')
 }
 
 /** Every document in the Firestore emulator (read past the rules), as JSON text. */
