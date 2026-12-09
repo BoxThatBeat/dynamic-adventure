@@ -1,9 +1,18 @@
 #!/usr/bin/env node
-// Manage the guest list (Firestore `allowlist/{lower-cased email}`) from the terminal.
+// Manage who may play (Firestore `allowlist/{lower-cased email}`) from the terminal.
 //
 //   npm run allowlist -- add player@example.com [more@example.com ...] [--note "who"] --project <project-id>
 //   npm run allowlist -- remove player@example.com [...] --project <project-id>
 //   npm run allowlist -- list --project <project-id>
+//   npm run allowlist -- admin you@example.com --project <project-id>
+//   npm run allowlist -- unadmin you@example.com --project <project-id>
+//
+// M19: `add` makes someone OWNER-FUNDED (they play on your Gemini key), exactly as before; an entry
+// that was "plays on their own key" (approved on the admin page) is switched to your key. `remove`
+// takes their access away entirely (and deletes any Gemini key they stored). `admin` gives an
+// address the admin page (creating an owner-funded entry if there is none); `unadmin` takes it
+// away. The admin flag can be set only here: no client and no callable can write it. `list` shows
+// who pays for whom and who is admin.
 //
 // --project is required: the script never guesses (it does not read .firebaserc or gcloud's
 // default). Credentials: application-default credentials (`gcloud auth application-default login`,
@@ -18,11 +27,22 @@ const require = createRequire(new URL('../functions/package.json', import.meta.u
 const { initializeApp, applicationDefault } = require('firebase-admin/app')
 const { getFirestore } = require('firebase-admin/firestore')
 
+const { FieldValue } = require('firebase-admin/firestore')
+
 const COLLECTION = 'allowlist'
+const COMMANDS = ['add', 'remove', 'list', 'admin', 'unadmin']
 const USAGE = `Usage:
   npm run allowlist -- add <email> [<email> ...] [--note "text"] --project <project-id>
+      Let them play on YOUR Gemini key (owner-funded). Someone approved on the admin page to play
+      on their own key is switched to your key.
   npm run allowlist -- remove <email> [<email> ...] --project <project-id>
+      Take their access away (owner-funded or approved), and delete any Gemini key they stored.
   npm run allowlist -- list --project <project-id>
+      Everyone with access: who plays on your key, who on their own, who is admin.
+  npm run allowlist -- admin <email> [<email> ...] --project <project-id>
+      Give them the in-app admin page (adds them as owner-funded if they have no entry).
+  npm run allowlist -- unadmin <email> [<email> ...] --project <project-id>
+      Take the admin page away (their access stays as it is).
 
 --project is required. Uses application-default credentials, or the Firestore emulator when
 FIRESTORE_EMULATOR_HOST is set.`
@@ -60,7 +80,7 @@ const looksLikeEmail = (email) => /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(email)
 
 const args = parseArgs(process.argv.slice(2))
 if (!args.command) fail('no command given.')
-if (!['add', 'remove', 'list'].includes(args.command)) fail(`unknown command "${args.command}".`)
+if (!COMMANDS.includes(args.command)) fail(`unknown command "${args.command}".`)
 if (!args.project) fail('--project is required (the script never guesses which project to change).')
 if (args.command === 'list' && args.emails.length) fail('list takes no addresses.')
 if (args.command !== 'list' && !args.emails.length) fail(`${args.command} needs at least one email address.`)
@@ -76,35 +96,84 @@ const app = initializeApp(emulator ? { projectId: args.project } : { projectId: 
 const db = getFirestore(app)
 const col = db.collection(COLLECTION)
 
+/** Same reading as the server (functions/src/access/allowlist.ts parseEntry) and the rules. */
+function fundingOf(data) {
+  if (!('funding' in data) || data.funding === 'owner') return 'owner'
+  return data.funding === 'own' ? 'own' : null
+}
+const FUNDING_LABEL = { owner: 'your key', own: 'own key' }
+
+/** Delete every stored Gemini key of this person (by the uid the entry is tied to, and by address). */
+async function deleteKeys(email, uid) {
+  const refs = new Map()
+  for (const doc of (await db.collection('byokKeys').where('email', '==', email).get()).docs) refs.set(doc.id, doc.ref)
+  if (typeof uid === 'string' && uid) {
+    const own = db.collection('byokKeys').doc(uid)
+    if ((await own.get()).exists) refs.set(uid, own)
+  }
+  for (const ref of refs.values()) await ref.delete()
+  return refs.size
+}
+
 try {
   if (args.command === 'list') {
     const snap = await col.get()
     if (snap.empty) console.log('(the allowlist is empty: nobody can play)')
     for (const doc of [...snap.docs].sort((a, b) => a.id.localeCompare(b.id))) {
-      const { note, addedAtMs } = doc.data()
-      const added = typeof addedAtMs === 'number' ? new Date(addedAtMs).toISOString().slice(0, 10) : ''
-      console.log([doc.id, added, typeof note === 'string' ? note : ''].filter(Boolean).join('  '))
+      const data = doc.data()
+      const { note, addedAtMs, approvedAtMs } = data
+      const funding = fundingOf(data)
+      const when = typeof approvedAtMs === 'number' ? approvedAtMs : addedAtMs
+      const added = typeof when === 'number' ? new Date(when).toISOString().slice(0, 10) : ''
+      console.log(
+        [doc.id, funding ? FUNDING_LABEL[funding] : `UNKNOWN funding "${String(data.funding)}" (admits nobody)`, data.admin === true ? 'ADMIN' : '', added, typeof note === 'string' ? note : '']
+          .filter(Boolean)
+          .join('  '),
+      )
     }
   } else if (args.command === 'add') {
     for (const email of emails) {
       const ref = col.doc(email)
-      if ((await ref.get()).exists) {
-        if (args.note) await ref.set({ note: args.note }, { merge: true })
-        console.log(`already listed: ${email}${args.note ? ' (note updated)' : ''}`)
+      const snap = await ref.get()
+      if (snap.exists) {
+        const switched = fundingOf(snap.data()) !== 'owner'
+        if (args.note || switched) await ref.set({ ...(args.note && { note: args.note }), ...(switched && { funding: 'owner', fundingChangedAtMs: Date.now(), fundingChangedBy: 'npm run allowlist' }) }, { merge: true })
+        console.log(`already listed: ${email}${switched ? ' (now plays on your key)' : ''}${args.note ? ' (note updated)' : ''}`)
       } else {
         await ref.set({ addedAtMs: Date.now(), ...(args.note && { note: args.note }) })
-        console.log(`added: ${email}`)
+        console.log(`added: ${email} (plays on your key)`)
+      }
+    }
+  } else if (args.command === 'admin' || args.command === 'unadmin') {
+    const on = args.command === 'admin'
+    for (const email of emails) {
+      const ref = col.doc(email)
+      const snap = await ref.get()
+      if (!snap.exists) {
+        if (!on) {
+          console.log(`not listed: ${email}`)
+          continue
+        }
+        await ref.set({ addedAtMs: Date.now(), admin: true })
+        console.log(`added: ${email} (plays on your key) and made admin`)
+      } else if ((snap.get('admin') === true) === on) {
+        console.log(`${on ? 'already admin' : 'not admin'}: ${email}`)
+      } else {
+        await ref.update({ admin: on ? true : FieldValue.delete() })
+        console.log(on ? `admin: ${email} (the admin page is in their user menu after they sign in again or reload)` : `no longer admin: ${email}`)
       }
     }
   } else {
     for (const email of emails) {
       const ref = col.doc(email)
-      if (!(await ref.get()).exists) {
+      const snap = await ref.get()
+      if (!snap.exists) {
         console.log(`not listed: ${email}`)
         continue
       }
       await ref.delete()
-      console.log(`removed: ${email} (running game servers may still admit them for up to a minute)`)
+      const keys = await deleteKeys(email, snap.get('uid'))
+      console.log(`removed: ${email}${keys ? ' and their stored Gemini key' : ''} (running game servers may still admit them for up to a minute)`)
     }
   }
 } catch (err) {

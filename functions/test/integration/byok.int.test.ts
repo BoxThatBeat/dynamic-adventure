@@ -17,7 +17,7 @@ import { callableRequest } from '../request'
 import { assetsWithStatus, drainAssets } from './media'
 
 /**
- * M18 — bring your own Gemini key, end to end against the Firestore and Storage emulators with the
+ * M18 — bring your own Gemini key (M19: only for people the admin approved), end to end against the Firestore and Storage emulators with the
  * guest list ENFORCED (real Firestore allowlist lookup; these tests run outside the Functions
  * emulator). Every provider is built by a recording transport, so each model call is logged with
  * the exact key it was made with: the harness fails if any call made for a key player used
@@ -53,13 +53,20 @@ interface Call {
   apiKey: string
 }
 const calls: Call[] = []
+/** A hook run before a call reaches the model (once set; the test clears it): to change things mid-call. */
+let beforeCall: ((c: Call) => Promise<void>) | null = null
 
 /** Wraps a provider so every call is recorded with the credential it was built for. */
 function recording(inner: GeminiProvider, credential: Credential): GeminiProvider {
   const log = (method: string, tag?: string) => calls.push({ method, tag, payer: credential.payer, apiKey: credential.apiKey })
+  const hooked = <T>(method: string, tag: string | undefined, run: () => Promise<T>): Promise<T> => {
+    log(method, tag)
+    const hook = beforeCall
+    return hook ? hook(calls[calls.length - 1]!).then(run) : run()
+  }
   return {
     kind: inner.kind,
-    generateText: (r) => (log('text', r.tag), inner.generateText(r)),
+    generateText: (r) => hooked('text', r.tag, () => inner.generateText(r)),
     generateImage: (r) => (log('image', r.tag), inner.generateImage(r)),
     editImage: (r) => (log('edit', r.tag), inner.editImage(r)),
     textToSpeech: (r) => (log('tts', r.tag), inner.textToSpeech(r)),
@@ -73,6 +80,14 @@ const LISTED = 'listed-player'
 const getAccess = (uid: string) => exported.getAccess.run(asUser(uid)({})) as Promise<GetAccessResponse>
 const submit = (uid: string, key: string) => exported.setGeminiKey.run(asUser(uid)({ key })) as Promise<SetGeminiKeyResponse>
 const adventure = async (id: string) => (await db().doc(`adventures/${id}`).get()).data()!
+/** M19: the admin (an `admin: true` entry, as `npm run allowlist -- admin` writes it). */
+const ADMIN = 'boss'
+/** M19: the way in for someone new: they ask, the admin approves (own key unless said otherwise). */
+async function approve(uid: string, decision: 'approve_own' | 'approve_owner' = 'approve_own'): Promise<void> {
+  await exported.requestAccess.run(asUser(uid)({ note: 'please' }))
+  await exported.adminDecideRequest.run(asUser(ADMIN)({ uid, decision }))
+}
+const setFunding = (uid: string, funding: 'own' | 'owner') => exported.adminSetFunding.run(asUser(ADMIN)({ email: `${uid}@example.com`, funding }))
 
 async function clearFirestore(): Promise<void> {
   const res = await fetch(`http://${host}/emulator/v1/projects/${EMULATOR_PROJECT_ID}/databases/(default)/documents`, { method: 'DELETE' })
@@ -125,14 +140,22 @@ beforeEach(async () => {
   await clearFirestore()
   installDemoStoryteller(mock.reset())
   calls.length = 0
+  beforeCall = null
   await db().doc(`allowlist/${LISTED}@example.com`).set({ note: 'integration test player' })
+  await db().doc(`allowlist/${ADMIN}@example.com`).set({ admin: true })
 })
 
 describe('submitting a key', () => {
-  it('a stranger is refused everywhere until they add a key; the free list call checks it on their key only; then they play', async () => {
+  it('a stranger cannot add a key; once approved they are refused everywhere until they add one; the free list call checks it on their key only; then they play', async () => {
     const uid = 'dora'
-    await expect(getAccess(uid)).resolves.toMatchObject({ allowed: false, reason: 'not_invited', via: null, key: null })
-    await expect(exported.getAllowances.run(asUser(uid)({}))).rejects.toMatchObject({ code: 'permission-denied', details: { reason: 'not_invited' } })
+    await expect(getAccess(uid)).resolves.toMatchObject({ allowed: false, reason: 'not_invited', via: null, key: null, level: 'none' })
+    // M19: no approval, no key: refused before Google is asked or anything is written for them.
+    await expect(submit(uid, KEYS.dora)).rejects.toMatchObject({ code: 'permission-denied', details: { reason: 'not_invited' } })
+    expect(calls).toEqual([])
+    expect((await db().doc(`byokAttempts/${uid}`).get()).exists).toBe(false)
+    await approve(uid)
+    await expect(getAccess(uid)).resolves.toMatchObject({ allowed: false, reason: 'key_needed', via: null, key: null, level: 'approved' })
+    await expect(exported.getAllowances.run(asUser(uid)({}))).rejects.toMatchObject({ code: 'permission-denied', details: { reason: 'not_invited', denial: 'key_needed' } })
 
     const saved = await submit(uid, `  ${KEYS.dora}\n`)
     expect(saved).toMatchObject({ status: 'saved', key: { last4: 'abcd', status: 'valid', problem: null } })
@@ -143,12 +166,14 @@ describe('submitting a key', () => {
     await expect(exported.getAllowances.run(asUser(uid)({}))).resolves.toMatchObject({ turns: { used: 0 } })
     // Stored encrypted, with nothing else secret next to it.
     const record = (await db().doc(`byokKeys/${uid}`).get()).data()!
-    expect(Object.keys(record).sort()).toEqual(['addedAtMs', 'alg', 'ct', 'iv', 'keyId', 'last4', 'lastValidatedAtMs', 'problem', 'problemAtMs', 'status', 'statusAtMs', 'tag', 'v'])
+    expect(Object.keys(record).sort()).toEqual(['addedAtMs', 'alg', 'ct', 'email', 'iv', 'keyId', 'last4', 'lastValidatedAtMs', 'problem', 'problemAtMs', 'status', 'statusAtMs', 'tag', 'v'])
+    expect(record.email).toBe('dora@example.com')
     expect(JSON.stringify(record)).not.toContain(KEYS.dora.slice(0, 12))
   })
 
   it('format, invalid and network trouble are told apart; refused keys are capped per day; network trouble does not count', async () => {
     const uid = 'eve'
+    await approve(uid)
     await expect(submit(uid, 'not a key')).resolves.toMatchObject({ status: 'rejected', problem: 'format' })
     await expect(submit(uid, KEYS.invalid)).resolves.toMatchObject({ status: 'rejected', problem: 'invalid', message: expect.stringMatching(/Google didn’t accept/) })
     await expect(submit(uid, KEYS.netfail)).resolves.toMatchObject({ status: 'rejected', problem: 'network' })
@@ -161,7 +186,7 @@ describe('submitting a key', () => {
     expect((await db().doc(`byokKeys/${uid}`).get()).exists).toBe(false)
     // Never a generation call during any of this; never the owner key.
     expect(calls.every((c) => c.method === 'list' && c.payer === 'player')).toBe(true)
-    // A stranger who never got in has no user document; only the attempts counter exists.
+    // Someone approved who never got in has no user document; only the attempts counter exists.
     expect((await db().doc(`users/${uid}`).get()).exists).toBe(false)
   })
 
@@ -169,6 +194,7 @@ describe('submitting a key', () => {
     const saved = process.env.RATE_LIMITS
     delete process.env.RATE_LIMITS
     try {
+      await approve('fast')
       for (let i = 0; i < 3; i++) await submit('fast', KEYS.netfail)
       await expect(submit('fast', KEYS.netfail)).rejects.toMatchObject({ code: 'resource-exhausted', details: { reason: 'rate_limited' } })
     } finally {
@@ -178,12 +204,13 @@ describe('submitting a key', () => {
 
   it('removal deletes the record and locks the player out on the next call; their adventures stay stored', async () => {
     const uid = 'dora'
+    await approve(uid)
     await submit(uid, KEYS.dora)
     const { adventureId } = await exported.createAdventure.run(asUser(uid)({ preset: 'fantasy', orientation: 'portrait' }))
     await expect(exported.removeGeminiKey.run(asUser(uid)({}))).resolves.toEqual({ ok: true, removed: true })
     expect((await db().doc(`byokKeys/${uid}`).get()).exists).toBe(false)
-    await expect(getAccess(uid)).resolves.toMatchObject({ allowed: false, reason: 'not_invited', key: null })
-    await expect(turn(uid, adventureId, 'look around')).rejects.toMatchObject({ code: 'permission-denied', details: { reason: 'not_invited' } })
+    await expect(getAccess(uid)).resolves.toMatchObject({ allowed: false, reason: 'key_needed', key: null })
+    await expect(turn(uid, adventureId, 'look around')).rejects.toMatchObject({ code: 'permission-denied', details: { reason: 'not_invited', denial: 'key_needed' } })
     expect((await db().doc(`adventures/${adventureId}`).get()).exists).toBe(true)
     // A picture still pending for that adventure is not drawn on anyone's key.
     const before = calls.length
@@ -200,6 +227,7 @@ describe('submitting a key', () => {
 describe('only the player’s own key is ever used for their play', () => {
   it('a whole mock adventure — setup, turns, the owed-trader cast call, crafting, voice, pictures, a theme, the storybook — calls with their key only', async () => {
     const uid = 'dora'
+    await approve(uid)
     await submit(uid, KEYS.dora)
     calls.length = 0
     const { adventureId: id } = await exported.createAdventure.run(asUser(uid)({ preset: 'fantasy', orientation: 'portrait' }))
@@ -258,6 +286,7 @@ describe('only the player’s own key is ever used for their play', () => {
   })
 
   it('a replaced key is used from the next call on; nothing goes back to the old one', async () => {
+    await approve('dora')
     await submit('dora', KEYS.dora)
     const { adventureId: id } = await exported.createAdventure.run(asUser('dora')({ preset: 'fantasy', orientation: 'portrait' }))
     await submit('dora', KEYS.replaced)
@@ -269,9 +298,66 @@ describe('only the player’s own key is ever used for their play', () => {
   })
 })
 
+describe('M19: switching who pays (admin page) never puts an own-key player’s call on the owner key', () => {
+  it('own key → owner key → own key: each call is paid by whoever funds them when it is made; a call on its way keeps its key; their stored key is kept', async () => {
+    const uid = 'dora'
+    await approve(uid)
+    await submit(uid, KEYS.dora)
+    const { adventureId: id } = await exported.createAdventure.run(asUser(uid)({ preset: 'fantasy', orientation: 'portrait' }))
+    await drainAssets(() => defaultJobDeps())
+    expect(calls.filter((c) => c.apiKey !== KEYS.dora)).toEqual([])
+
+    // A turn on her key; the admin switches her to the owner's key while its first model call is
+    // on its way. Every call of that turn (it got its provider before the switch) stays on her key.
+    calls.length = 0
+    beforeCall = async (c) => {
+      if (c.tag !== TAGS.orchestrate) return
+      beforeCall = null
+      await setFunding(uid, 'owner')
+    }
+    await turn(uid, id, 'look around')
+    expect(beforeCall).toBeNull()
+    expect(calls.filter((c) => c.method === 'text').length).toBeGreaterThan(1)
+    expect(calls.filter((c) => c.apiKey !== KEYS.dora || c.payer !== 'player')).toEqual([])
+    await expect(getAccess(uid)).resolves.toMatchObject({ allowed: true, via: 'allowlist', level: 'owner', key: { last4: 'abcd' } })
+
+    // Now on the owner's key: the next turn and the pictures drawn from now on (her key untouched).
+    calls.length = 0
+    await turn(uid, id, 'onward')
+    await drainAssets(() => defaultJobDeps())
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.filter((c) => c.apiKey !== OWNER_KEY || c.payer !== 'owner')).toEqual([])
+    expect((await db().doc(`byokKeys/${uid}`).get()).get('status')).toBe('valid')
+
+    // And back: her own key from the very next call, on this instance and its warm cache alike.
+    await setFunding(uid, 'own')
+    calls.length = 0
+    await turn(uid, id, 'onward')
+    await drainAssets(() => defaultJobDeps())
+    await exported.speakLine.run(asUser(uid)({ adventureId: id, n: 0, kind: 'narration' })).catch(() => null)
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.filter((c) => c.apiKey !== KEYS.dora || c.payer !== 'player')).toEqual([])
+    await expect(getAccess(uid)).resolves.toMatchObject({ via: 'key', level: 'approved' })
+  })
+
+  it('an approved player switched to their own key without having one is asked for a key, and nothing is made on the owner key', async () => {
+    const uid = 'nina'
+    await approve(uid, 'approve_owner')
+    const { adventureId: id } = await exported.createAdventure.run(asUser(uid)({ preset: 'fantasy', orientation: 'portrait' }))
+    expect(calls.every((c) => c.apiKey === OWNER_KEY)).toBe(true)
+    await setFunding(uid, 'own')
+    calls.length = 0
+    await expect(turn(uid, id, 'look around')).rejects.toMatchObject({ details: { reason: 'not_invited', denial: 'key_needed' } })
+    await drainAssets(() => defaultJobDeps())
+    expect(calls.filter((c) => c.method !== 'list')).toEqual([])
+    await expect(getAccess(uid)).resolves.toMatchObject({ allowed: false, reason: 'key_needed', level: 'approved' })
+  })
+})
+
 describe('when the player’s key fails during play', () => {
   it('a key deleted after it was added: the turn is refused as key_invalid, the key marked invalid, nothing retried on the owner key', async () => {
     const uid = 'rex'
+    await approve(uid)
     await submit(uid, KEYS.revoked)
     await expect(exported.createAdventure.run(asUser(uid)({ preset: 'fantasy', orientation: 'portrait' }))).rejects.toMatchObject({
       code: 'permission-denied',
@@ -290,8 +376,10 @@ describe('when the player’s key fails during play', () => {
 
   it('a stored key that no longer decrypts (the encryption secret was changed) is marked invalid: the player is asked for a key again', async () => {
     const uid = 'tess'
+    await approve(uid)
     await submit(uid, KEYS.dora)
     // Swap the ciphertext for another user's: the uid is the associated data, so it cannot be opened here.
+    await approve('other')
     await submit('other', KEYS.replaced)
     const other = (await db().doc('byokKeys/other').get()).data()!
     await db().doc(`byokKeys/${uid}`).update({ iv: other.iv, ct: other.ct, tag: other.tag })
@@ -306,6 +394,7 @@ describe('when the player’s key fails during play', () => {
 
   it('a free-tier key: the story plays; pictures fail with a free_tier problem (once asked, then skipped without calling Google)', async () => {
     const uid = 'fran'
+    await approve(uid)
     await submit(uid, KEYS.freetier)
     const { adventureId: id } = await exported.createAdventure.run(asUser(uid)({ preset: 'fantasy', orientation: 'portrait' }))
     await turn(uid, id, 'look around')
@@ -322,6 +411,7 @@ describe('when the player’s key fails during play', () => {
 
   it('a spent quota: a friendly gemini_key / quota error, the turn refunded, the lock released', async () => {
     const uid = 'olga'
+    await approve(uid)
     await submit(uid, KEYS.dora)
     const { adventureId: id } = await exported.createAdventure.run(asUser(uid)({ preset: 'fantasy', orientation: 'portrait' }))
     // Swap in an over-quota key without the check (as if the quota ran out later).
@@ -344,6 +434,7 @@ describe('the key never leaks', () => {
       return r
     }
     // A normal key player, a free-tier one, a revoked one, an invalid and a network-failing submission.
+    for (const uid of ['dora', 'fran', 'rex', 'eve', 'olga']) await approve(uid)
     await keep(submit('dora', KEYS.dora))
     const created = (await keep(exported.createAdventure.run(asUser('dora')({ preset: 'fantasy', orientation: 'portrait' })))) as { adventureId: string }
     await keep(turn('dora', created.adventureId, 'hello, is anyone there?'))

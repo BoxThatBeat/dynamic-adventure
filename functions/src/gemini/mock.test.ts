@@ -1,8 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { setAllowlistLookup } from '../access/allowlist'
 import { geminiForPlayer, getMockGemini, MockGemini, resolveProviderKind, setGeminiProvider } from './index'
 
 /** A guest-list player: the owner's key (here the shared mock). */
 const listed = { uid: 'p', email: 'p@example.com', via: 'allowlist' as const }
+
+// M19: who pays is read fresh from the entry: this player is owner-funded (stays off Firestore).
+beforeAll(() => setAllowlistLookup(async () => true))
+afterAll(() => setAllowlistLookup(null))
 
 const userMsg = (text: string) => ({ role: 'user' as const, parts: [{ text }] })
 

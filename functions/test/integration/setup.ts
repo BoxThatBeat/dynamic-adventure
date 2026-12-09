@@ -1,3 +1,4 @@
+import { setAccountLookup } from '../../src/callables/admin'
 import { setAllowlistLookup } from '../../src/access/allowlist'
 import { setUidIdentityLookup } from '../../src/gemini/resolve'
 
@@ -14,3 +15,9 @@ import { setUidIdentityLookup } from '../../src/gemini/resolve'
  */
 setAllowlistLookup(async () => true)
 setUidIdentityLookup(async (uid) => ({ email: `${uid}@example.com`, emailVerified: true, google: true }))
+
+/**
+ * M19: the admin page looks up accounts by address in Firebase Auth (not running here) for usage
+ * counters and names: every test address `<uid>@example.com` belongs to the account `<uid>`.
+ */
+setAccountLookup(async (emails) => new Map(emails.map((email) => [email, { uid: email.split('@')[0]!, name: null }])))

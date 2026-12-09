@@ -1,18 +1,35 @@
 import type { Page } from '@playwright/test'
 import { FIRESTORE_URL, PROJECT_ID } from './env'
-import { expect, firestoreDocExists, test, type Game } from './fixtures'
+import { approveOwnKey, expect, firestoreDocExists, resetRequestCaps, test, type Game } from './fixtures'
 
 /**
  * M18: bring your own Gemini key. `npm run test:e2e` enforces the guest list in the Functions
- * emulator (EMULATOR_ENFORCE_ALLOWLIST=true), so these players are strangers who get in only with
- * a key. The emulator's model is MockGemini seen through MockKeyView (functions/src/gemini/
+ * emulator (EMULATOR_ENFORCE_ALLOWLIST=true), so these players are strangers. M19: a stranger
+ * first asks for access on the request screen; once approved to play on their own key (written
+ * here as the admin page writes it; the page itself is driven in admin.spec.ts) they get in only
+ * with a key. The emulator's model is MockGemini seen through MockKeyView (functions/src/gemini/
  * mockKeys.ts): no real Google call is made, and markers in the (obviously fake) key steer it —
  * "invalid" is refused by the free key check, "freetier" cannot draw pictures.
  */
 
-const fakeKey = (game: Game, marker = 'good') => `AIzaFAKE-e2e-${marker}-${game.email.split('@')[0]!.slice(-12)}-NOTREAL`
+// A random part, not taken from the address: since M19 the address is stored next to the key
+// record (and in the entry and the request), so a key made from it would "leak" by construction.
+const fakeKey = (_game: Game, marker = 'good') => `AIzaFAKE-e2e-${marker}-${Math.random().toString(36).slice(2, 12).padEnd(10, 'q')}-NOTREAL`
 
 const KEY_SCREEN = /Play with your own Gemini key/
+
+/** M19: ask on the request screen, get approved for their own key, Check again: the key screen. */
+async function requestAndGetApproved(game: Game): Promise<void> {
+  const { page } = game
+  await expect(page.getByRole('heading', { name: 'Ask to play' })).toBeVisible()
+  await expect(page.getByLabel('Your Gemini API key')).toHaveCount(0)
+  await resetRequestCaps()
+  await game.tap(page.getByRole('button', { name: 'Request access' }))
+  await expect(page.getByRole('heading', { name: 'Request sent' })).toBeVisible()
+  await approveOwnKey(game.email, await game.uid())
+  await game.tap(page.getByRole('button', { name: 'Check again' }))
+  await expect(page.getByRole('heading', { name: KEY_SCREEN })).toBeVisible()
+}
 
 async function submitKey(game: Game, key: string): Promise<void> {
   const field = game.page.getByLabel('Your Gemini API key')
@@ -58,11 +75,11 @@ async function storageText(page: Page): Promise<string> {
 }
 
 test.describe('your own Gemini key', () => {
-  test('a stranger adds a key (a refused one first), plays with pictures, sees ••••last4 in Settings, removes it and is locked out; the key is stored nowhere readable', async ({ anon }) => {
+  test('an approved stranger adds a key (a refused one first), plays with pictures, sees ••••last4 in Settings, removes it and is locked out; the key is stored nowhere readable', async ({ anon }) => {
     test.setTimeout(240_000)
     const { page } = anon
     await anon.signIn({ invited: false })
-    await expect(page.getByRole('heading', { name: KEY_SCREEN })).toBeVisible()
+    await requestAndGetApproved(anon)
     const guide = page.getByTestId('key-guide')
     await expect(guide).not.toHaveAttribute('open')
     await expect(guide.locator('summary')).toHaveText(/How to create a key/)
@@ -114,6 +131,7 @@ test.describe('your own Gemini key', () => {
     test.setTimeout(240_000)
     const { page } = anon
     await anon.signIn({ invited: false })
+    await requestAndGetApproved(anon)
     await submitKey(anon, fakeKey(anon, 'freetier'))
     await expect(page.getByRole('heading', { name: 'Your adventures' })).toBeVisible({ timeout: 30_000 })
     await anon.newAdventure()

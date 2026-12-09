@@ -374,6 +374,29 @@ export async function invite(email: string): Promise<void> {
   await patchFirestoreDoc(`allowlist/${encodeURIComponent(email.trim().toLowerCase())}`, { note: { stringValue: 'e2e' } }, ['note'])
 }
 
+/** M19: give an address the admin page, as `npm run allowlist -- admin` does (an owner-funded entry with `admin: true`). */
+export async function inviteAdmin(email: string): Promise<void> {
+  await patchFirestoreDoc(`allowlist/${encodeURIComponent(email.trim().toLowerCase())}`, { note: { stringValue: 'e2e admin' }, admin: { booleanValue: true } }, ['note', 'admin'])
+}
+
+/**
+ * M19: approve an account to play on its own key, writing exactly what the admin page's approval
+ * writes (`funding: 'own'` tied to the account's uid). The admin page itself is driven in
+ * admin.spec.ts; other specs use this stand-in so they need no second browser.
+ */
+export async function approveOwnKey(email: string, uid: string): Promise<void> {
+  await patchFirestoreDoc(`allowlist/${encodeURIComponent(email.trim().toLowerCase())}`, { funding: { stringValue: 'own' }, uid: { stringValue: uid } }, ['funding', 'uid'])
+}
+
+/**
+ * M19: the access-request caps (`accessMeta/requests`: 20 new requests a day and 50 waiting, for
+ * everyone together) are shared by every test of a run in the one emulator. Specs that send a
+ * request reset the counters first, so repeated runs (`--repeat-each`) never meet the cap.
+ */
+export async function resetRequestCaps(): Promise<void> {
+  await patchFirestoreDoc('accessMeta/requests', { createdToday: { integerValue: '0' }, pending: { integerValue: '0' } }, ['createdToday', 'pending'])
+}
+
 /** Take an address off the guest list in the Firestore emulator. */
 export async function uninvite(email: string): Promise<void> {
   const res = await fetch(`${FIRESTORE_URL}/v1/projects/${PROJECT_ID}/databases/(default)/documents/allowlist/${encodeURIComponent(email.trim().toLowerCase())}`, {

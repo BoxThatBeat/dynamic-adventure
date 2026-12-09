@@ -7,23 +7,25 @@ import {
   type SetGeminiKeyResponse,
 } from '@adventure/shared'
 import { HttpsError, onCall } from 'firebase-functions/v2/https'
-import { identityOf, notInvitedError } from '../access/allowlist'
+import { allowlistMode, entryAdmits, notInvitedError, parseEntry, requireMember } from '../access/allowlist'
 import { BYOK_SECRET_NAME } from '../byok/crypto'
 import { attemptsRef, deleteKey, saveKey } from '../byok/store'
 import { DAILY_KEY_FAILURES, KEY_CALLABLE_TIMEOUT_SECONDS, RATE_LIMITS } from '../config/limits'
 import { db } from '../firebase'
 import { utcDay } from '../game/quota'
 import { effectiveRule, takeToken, waitPhrase } from '../game/rateLimit'
-import { nextUtcMidnight } from '../game/store'
+import { nextUtcMidnight, refs } from '../game/store'
 import { checkPlayerKey } from '../gemini/resolve'
-import { parseInput, requireAuth } from './util'
+import { parseInput } from './util'
 
 /**
- * M18 — the two callables that let someone who is not on the guest list in with their own
- * Gemini API key. They are NOT behind `requirePlayer` (that is the point: a stranger calls them),
- * so they do nothing that costs the owner money:
+ * M18 — the two callables that let an approved person in with their own Gemini API key. They are
+ * NOT behind `requirePlayer` (an approved person without a key calls them to get in) but, since
+ * M19, behind `requireMember`: only someone owner-funded or approved by the admin may store or
+ * remove a key. Anyone else is refused before anything is read or written for them. They do
+ * nothing that costs the owner money:
  *
- *  - setGeminiKey: a verified Google sign-in only; rate-limited (RATE_LIMITS.keySubmit) and at most
+ *  - setGeminiKey: owner-funded or approved (a verified Google sign-in); rate-limited (RATE_LIMITS.keySubmit) and at most
  *    DAILY_KEY_FAILURES refused keys a day, both in `byokAttempts/{uid}`; then a format check, then
  *    one free list-models call ON THAT KEY (gemini/resolve.ts checkPlayerKey; this function is not
  *    even given GEMINI_API_KEY, only BYOK_ENCRYPTION_KEY), then the key is stored encrypted. The key
@@ -51,10 +53,9 @@ function failuresToday(data: FirebaseFirestore.DocumentData | undefined, day: st
 export const setGeminiKey = onCall<unknown, Promise<SetGeminiKeyResponse>>(
   { secrets: [BYOK_SECRET_NAME], timeoutSeconds: KEY_CALLABLE_TIMEOUT_SECONDS },
   async (request) => {
-    const uid = requireAuth(request)
-    // The same identity rules as the guest list: a verified Google address, nothing else.
-    const identity = identityOf(request.auth?.token)
-    if (!identity.ok) throw notInvitedError(identity.reason, identity.email)
+    // M19: approved or owner-funded only (a verified Google address, as for the guest list).
+    const member = await requireMember(request)
+    const uid = member.uid
     const input = parseInput(SetGeminiKeyRequestSchema, request.data)
     const nowMs = Date.now()
     const day = utcDay(nowMs)
@@ -97,14 +98,23 @@ export const setGeminiKey = onCall<unknown, Promise<SetGeminiKeyResponse>>(
       await countFailure()
       return { status: 'rejected', problem: 'invalid', message: REJECTED.invalid, resetsAtMs: null }
     }
-    const key = await saveKey(uid, format.key, Date.now())
+    // Store it only if the caller still has access now (a revoke during the check wins).
+    const email = member.email
+    const guard =
+      allowlistMode() === 'bypass' || !email
+        ? undefined
+        : async (tx: FirebaseFirestore.Transaction) => {
+            const snap = await tx.get(refs.allowlistEntry(email))
+            if (!entryAdmits(parseEntry(snap.exists ? (snap.data() ?? {}) : null), uid)) throw notInvitedError('not_invited', email)
+          }
+    const key = await saveKey(uid, format.key, Date.now(), email, guard)
     console.info('Gemini key stored', { uid, last4: key.last4 })
     return { status: 'saved', key }
   },
 )
 
 export const removeGeminiKey = onCall<unknown, Promise<RemoveGeminiKeyResponse>>(async (request) => {
-  const uid = requireAuth(request)
+  const { uid } = await requireMember(request)
   parseInput(RemoveGeminiKeyRequestSchema, request.data ?? {})
   const removed = await deleteKey(uid)
   if (removed) console.info('Gemini key removed', { uid })

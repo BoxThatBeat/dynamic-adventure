@@ -10,6 +10,8 @@ const WHY: Record<AccessDenial, string> = {
   no_email: 'Find Your Own Adventure is invite-only, and this sign-in has no email address to match against the guest list.',
   // M18: normally shown on the key screen instead; kept for completeness.
   key_invalid: 'Google no longer accepts the Gemini API key you added. Add a new key to keep playing.',
+  // M19: normally shown on the key screen instead.
+  key_needed: 'You’re approved to play with your own Gemini API key. Add your key to start playing.',
 }
 
 export interface NotInvitedScreenProps {
@@ -22,8 +24,8 @@ export interface NotInvitedScreenProps {
 
 /**
  * Shown instead of the game to a signed-in account that cannot be matched to an address safely
- * (no email, unverified, not a Google sign-in). M18: someone who is simply not on the list gets
- * the key screen (KeyScreen.tsx) instead.
+ * (no email, unverified, not a Google sign-in). M19: someone who is simply not let in gets the
+ * request screen (RequestScreen.tsx), someone approved without a key the key screen (KeyScreen.tsx).
  */
 export function NotInvitedScreen({ email, reason, stillDenied, onCheckAgain }: NotInvitedScreenProps) {
   const { signIn, signOut, error } = useAuth()

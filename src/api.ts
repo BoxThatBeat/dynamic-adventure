@@ -15,6 +15,18 @@ import {
   GetStorybookResponseSchema,
   RemoveGeminiKeyResponseSchema,
   SetGeminiKeyResponseSchema,
+  RequestAccessResponseSchema,
+  AdminListAccessResponseSchema,
+  AdminDecideResponseSchema,
+  AdminOkResponseSchema,
+  AdminRevokeAccessResponseSchema,
+  type AdminDecision,
+  type AdminDecideResponse,
+  type AdminListAccessResponse,
+  type AdminOkResponse,
+  type AdminRevokeAccessResponse,
+  type Funding,
+  type RequestAccessResponse,
   type RemoveGeminiKeyResponse,
   type SetGeminiKeyResponse,
   type GetStorybookRequest,
@@ -116,6 +128,24 @@ export const setGeminiKey = (key: string): Promise<SetGeminiKeyResponse> => invo
 
 /** M18: delete the player's own Gemini key (they are then locked out unless on the guest list). */
 export const removeGeminiKey = (): Promise<RemoveGeminiKeyResponse> => invoke(CALLABLES.removeGeminiKey, RemoveGeminiKeyResponseSchema, {})
+
+/** M19: ask the owner for access (an optional note, shown to the admin as plain text). */
+export const requestAccess = (note: string): Promise<RequestAccessResponse> =>
+  invoke(CALLABLES.requestAccess, RequestAccessResponseSchema, note.trim() ? { note } : {})
+
+/** M19, admin only (the server re-checks): pending requests and everyone with access. */
+export const adminListAccess = (): Promise<AdminListAccessResponse> => invoke(CALLABLES.adminListAccess, AdminListAccessResponseSchema, {})
+
+/** M19, admin only: approve (own key / owner's key) or decline a pending request. */
+export const adminDecideRequest = (uid: string, decision: AdminDecision): Promise<AdminDecideResponse> =>
+  invoke(CALLABLES.adminDecideRequest, AdminDecideResponseSchema, { uid, decision })
+
+/** M19, admin only: "Plays on their own key" ↔ "Plays on my key (I pay)". */
+export const adminSetFunding = (email: string, funding: Funding): Promise<AdminOkResponse> =>
+  invoke(CALLABLES.adminSetFunding, AdminOkResponseSchema, { email, funding })
+
+/** M19, admin only: take someone's access away (their stored key is deleted; adventures stay). */
+export const adminRevokeAccess = (email: string): Promise<AdminRevokeAccessResponse> => invoke(CALLABLES.adminRevokeAccess, AdminRevokeAccessResponseSchema, { email })
 
 /**
  * The finished adventure's storybook (M15). The first request has it written by the model (up to

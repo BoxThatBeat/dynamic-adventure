@@ -233,3 +233,23 @@ export const DAILY_KEY_FAILURES = 10
 
 /** Timeout of the key-submission callable (one list-models call of at most 10 s). */
 export const KEY_CALLABLE_TIMEOUT_SECONDS = 30
+
+// ---------------------------------------------------------------- access requests (M19)
+
+/**
+ * Requests waiting for the admin at most. Beyond this, new requests get a plain "try again
+ * later" (nothing stored), so the admin page cannot be flooded. Counted in `accessMeta/requests`.
+ */
+export const MAX_PENDING_ACCESS_REQUESTS = 50
+
+/** New access requests accepted per UTC day, from everyone together (`accessMeta/requests`). */
+export const DAILY_ACCESS_REQUESTS = 20
+
+/** After a decline (or a revoke), the same account may ask again only after this long. */
+export const ACCESS_REQUEST_COOLOFF_MS = 7 * 24 * 60 * 60 * 1000
+
+/** The admin page shows at most this many pending requests (more than MAX_PENDING_ACCESS_REQUESTS). */
+export const ADMIN_LIST_MAX_REQUESTS = 100
+
+/** The admin page shows at most this many people with access (it says when there are more). */
+export const ADMIN_LIST_MAX_PEOPLE = 200

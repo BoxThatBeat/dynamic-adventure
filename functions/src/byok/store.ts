@@ -25,6 +25,11 @@ export const KeyRecordSchema = z.object({
   statusAtMs: z.number(),
   problem: z.enum(['free_tier', 'billing', 'quota', 'denied']).nullable(),
   problemAtMs: z.number().nullable(),
+  /**
+   * M19: the verified address the key was added under, so revoking an entry made with the script
+   * (which carries no uid) still finds and deletes the key. Absent on M18 records.
+   */
+  email: z.string().nullable().optional(),
 })
 export type KeyRecord = z.infer<typeof KeyRecordSchema>
 export type KeyTrouble = 'invalid' | NonNullable<KeyRecord['problem']>
@@ -80,8 +85,18 @@ export async function loadKey(uid: string): Promise<{ record: KeyRecord; apiKey:
   }
 }
 
-/** Store (replace) a key Google has just accepted. The plaintext goes only into `sealKey`. */
-export async function saveKey(uid: string, apiKey: string, nowMs: number): Promise<KeySummary> {
+/**
+ * Store (replace) a key Google has just accepted. The plaintext goes only into `sealKey`. M19: in
+ * one transaction with `guard`, which re-checks that the caller may still hold a key (a revoke
+ * that landed while Google was being asked must win: then nothing is stored).
+ */
+export async function saveKey(
+  uid: string,
+  apiKey: string,
+  nowMs: number,
+  email: string | null = null,
+  guard?: (tx: FirebaseFirestore.Transaction) => Promise<void>,
+): Promise<KeySummary> {
   const record: KeyRecord = {
     ...sealKey(apiKey, uid),
     alg: BYOK_ALGORITHM,
@@ -93,9 +108,29 @@ export async function saveKey(uid: string, apiKey: string, nowMs: number): Promi
     statusAtMs: nowMs,
     problem: null,
     problemAtMs: null,
+    email,
   }
-  await keyRef(uid).set(record)
+  await db().runTransaction(async (tx) => {
+    if (guard) await guard(tx)
+    tx.set(keyRef(uid), record)
+  })
   return summaryOf(record)
+}
+
+/**
+ * M19 (revoke): inside a transaction, find every stored key of this person: the record of `uid`
+ * (an entry tied to an account) and any record added under `email` (entries made with the
+ * script). Reads only; the caller deletes the returned refs after its other reads.
+ */
+export async function keysOf(tx: FirebaseFirestore.Transaction, who: { uid: string | null; email: string }): Promise<FirebaseFirestore.DocumentReference[]> {
+  const found = new Map<string, FirebaseFirestore.DocumentReference>()
+  const byEmail = await tx.get(db().collection(COLLECTIONS.byokKeys).where('email', '==', who.email))
+  for (const doc of byEmail.docs) found.set(doc.id, doc.ref)
+  if (who.uid) {
+    const own = await tx.get(keyRef(who.uid))
+    if (own.exists) found.set(own.id, own.ref)
+  }
+  return [...found.values()]
 }
 
 /** Delete the record. True if there was one. */

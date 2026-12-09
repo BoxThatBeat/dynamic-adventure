@@ -1,7 +1,7 @@
 import { allowlistId, type KeyProblem } from '@adventure/shared'
 import { getAuth } from 'firebase-admin/auth'
 import { defineSecret } from 'firebase-functions/params'
-import { allowlistMode, isListed, type Player } from '../access/allowlist'
+import { allowlistMode, entryAdmits, freshEntry, notInvitedError, type Player } from '../access/allowlist'
 import { BYOK_SECRET_NAME } from '../byok/crypto'
 import { classifyCallError, redact } from '../byok/problems'
 import { clearKeyProblem, loadKey, noteKeyTrouble, type KeyRecord } from '../byok/store'
@@ -36,9 +36,12 @@ import {
  *                              decided by the adventure's owner, who is who it is made for;
  *   checkPlayerKey(apiKey)     the free list-models check of a key being submitted.
  *
- * The rule, the same everywhere: someone on the guest list → the owner's key (GEMINI_API_KEY; a
- * stored key of theirs is not used); otherwise their own stored, valid key → that key and nothing
- * else; otherwise nothing (an error, no call). The owner's key is read only in `ownerProvider()`
+ * The rule, the same everywhere (M19), decided from a FRESH read of the person's entry
+ * (`fundingNow`, never the guard's cache, so a switch on the admin page changes who pays from the
+ * very next model call): owner-funded → the owner's key (GEMINI_API_KEY; a stored key of theirs is
+ * not used); approved for their own key → their stored, valid key and nothing else; anything else
+ * (no entry, revoked since the guard ran) → nothing (an error, no call). A call already on its
+ * way keeps the provider it was given: a switch never moves an own-key call onto the owner's key. The owner's key is read only in `ownerProvider()`
  * below, which is not exported: there is no other way to obtain a provider bound to it. A provider
  * bound to a player's key holds only that key, so its retries, the flash-lite fallback (both
  * inside RealGemini) and every error path stay on it: nothing here ever "falls back" to another
@@ -179,15 +182,35 @@ export function keyProblemOf(err: unknown): KeyProblemError | null {
   return null
 }
 
-/** The callable's player: allowlisted → owner; key → their key; emulator bypass → their key if any, else owner. */
+/**
+ * On whose key does this account play right now? Read fresh (uncached) from its entry: 'owner',
+ * 'own', or null (no entry, or one tied to another account). Billing never trusts a cache.
+ */
+export async function fundingNow(uid: string, email: string): Promise<'owner' | 'own' | null> {
+  const entry = await freshEntry(allowlistId(email))
+  return entryAdmits(entry, uid) ? entry.funding : null
+}
+
+async function ownKeyProvider(uid: string, missing: string, refused: string): Promise<GeminiProvider> {
+  const stored = await loadKey(uid)
+  if (stored?.apiKey && stored.record.status === 'valid') return playerProvider(uid, stored.record, stored.apiKey)
+  throw stored ? new KeyProblemError('invalid', refused) : new KeyProblemError('invalid', missing, true)
+}
+
+/**
+ * The callable's player: owner-funded now → owner key; approved now → their own key only;
+ * emulator bypass → their key if any, else the owner's (mock); access gone since the guard → refused.
+ */
 export async function geminiForPlayer(player: Player): Promise<GeminiProvider> {
-  if (player.via === 'allowlist') return ownerProvider()
-  const stored = await loadKey(player.uid)
-  if (stored?.apiKey && stored.record.status === 'valid') return playerProvider(player.uid, stored.record, stored.apiKey)
-  if (player.via === 'bypass') return ownerProvider()
-  throw stored
-    ? new KeyProblemError('invalid', 'the stored Gemini key was refused by Google')
-    : new KeyProblemError('invalid', 'no Gemini key is stored for this player', true)
+  if (player.via === 'bypass') {
+    const stored = await loadKey(player.uid)
+    if (stored?.apiKey && stored.record.status === 'valid') return playerProvider(player.uid, stored.record, stored.apiKey)
+    return ownerProvider()
+  }
+  const funding = player.email ? await fundingNow(player.uid, player.email) : null
+  if (funding === 'owner') return ownerProvider()
+  if (funding === 'own') return ownKeyProvider(player.uid, 'no Gemini key is stored for this player', 'the stored Gemini key was refused by Google')
+  throw notInvitedError('not_invited', player.email)
 }
 
 /** Who a uid is, for background work that has no caller (the picture and theme triggers). */
@@ -215,26 +238,23 @@ export function setUidIdentityLookup(fn: UidIdentityLookup | null): void {
   uidIdentity = fn ?? authIdentity
 }
 
-/** Is this uid on the guest list right now (same checks as the callable guard: verified Google address)? */
-async function uidIsListed(uid: string): Promise<boolean> {
-  const who = await uidIdentity(uid)
-  if (!who?.email || !who.emailVerified || !who.google) return false
-  return isListed(allowlistId(who.email))
-}
-
 /**
- * Background work for an adventure: paid by its owner (`adventure.ownerUid`). On the guest list →
- * owner's key; else their own valid key; else (emulator bypass only) the owner's mock; else a
- * KeyProblemError and no call at all.
+ * Background work for an adventure: paid by its owner (`adventure.ownerUid`), looked up in Firebase
+ * Auth (a verified Google address, as the guard requires) and decided like `geminiForPlayer`:
+ * owner-funded now → owner's key; approved now → their own valid key; else (emulator bypass only)
+ * the owner's mock; else a KeyProblemError and no call at all.
  */
 export async function geminiForOwner(ownerUid: string): Promise<GeminiProvider> {
-  if (await uidIsListed(ownerUid)) return ownerProvider()
-  const stored = await loadKey(ownerUid)
-  if (stored?.apiKey && stored.record.status === 'valid') return playerProvider(ownerUid, stored.record, stored.apiKey)
-  if (allowlistMode() === 'bypass') return ownerProvider()
-  throw stored
-    ? new KeyProblemError('invalid', 'the player’s own Gemini key was refused by Google')
-    : new KeyProblemError('invalid', 'the adventure owner has no access and no Gemini key', true)
+  const who = await uidIdentity(ownerUid)
+  const funding = who?.email && who.emailVerified && who.google ? await fundingNow(ownerUid, who.email) : null
+  if (funding === 'owner') return ownerProvider()
+  if (funding === 'own') return ownKeyProvider(ownerUid, 'the adventure owner has no Gemini key stored', 'the player’s own Gemini key was refused by Google')
+  if (allowlistMode() === 'bypass') {
+    const stored = await loadKey(ownerUid)
+    if (stored?.apiKey && stored.record.status === 'valid') return playerProvider(ownerUid, stored.record, stored.apiKey)
+    return ownerProvider()
+  }
+  throw new KeyProblemError('invalid', 'the adventure owner no longer has access', true)
 }
 
 export type KeyCheck = 'ok' | 'invalid' | 'network'

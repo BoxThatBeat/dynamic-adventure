@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ACCESS_LEVELS, AccessRequestSummarySchema } from './access'
 import { ArtStyleIdSchema } from './artStyles'
 import { KeySummarySchema } from './byok'
 import { PlayerActionSchema } from './game/engine'
@@ -26,10 +27,20 @@ export const CALLABLES = {
   getAccess: 'getAccess',
   /** M15: the finished adventure's storybook (written once by the model, then cached). */
   getStorybook: 'getStorybook',
-  /** M18: store (or replace) the caller's own Gemini API key; reachable without an invitation. */
+  /** M18: store (or replace) the caller's own Gemini API key (M19: approved or owner-funded only). */
   setGeminiKey: 'setGeminiKey',
-  /** M18: delete the caller's own Gemini API key. */
+  /** M18: delete the caller's own Gemini API key (M19: approved or owner-funded only). */
   removeGeminiKey: 'removeGeminiKey',
+  /** M19: ask the owner for access; with getAccess, the only callable an unapproved account may use. */
+  requestAccess: 'requestAccess',
+  /** M19, admin only (re-checked server-side on every call): the admin page's lists. */
+  adminListAccess: 'adminListAccess',
+  /** M19, admin only: approve (own key or owner's key) or decline a pending request. */
+  adminDecideRequest: 'adminDecideRequest',
+  /** M19, admin only: switch someone between their own key and the owner's key. */
+  adminSetFunding: 'adminSetFunding',
+  /** M19, admin only: take someone's access away (and delete their stored key). */
+  adminRevokeAccess: 'adminRevokeAccess',
 } as const
 
 export type CallableName = (typeof CALLABLES)[keyof typeof CALLABLES]
@@ -298,18 +309,20 @@ export type GetAllowancesResponse = z.infer<typeof GetAllowancesResponseSchema>
 // ---------------------------------------------------------------- access (allowlist)
 
 /**
- * Is the signed-in caller on the guest list? No input. Never throws for a stranger (the answer
- * is `allowed: false`), so the client can show the "not on the guest list" screen; every other
- * callable except `ping` rejects strangers with `permission-denied` / `not_invited`.
+ * Who is the signed-in caller to the game? No input. Never throws for someone who is not let in
+ * (the answer is `allowed: false`), so the client can show the request screen (M19), the key
+ * screen (approved, no working key yet) or the not-invited screen; every callable except
+ * `getAccess` and `requestAccess` refuses such a caller with `permission-denied` / `not_invited`.
  */
 export const GetAccessRequestSchema = z.object({}).strict()
 export type GetAccessRequest = z.infer<typeof GetAccessRequestSchema>
 
 /**
- * Why access was refused: not listed (and no key of their own), the sign-in cannot be matched to
- * an address safely, or (M18) the player's own key stopped working (Google refused it during play).
+ * Why access was refused: not let in (M19: not approved by the admin), the sign-in cannot be
+ * matched to an address safely, (M18) the player's own key stopped working (Google refused it
+ * during play), or (M19) approved for their own key but none is stored yet.
  */
-export const ACCESS_DENIALS = ['not_invited', 'no_email', 'email_unverified', 'wrong_provider', 'key_invalid'] as const
+export const ACCESS_DENIALS = ['not_invited', 'no_email', 'email_unverified', 'wrong_provider', 'key_invalid', 'key_needed'] as const
 export type AccessDenial = (typeof ACCESS_DENIALS)[number]
 
 export const GetAccessResponseSchema = z.object({
@@ -324,6 +337,14 @@ export const GetAccessResponseSchema = z.object({
   via: z.enum(['allowlist', 'key', 'bypass']).nullable().optional(),
   /** M18: the caller's stored key, if any (never the key itself). */
   key: KeySummarySchema.nullable().optional(),
+  /** M19: owner-funded, approved (own key), or neither. */
+  level: z.enum(ACCESS_LEVELS).optional(),
+  /** M19: may open the admin page (the admin callables check again on every call). */
+  admin: z.boolean().optional(),
+  /** M19: the caller's own access request, when they are not let in (null: none, or may ask again). */
+  request: AccessRequestSummarySchema.nullable().optional(),
+  /** M19, admins only: requests waiting for a decision (the user-menu badge). */
+  pendingRequests: z.number().nullable().optional(),
 })
 export type GetAccessResponse = z.infer<typeof GetAccessResponseSchema>
 
@@ -349,5 +370,9 @@ export const ERROR_REASONS = {
   storybookBusy: 'storybook_busy',
   /** M18: a call on the player's own Gemini key failed (`details.problem`: KEY_PROBLEMS). */
   geminiKey: 'gemini_key',
+  /** M19: an admin callable called by someone who is not the admin. */
+  notAdmin: 'not_admin',
+  /** M19: too many access requests waiting or sent today: try again later. */
+  requestsFull: 'requests_full',
 } as const
 export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS]

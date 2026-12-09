@@ -5,6 +5,7 @@ import type { CollectionReference } from 'firebase-admin/firestore'
 import type { CallableRequest } from 'firebase-functions/v2/https'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ALLOWLIST_CACHE_TTL_MS, clearAllowlistCache, setAllowlistLookup } from '../../src/access/allowlist'
+import { saveKey } from '../../src/byok/store'
 import { db } from '../../src/firebase'
 import { demoSetup } from '../../src/game/demoStoryteller'
 import { MockGemini, setGeminiProvider } from '../../src/gemini'
@@ -13,8 +14,9 @@ import { callableRequest } from '../request'
 
 /**
  * The guest list end to end, with enforcement ON (these tests run outside the Functions emulator,
- * so `allowlistMode` is 'enforce', and the real Firestore lookup is used): strangers are refused
- * by every callable without leaving a trace; listed players play; removal blocks; and the
+ * so `allowlistMode` is 'enforce', and the real Firestore lookup is used): an unapproved account
+ * is refused by every callable but getAccess and requestAccess, without leaving a trace or making
+ * any model call (M19: the owner's money gate); listed players play; removal blocks; and the
  * `npm run allowlist` script manages the list in the emulator.
  */
 
@@ -23,11 +25,13 @@ if (!host) throw new Error('FIRESTORE_EMULATOR_HOST is not set: run `npm run tes
 
 const mock = new MockGemini()
 const PLAYER = 'player@example.com'
-const UNGUARDED = new Set<string>([CALLABLES.ping, CALLABLES.getAccess, CALLABLES.setGeminiKey, CALLABLES.removeGeminiKey])
+/** M19: the only callables an unapproved account may use. Every other export must refuse it. */
+const OPEN = new Set<string>([CALLABLES.getAccess, CALLABLES.requestAccess])
+const ADMIN_ONLY = new Set<string>([CALLABLES.adminListAccess, CALLABLES.adminDecideRequest, CALLABLES.adminSetFunding, CALLABLES.adminRevokeAccess])
 
 type Callable = { run: (req: CallableRequest) => Promise<unknown>; __endpoint?: { callableTrigger?: unknown } }
 const guarded = Object.entries(exported as Record<string, unknown>).filter(
-  (e): e is [string, Callable] => typeof e[1] === 'function' && !!(e[1] as unknown as Callable).__endpoint?.callableTrigger && !UNGUARDED.has(e[0]),
+  (e): e is [string, Callable] => typeof e[1] === 'function' && !!(e[1] as unknown as Callable).__endpoint?.callableTrigger && !OPEN.has(e[0]),
 )
 
 /** Plausible requests (the guard answers before input validation anyway). */
@@ -44,6 +48,13 @@ const VALID_INPUT: Record<string, unknown> = {
   updateSettings: { patch: { voice: { characters: false } } },
   getAllowances: {},
   getStorybook: { adventureId: 'adv1' },
+  ping: { message: 'hi' },
+  setGeminiKey: { key: 'AIzaFAKE-stranger-NOTREAL-key-000000000' },
+  removeGeminiKey: {},
+  adminListAccess: {},
+  adminDecideRequest: { uid: 'stranger-uid', decision: 'approve_owner' },
+  adminSetFunding: { email: 'stranger@example.com', funding: 'owner' },
+  adminRevokeAccess: { email: PLAYER },
 }
 
 const getAccess = exported.getAccess
@@ -87,20 +98,59 @@ afterEach(() => {
 })
 
 describe('guest list, enforced', () => {
-  it('has a guarded callable for every name the client knows, except ping and getAccess', () => {
+  it('has a guarded callable for every name the client knows, except getAccess and requestAccess', () => {
     expect(guarded.map(([n]) => n).sort()).toEqual(Object.keys(VALID_INPUT).sort())
+    expect(guarded.length).toBe(Object.keys(CALLABLES).length - 2)
   })
 
-  it('refuses a stranger on every callable and writes nothing anywhere (no user doc, no rate bucket, no quota)', async () => {
+  const noModelCalls = () => {
+    for (const kind of ['text', 'image', 'edit', 'tts', 'music', 'list'] as const) expect({ kind, calls: mock.calls[kind]?.length ?? 0 }).toEqual({ kind, calls: 0 })
+  }
+
+  it('M19: refuses an unapproved account on every callable but getAccess and requestAccess, writes nothing anywhere and calls no model', async () => {
     const before = await allPaths()
     expect(before).toEqual([`allowlist/${PLAYER}`])
     for (const [name, fn] of guarded) {
       const err = await fn.run(asStranger(VALID_INPUT[name])).then(() => null, (e: unknown) => e)
-      expect({ name, err }).toMatchObject({ name, err: { code: 'permission-denied', details: { reason: 'not_invited' } } })
+      const reason = ADMIN_ONLY.has(name) ? 'not_admin' : 'not_invited'
+      expect({ name, err }).toMatchObject({ name, err: { code: 'permission-denied', details: { reason } } })
     }
-    await expect(getAccess.run(asStranger({}))).resolves.toEqual({ allowed: false, email: 'stranger@example.com', reason: 'not_invited', via: null, key: null })
+    await expect(getAccess.run(asStranger({}))).resolves.toEqual({
+      allowed: false,
+      email: 'stranger@example.com',
+      reason: 'not_invited',
+      via: null,
+      key: null,
+      level: 'none',
+      admin: false,
+      request: null,
+      pendingRequests: null,
+    })
     expect(await allPaths()).toEqual(before)
-    expect(mock.calls.text).toHaveLength(0)
+    noModelCalls()
+  })
+
+  it('M19: a stranger holding a valid key record (M18 let anyone in with one) is refused just the same; the key is never used', async () => {
+    await saveKey('stranger-uid', 'AIzaFAKE-stranger-NOTREAL-key-000000000', Date.now(), 'stranger@example.com')
+    const before = await allPaths()
+    for (const [name, fn] of guarded) {
+      const err = await fn.run(asStranger(VALID_INPUT[name])).then(() => null, (e: unknown) => e)
+      expect({ name, code: (err as { code?: string } | null)?.code }).toEqual({ name, code: 'permission-denied' })
+    }
+    await expect(getAccess.run(asStranger({}))).resolves.toMatchObject({ allowed: false, reason: 'not_invited', level: 'none', key: null })
+    expect(await allPaths()).toEqual(before)
+    noModelCalls()
+  })
+
+  it('M19: an approved player who has no key yet reaches only the key callables (and nothing that costs money)', async () => {
+    await db().doc('allowlist/stranger@example.com').set({ funding: 'own', uid: 'stranger-uid' })
+    for (const [name, fn] of guarded) {
+      if (name === CALLABLES.setGeminiKey || name === CALLABLES.removeGeminiKey) continue
+      const err = await fn.run(asStranger(VALID_INPUT[name])).then(() => null, (e: unknown) => e)
+      expect({ name, err }).toMatchObject({ name, err: { code: 'permission-denied' } })
+    }
+    await expect(exported.removeGeminiKey.run(asStranger({}))).resolves.toEqual({ ok: true, removed: false })
+    noModelCalls()
   })
 
   it('refuses an unverified address that is listed, also without writes', async () => {
@@ -110,7 +160,17 @@ describe('guest list, enforced', () => {
   })
 
   it('lets a listed player in (address case does not matter) and the game works', async () => {
-    await expect(getAccess.run(asPlayer({}))).resolves.toEqual({ allowed: true, email: PLAYER, reason: null, via: 'allowlist', key: null })
+    await expect(getAccess.run(asPlayer({}))).resolves.toEqual({
+      allowed: true,
+      email: PLAYER,
+      reason: null,
+      via: 'allowlist',
+      key: null,
+      level: 'owner',
+      admin: false,
+      request: null,
+      pendingRequests: null,
+    })
     mock.queueText(MockGemini.textReply(JSON.stringify(demoSetup('fantasy'))))
     const { adventureId } = await exported.createAdventure.run(asPlayer(VALID_INPUT.createAdventure))
     await expect(exported.renameAdventure.run(asPlayer({ adventureId, title: 'Invited' }))).resolves.toEqual({ ok: true })
@@ -159,7 +219,17 @@ describe('getAccess inside the Functions emulator', () => {
   it('bypass (default): lets anyone in and adds them to the list, so the gated rules let them read (zero-setup local play)', async () => {
     process.env.FUNCTIONS_EMULATOR = 'true'
     delete process.env.EMULATOR_ENFORCE_ALLOWLIST
-    await expect(getAccess.run(asStranger({}))).resolves.toEqual({ allowed: true, email: 'stranger@example.com', reason: null, via: 'bypass', key: null })
+    await expect(getAccess.run(asStranger({}))).resolves.toEqual({
+      allowed: true,
+      email: 'stranger@example.com',
+      reason: null,
+      via: 'bypass',
+      key: null,
+      level: 'owner',
+      admin: false,
+      request: null,
+      pendingRequests: null,
+    })
     expect((await db().doc('allowlist/stranger@example.com').get()).get('note')).toMatch(/Functions emulator/)
     await expect(exported.getAllowances.run(asStranger({}))).resolves.toMatchObject({ turns: { used: 0 } })
   })
@@ -189,11 +259,40 @@ describe('npm run allowlist (scripts/allowlist.mjs) against the emulator', () =>
     const listed = run('list', '--project', EMULATOR_PROJECT_ID)
     expect(listed.status).toBe(0)
     expect(listed.stdout.trim().split('\n').map((l) => l.split('  ')[0])).toEqual(['friend@example.com', PLAYER, 'second@example.com'])
+    expect(listed.stdout).toMatch(/^friend@example\.com {2}your key {2}\d{4}-\d{2}-\d{2} {2}from the script$/m)
 
     const removed = run('remove', 'FRIEND@example.com', '--project', EMULATOR_PROJECT_ID)
     expect(removed.status).toBe(0)
     expect(removed.stdout).toContain('removed: friend@example.com')
     expect((await db().doc('allowlist/friend@example.com').get()).exists).toBe(false)
+  })
+
+  it('M19: admin / unadmin set and clear the admin flag (list shows it); add switches an own-key person to your key; remove also deletes their key', async () => {
+    expect(run('admin', 'Boss@Example.com', '--project', EMULATOR_PROJECT_ID).stdout).toContain('added: boss@example.com (plays on your key) and made admin')
+    expect((await db().doc('allowlist/boss@example.com').get()).data()).toMatchObject({ admin: true })
+    expect(run('admin', PLAYER, '--project', EMULATOR_PROJECT_ID).stdout).toContain(`admin: ${PLAYER}`)
+    expect((await db().doc(`allowlist/${PLAYER}`).get()).data()).toEqual({ note: 'integration test player', admin: true })
+    expect(run('admin', PLAYER, '--project', EMULATOR_PROJECT_ID).stdout).toContain(`already admin: ${PLAYER}`)
+    expect(run('list', '--project', EMULATOR_PROJECT_ID).stdout).toMatch(new RegExp(`^${PLAYER.replace('.', '\\.')} {2}your key {2}ADMIN`, 'm'))
+    expect(run('unadmin', PLAYER, '--project', EMULATOR_PROJECT_ID).stdout).toContain(`no longer admin: ${PLAYER}`)
+    expect((await db().doc(`allowlist/${PLAYER}`).get()).data()).toEqual({ note: 'integration test player' })
+    expect(run('unadmin', 'nobody@example.com', '--project', EMULATOR_PROJECT_ID).stdout).toContain('not listed: nobody@example.com')
+
+    // Approved on the admin page to play on their own key; `add` moves them to your key.
+    await db().doc('allowlist/friend@example.com').set({ funding: 'own', uid: 'friend' })
+    expect(run('list', '--project', EMULATOR_PROJECT_ID).stdout).toMatch(/^friend@example\.com {2}own key/m)
+    expect(run('add', 'friend@example.com', '--project', EMULATOR_PROJECT_ID).stdout).toContain('already listed: friend@example.com (now plays on your key)')
+    expect((await db().doc('allowlist/friend@example.com').get()).data()).toMatchObject({ funding: 'owner', uid: 'friend' })
+
+    // remove takes the stored key with it (by the entry's uid, and by the address it was added under).
+    await saveKey('friend', 'AIzaFAKE-friend-NOTREAL-key-0000000000', Date.now(), 'friend@example.com')
+    await saveKey('second-uid', 'AIzaFAKE-second-NOTREAL-key-0000000000', Date.now(), 'second@example.com')
+    await db().doc('allowlist/second@example.com').set({})
+    const removed = run('remove', 'friend@example.com', 'second@example.com', '--project', EMULATOR_PROJECT_ID)
+    expect(removed.stdout).toContain('removed: friend@example.com and their stored Gemini key')
+    expect(removed.stdout).toContain('removed: second@example.com and their stored Gemini key')
+    expect((await db().doc('byokKeys/friend').get()).exists).toBe(false)
+    expect((await db().doc('byokKeys/second-uid').get()).exists).toBe(false)
   })
 
   it('refuses to run without --project, or with a bad address, and changes nothing', async () => {

@@ -1,11 +1,15 @@
 // Keep this import first (see globalOptions.ts).
 import './globalOptions'
 
-export { ping } from './callables/ping'
+// M19: the only callables an unapproved account may use (no requirePlayer).
 export { getAccess } from './callables/access'
-// M18: how someone not on the guest list gets in with their own Gemini key (no requirePlayer).
+export { requestAccess } from './callables/accessRequests'
+// M18/M19: owner-funded or approved people store or remove their own Gemini key (requireMember).
 export { setGeminiKey, removeGeminiKey } from './callables/geminiKey'
-// Every other callable is declared with playerCallable (callables/player.ts): guest list first.
+// M19: the admin page (adminCallable: admin flag re-read on every call).
+export { adminListAccess, adminDecideRequest, adminSetFunding, adminRevokeAccess } from './callables/admin'
+// Every other callable is declared with playerCallable (callables/player.ts): the guard first.
+export { ping } from './callables/ping'
 export { createAdventure, renameAdventure, deleteAdventure } from './callables/adventures'
 export { takeTurn, playerAction, ensureOrientation } from './callables/turns'
 export { retryAsset } from './callables/assets'

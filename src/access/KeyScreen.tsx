@@ -7,8 +7,11 @@ import { KeyGuide } from './KeyGuide'
 
 export interface KeyScreenProps {
   email: string | null
-  /** `key_invalid`: Google stopped accepting the key they had added (shown with its last 4). */
-  reason: 'not_invited' | 'key_invalid'
+  /**
+   * `key_needed`: approved by the admin to play on their own key, none stored yet (M19);
+   * `key_invalid`: Google stopped accepting the key they had added (shown with its last 4).
+   */
+  reason: 'key_needed' | 'key_invalid'
   /** The stored key that stopped working, if any. */
   storedKey: KeySummary | null
   /** The player pressed "Check again" and the answer is still no. */
@@ -20,9 +23,9 @@ export interface KeyScreenProps {
 }
 
 /**
- * M18: shown instead of the game to a signed-in account that is not on the guest list (it replaces
- * the old dead-end "not on the guest list" screen). Mobile-first: two plain sentences, the key
- * field, the guide (collapsed), and the ways out.
+ * M18: where a player adds their own Gemini key. M19: only for people the admin approved to play
+ * on their own key (strangers get the request screen instead). Mobile-first: two plain sentences,
+ * the key field, the guide "How to create a key" (collapsed), and the ways out.
  */
 export function KeyScreen({ email, reason, storedKey, stillDenied, onCheckAgain, onKeySaved, submit }: KeyScreenProps) {
   const { signIn, signOut, error } = useAuth()
@@ -39,7 +42,7 @@ export function KeyScreen({ email, reason, storedKey, stillDenied, onCheckAgain,
           <strong className="break-all text-slate-200" data-testid="not-invited-email">
             {email ?? 'an account without an email address'}
           </strong>
-          , which isn’t on the guest list.
+          . You’re approved to play with your own Gemini key.
         </p>
         {reason === 'key_invalid' && (
           <p role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-100" data-testid="key-invalid">
@@ -57,7 +60,7 @@ export function KeyScreen({ email, reason, storedKey, stillDenied, onCheckAgain,
         <KeyGuide />
       </div>
       <div className="flex w-full max-w-md flex-col gap-2 border-t border-slate-800 pt-4">
-        <p className="text-sm text-slate-400">Invited with a different Google account, or just added to the guest list?</p>
+        <p className="text-sm text-slate-400">Approved with a different Google account, or told the game’s own key now pays for you?</p>
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
           <button type="button" className={btn.secondary} onClick={onCheckAgain}>
             Check again
@@ -78,7 +81,7 @@ export function KeyScreen({ email, reason, storedKey, stillDenied, onCheckAgain,
           </button>
         </div>
         <p role="status" className="min-h-5 text-sm text-amber-300">
-          {stillDenied ? 'Still not on the list. Ask the person who invited you which address they added, or use your own key above.' : ''}
+          {stillDenied ? 'Still no key on file. Add your key above, or ask the owner which address they approved.' : ''}
         </p>
         {error && (
           <p role="alert" className="text-sm text-red-400">

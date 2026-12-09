@@ -37,7 +37,8 @@ const KEY_MESSAGES: Record<Exclude<KeyProblem, 'invalid'>, { code: ConstructorPa
 }
 
 export function keyProblemError(problem: KeyProblem, missing = false): HttpsError {
-  if (problem === 'invalid') return notInvitedError(missing ? 'not_invited' : 'key_invalid', null)
+  // M19: a vanished key means an approved player without one (key_needed), never "not approved".
+  if (problem === 'invalid') return notInvitedError(missing ? 'key_needed' : 'key_invalid', null)
   const { code, message } = KEY_MESSAGES[problem]
   return fail(code, message, ERROR_REASONS.geminiKey, { problem })
 }

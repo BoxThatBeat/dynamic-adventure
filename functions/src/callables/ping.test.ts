@@ -1,20 +1,22 @@
-import type { CallableRequest } from 'firebase-functions/v2/https'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { PingResponseSchema } from '@adventure/shared'
+import { callableRequest as request } from '../../test/request'
+import { setAllowlistLookup } from '../access/allowlist'
 import { ping } from './ping'
 
-function request(data: unknown, uid?: string): CallableRequest {
-  return {
-    data,
-    rawRequest: {} as CallableRequest['rawRequest'],
-    acceptsStreaming: false,
-    ...(uid && { auth: { uid, token: { uid } as never, rawToken: 'test' } }),
-  } as CallableRequest
-}
+// M19: ping is behind the guard like every callable; these callers are owner-funded.
+beforeAll(() => setAllowlistLookup(async () => true))
+afterAll(() => setAllowlistLookup(null))
 
 describe('ping callable', () => {
   it('rejects unauthenticated callers', async () => {
     await expect(ping.run(request({}))).rejects.toMatchObject({ code: 'unauthenticated' })
+  })
+
+  it('refuses an account that is not let in (M19)', async () => {
+    setAllowlistLookup(async () => null)
+    await expect(ping.run(request({}, 'u1'))).rejects.toMatchObject({ code: 'permission-denied', details: { reason: 'not_invited' } })
+    setAllowlistLookup(async () => true)
   })
 
   it('rejects invalid input', async () => {

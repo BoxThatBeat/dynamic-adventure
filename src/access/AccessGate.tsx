@@ -1,4 +1,4 @@
-import type { AccessDenial, GetAccessResponse, KeySummary } from '@adventure/shared'
+import type { AccessDenial, AccessRequestSummary, GetAccessResponse, KeySummary } from '@adventure/shared'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getAccess } from '../api'
 import { useAuth } from '../auth/authContext'
@@ -9,11 +9,12 @@ import { AccessContext } from './accessContext'
 import { KeyScreen } from './KeyScreen'
 import { NotInvitedScreen } from './NotInvitedScreen'
 import { onNotInvited } from './notInvited'
+import { RequestScreen } from './RequestScreen'
 
 type AccessState =
   | { status: 'checking' }
   | { status: 'allowed'; access: GetAccessResponse }
-  | { status: 'denied'; email: string | null; reason: AccessDenial; key: KeySummary | null; rechecked: boolean }
+  | { status: 'denied'; email: string | null; reason: AccessDenial; key: KeySummary | null; request: AccessRequestSummary | null; rechecked: boolean }
   | { status: 'error'; message: string }
 
 export interface AccessGateProps {
@@ -23,13 +24,16 @@ export interface AccessGateProps {
 }
 
 /**
- * Inside <AuthGate>: asks the server once whether the signed-in account is on the guest list
- * (or, M18, has its own valid Gemini key) and renders the game only if it is. A stranger sees the
- * key screen (M18: paste your own key; a sign-in that cannot be matched to an address safely
- * still gets the not-invited screen) and nothing else: no game UI, no Firestore listeners, no
- * callables but getAccess and setGeminiKey until they are let in.
- * A `not_invited` refusal from any callable later on (access removed mid-session) switches to
- * the same screen. A different account (new uid) is checked afresh.
+ * Inside <AuthGate>: asks the server once whether the signed-in account may play and renders the
+ * game only if it may (M19): owner-funded, or approved by the admin with a working key of their
+ * own. Anyone else sees one screen and nothing else (no game UI, no Firestore listeners):
+ *  - not let in (`not_invited`): the request screen (ask the owner; then "Request sent", lasting);
+ *    only getAccess and requestAccess are ever called;
+ *  - approved but no working key yet (`key_needed` / `key_invalid`): the key screen (M18);
+ *  - a sign-in that cannot be matched to an address safely: the not-invited screen.
+ * A `not_invited` refusal from any callable later on (access revoked mid-session, key removed)
+ * switches to the right screen, asking the server again for the details. A different account
+ * (new uid) is checked afresh.
  */
 export function AccessGate({ children, check = getAccess }: AccessGateProps) {
   const { user } = useAuth()
@@ -55,7 +59,7 @@ function AccessCheck({ children, check }: { children: ReactNode; check: () => Pr
         setState(
           access.allowed
             ? { status: 'allowed', access }
-            : { status: 'denied', email: access.email, reason: access.reason ?? 'not_invited', key: access.key ?? null, rechecked: recheck },
+            : { status: 'denied', email: access.email, reason: access.reason ?? 'not_invited', key: access.key ?? null, request: access.request ?? null, rechecked: recheck },
         )
       } catch (err) {
         if (isCurrent()) setState({ status: 'error', message: errorText(err) })
@@ -89,17 +93,34 @@ function AccessCheck({ children, check }: { children: ReactNode; check: () => Pr
   }, [ask])
   const info = useMemo(() => (state.status === 'allowed' ? { access: state.access, recheck: refresh } : null), [state, refresh])
 
+  // Mid-session refusal: show the right screen at once, then ask again for the details (their
+  // request's state, their key) without a "checking" flash.
   useEffect(
     () =>
       onNotInvited((reason) => {
-        generation.current++
-        setState({ status: 'denied', email: null, reason, key: null, rechecked: false })
+        const gen = ++generation.current
+        setState({ status: 'denied', email: null, reason, key: null, request: null, rechecked: false })
+        void ask(() => generation.current === gen, false)
       }),
-    [],
+    [ask],
   )
 
   if (state.status === 'allowed') return <AccessContext.Provider value={info}>{children}</AccessContext.Provider>
-  if (state.status === 'denied' && (state.reason === 'not_invited' || state.reason === 'key_invalid')) {
+  if (state.status === 'denied' && state.reason === 'not_invited') {
+    return (
+      <RequestScreen
+        email={state.email ?? user?.email ?? null}
+        request={state.request}
+        stillDenied={state.rechecked}
+        onCheckAgain={() => checkAgain(true)}
+        onSent={(request, admitted) => {
+          if (admitted) checkAgain(false)
+          else setState({ ...state, request, rechecked: false })
+        }}
+      />
+    )
+  }
+  if (state.status === 'denied' && (state.reason === 'key_needed' || state.reason === 'key_invalid')) {
     return (
       <KeyScreen
         email={state.email ?? user?.email ?? null}

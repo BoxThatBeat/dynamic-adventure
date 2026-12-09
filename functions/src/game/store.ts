@@ -63,6 +63,12 @@ export const refs = {
   settings: (uid: string) => refs.user(uid).collection(USER_PRIVATE.collection).doc(USER_PRIVATE.settings),
   /** Guest-list entry for an address (normalised with `allowlistId`). */
   allowlistEntry: (email: string) => db().collection(COLLECTIONS.allowlist).doc(allowlistId(email)),
+  allowlist: () => db().collection(COLLECTIONS.allowlist),
+  /** M19: one access request per account (server-only). */
+  accessRequest: (uid: string) => db().collection(COLLECTIONS.accessRequests).doc(uid),
+  accessRequests: () => db().collection(COLLECTIONS.accessRequests),
+  /** M19: the request caps' counters (server-only). */
+  accessMeta: () => db().collection(COLLECTIONS.accessMeta).doc('requests'),
 }
 
 /**

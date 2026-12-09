@@ -19,15 +19,35 @@ export const COLLECTIONS = {
   /** LEGACY (before M17): global character-theme cache `themes/{hash}`. Read-only, see `assets`. */
   themes: 'themes',
   /**
-   * Guest list: `allowlist/{lower-cased email}` (document may be empty; optional `note`,
-   * `addedAtMs`). Managed in the Firebase console or with `npm run allowlist`; never
-   * client-writable. A signed-in player may `get` only their own entry.
+   * Who may play (M19: the ONE place that decides it): `allowlist/{lower-cased email}`. Fields,
+   * all optional (an empty document is an owner-funded entry, as before M19):
+   *  - `funding`: absent or `'owner'` → plays on the owner's key; `'own'` → approved to play on
+   *    their own key only (M18 key needed). Any other value admits nobody (fails closed).
+   *  - `uid`: the account the admin approved (entries made from a request). When present, only
+   *    that account is admitted under this address, so an account that later takes over the
+   *    address does not inherit the approval. Absent (script or console entries) → matched by
+   *    address alone, as before M19.
+   *  - `admin: true`: may use the admin page. Set only by `npm run allowlist -- admin`; no
+   *    callable ever writes it.
+   *  - `note`, `addedAtMs` (script), `name`, `approvedAtMs`, `approvedBy`, `fundingChangedAtMs`,
+   *    `fundingChangedBy` (admin page): for the admin only.
+   * Managed with `npm run allowlist` (add = owner-funded, remove, admin), the admin page (approve,
+   * switch funding, revoke) or the console; never client-writable. A signed-in player may `get`
+   * only their own entry.
    */
   allowlist: 'allowlist',
   /**
+   * M19, server-only: `accessRequests/{uid}`, one access request per account (uid, verified
+   * email, display name, cleaned note, status pending | approved | declined | revoked,
+   * createdAtMs, updatedAtMs, decidedAtMs, decidedBy). The sender learns its state from getAccess.
+   */
+  accessRequests: 'accessRequests',
+  /** M19, server-only: `accessMeta/requests`, counters for the request caps (day, createdToday, pending). */
+  accessMeta: 'accessMeta',
+  /**
    * M18, server-only (rules deny every client read and write): `byokKeys/{uid}`, a player's own
    * Gemini API key, encrypted with AES-256-GCM (functions/src/byok/crypto.ts), plus last 4
-   * characters, added / last-validated times and status. The Firestore rules read its `status`
+   * characters, added / last-validated times, status and (M19) the address it was added under. The Firestore rules read its `status`
    * (via get(), which does not make it client-readable) to let a key player read their games.
    */
   byokKeys: 'byokKeys',
@@ -90,6 +110,8 @@ export const paths = {
   legacyAsset: (assetId: string) => `${COLLECTIONS.assets}/${assetId}`,
   legacyTheme: (themeId: string) => `${COLLECTIONS.themes}/${themeId}`,
   allowlistEntry: (email: string) => `${COLLECTIONS.allowlist}/${allowlistId(email)}`,
+  accessRequest: (uid: string) => `${COLLECTIONS.accessRequests}/${uid}`,
+  accessMeta: () => `${COLLECTIONS.accessMeta}/requests`,
   settings: (uid: string) => `${COLLECTIONS.users}/${uid}/${USER_PRIVATE.collection}/${USER_PRIVATE.settings}`,
 }
 

@@ -1,4 +1,5 @@
-import { Suspense } from 'react'
+import { Suspense, useEffect } from 'react'
+import { useAccess } from './access/accessContext'
 import { AccessGate } from './access/AccessGate'
 import { AuthGate } from './auth/AuthGate'
 import { useAuth } from './auth/authContext'
@@ -19,6 +20,7 @@ const GameScreen = lazyWithReload(() => import('./screens/GameScreen').then((m) 
 const NewGameScreen = lazyWithReload(() => import('./screens/NewGameScreen').then((m) => ({ default: m.NewGameScreen })))
 const StorybookScreen = lazyWithReload(() => import('./screens/StorybookScreen').then((m) => ({ default: m.StorybookScreen })))
 const SettingsScreen = lazyWithReload(() => import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })))
+const AdminScreen = lazyWithReload(() => import('./screens/AdminScreen').then((m) => ({ default: m.AdminScreen })))
 
 function Loading() {
   return (
@@ -31,6 +33,13 @@ function Loading() {
 function Screens() {
   const route = useRoute()
   const { user } = useAuth()
+  // M19: the admin page exists only for the admin; anyone else is sent to the saves screen (the
+  // admin callables refuse them anyway).
+  const isAdmin = useAccess()?.access.admin === true
+  const strayAdmin = route.name === 'admin' && !isAdmin
+  useEffect(() => {
+    if (strayAdmin) window.location.replace('#/')
+  }, [strayAdmin])
   return (
     <SettingsProvider uid={user!.uid}>
       <AudioBridge />
@@ -45,6 +54,8 @@ function Screens() {
             <NewGameScreen />
           ) : route.name === 'settings' ? (
             <SettingsScreen from={route.from ?? null} />
+          ) : route.name === 'admin' && isAdmin ? (
+            <AdminScreen />
           ) : (
             <SavesScreen />
           )}

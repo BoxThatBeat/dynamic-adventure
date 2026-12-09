@@ -2,7 +2,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { callableRequest } from '../../test/request'
 import type { KeySummary } from '@adventure/shared'
 import { setKeyLookup } from '../byok/store'
-import { ALLOWLIST_CACHE_TTL_MS, accessOf, allowlistMode, identityOf, isListed, requirePlayer, setAllowlistLookup } from './allowlist'
+import {
+  ALLOWLIST_CACHE_TTL_MS,
+  accessOf,
+  allowlistMode,
+  entryAdmits,
+  identityOf,
+  isListed,
+  parseEntry,
+  requireAdmin,
+  requireMember,
+  requirePlayer,
+  setAllowlistLookup,
+} from './allowlist'
 
 const NOW = 1_800_000_000_000
 const PROD = {}
@@ -12,10 +24,18 @@ const keys = new Map<string, KeySummary>()
 const keyLookup = vi.fn<(uid: string) => Promise<KeySummary | null>>(async (uid) => keys.get(uid) ?? null)
 const summary = (status: KeySummary['status']): KeySummary => ({ last4: 'abcd', addedAtMs: NOW, lastValidatedAtMs: NOW, status, problem: null })
 
-/** A fake guest list; records every lookup. */
+/** A fake guest list of owner-funded addresses; records every lookup. */
 function guestList(...emails: string[]) {
   const entries = new Set(emails)
-  const lookup = vi.fn<(id: string) => Promise<boolean>>(async (id) => entries.has(id))
+  const lookup = vi.fn<(id: string) => Promise<unknown>>(async (id) => entries.has(id))
+  setAllowlistLookup(lookup)
+  setKeyLookup(keyLookup)
+  return { entries, lookup }
+}
+
+/** M19: entries with their fields (raw document data by address). */
+function entryList(entries: Record<string, Record<string, unknown>>) {
+  const lookup = vi.fn<(id: string) => Promise<unknown>>(async (id) => entries[id] ?? null)
   setAllowlistLookup(lookup)
   setKeyLookup(keyLookup)
   return { entries, lookup }
@@ -97,7 +117,7 @@ describe('requirePlayer (the guard)', () => {
     const { lookup } = guestList('player@example.com')
     const err = await requirePlayer(callableRequest({}, 'u2', { email: 'stranger@example.com' }), deps).catch((e: unknown) => e)
     expect(err).toMatchObject({ code: 'permission-denied', details: { reason: 'not_invited', denial: 'not_invited' } })
-    expect((err as Error).message).toMatch(/invite-only.*stranger@example\.com.*not on the guest list/)
+    expect((err as Error).message).toMatch(/invite-only.*stranger@example\.com.*not been let in.*ask the owner/)
     expect(lookup).toHaveBeenCalledWith('stranger@example.com')
   })
 
@@ -163,6 +183,8 @@ describe('accessOf / isListed', () => {
       reason: null,
       via: 'allowlist',
       key: null,
+      level: 'owner',
+      admin: false,
       mode: 'enforce',
     })
     await expect(accessOf(callableRequest({}, 'u2', { email: 'stranger@example.com' }), { nowMs: NOW, env: PROD })).resolves.toMatchObject({
@@ -191,50 +213,125 @@ describe('accessOf / isListed', () => {
   })
 })
 
-describe('M18: players with their own key', () => {
-  it('admits someone not on the list who has a stored, valid key, as a key player', async () => {
-    guestList()
-    keys.set('u7', summary('valid'))
-    await expect(requirePlayer(callableRequest({}, 'u7', { email: 'keyed@example.com' }), { nowMs: NOW, env: PROD })).resolves.toEqual({
-      uid: 'u7',
-      email: 'keyed@example.com',
-      via: 'key',
-    })
+describe('M19: approved people play on their own key; nobody else gets in with a key', () => {
+  const ok = { nowMs: NOW, env: PROD }
+
+  it('reads an entry the way the rules do, failing closed on anything unexpected', () => {
+    expect(parseEntry({})).toEqual({ funding: 'owner', uid: null, admin: false })
+    expect(parseEntry({ note: 'from the script', addedAtMs: 1 })).toEqual({ funding: 'owner', uid: null, admin: false })
+    expect(parseEntry({ funding: 'owner', admin: true })).toEqual({ funding: 'owner', uid: null, admin: true })
+    expect(parseEntry({ funding: 'own', uid: 'u1' })).toEqual({ funding: 'own', uid: 'u1', admin: false })
+    expect(parseEntry({ uid: null })).toEqual({ funding: 'owner', uid: null, admin: false })
+    expect(parseEntry({ admin: 'true' })).toMatchObject({ admin: false })
+    // Unknown funding, a null funding or a non-string uid admit nobody.
+    expect(parseEntry({ funding: 'onw' })).toBeNull()
+    expect(parseEntry({ funding: null })).toBeNull()
+    expect(parseEntry({ uid: 42 })).toBeNull()
+    expect(parseEntry({ uid: '' })).toBeNull()
+    expect(parseEntry(null)).toBeNull()
+    expect(parseEntry(undefined)).toBeNull()
+    expect(entryAdmits(parseEntry({ uid: 'u1' }), 'u1')).toBe(true)
+    expect(entryAdmits(parseEntry({ uid: 'u1' }), 'u2')).toBe(false)
+    expect(entryAdmits(parseEntry({}), 'anyone')).toBe(true)
   })
 
-  it('refuses a key that Google refused (key_invalid) and no key at all (not_invited)', async () => {
-    guestList()
-    keys.set('u7', summary('invalid'))
-    await expect(requirePlayer(callableRequest({}, 'u7', { email: 'keyed@example.com' }), { nowMs: NOW, env: PROD })).rejects.toMatchObject({
+  it('admits an approved person with a stored, valid key, as a key player', async () => {
+    entryList({ 'keyed@example.com': { funding: 'own', uid: 'u7' } })
+    keys.set('u7', summary('valid'))
+    await expect(requirePlayer(callableRequest({}, 'u7', { email: 'keyed@example.com' }), ok)).resolves.toEqual({ uid: 'u7', email: 'keyed@example.com', via: 'key' })
+  })
+
+  it('an approved person without a key is told to add one (key_needed); a refused key is key_invalid', async () => {
+    entryList({ 'keyed@example.com': { funding: 'own', uid: 'u7' } })
+    await expect(requirePlayer(callableRequest({}, 'u7', { email: 'keyed@example.com' }), ok)).rejects.toMatchObject({
       code: 'permission-denied',
-      details: { reason: 'not_invited', denial: 'key_invalid' },
+      details: { reason: 'not_invited', denial: 'key_needed' },
     })
-    await expect(requirePlayer(callableRequest({}, 'u8', { email: 'nobody@example.com' }), { nowMs: NOW, env: PROD })).rejects.toMatchObject({
-      details: { reason: 'not_invited', denial: 'not_invited' },
-    })
+    keys.set('u7', summary('invalid'))
+    await expect(requirePlayer(callableRequest({}, 'u7', { email: 'keyed@example.com' }), ok)).rejects.toMatchObject({ details: { denial: 'key_invalid' } })
   })
 
-  it('a key never stands in for a verified Google identity', async () => {
-    guestList()
-    keys.set('u7', summary('valid'))
-    await expect(requirePlayer(callableRequest({}, 'u7', { email: 'keyed@example.com', email_verified: false }), { nowMs: NOW, env: PROD })).rejects.toMatchObject({
-      details: { denial: 'email_unverified' },
-    })
+  it('a key alone lets nobody in (M18 let strangers in with a key; M19 does not), and is not even looked at', async () => {
+    entryList({})
+    keys.set('u8', summary('valid'))
+    await expect(requirePlayer(callableRequest({}, 'u8', { email: 'stranger@example.com' }), ok)).rejects.toMatchObject({ details: { denial: 'not_invited' } })
+    await expect(accessOf(callableRequest({}, 'u8', { email: 'stranger@example.com' }), { ...ok, withKey: true })).resolves.toMatchObject({ level: 'none', key: null })
     expect(keyLookup).not.toHaveBeenCalled()
   })
 
-  it('a listed player with a stored key is a guest-list player (the owner key pays; their key is unused)', async () => {
+  it('an approval is tied to the account that asked: another account with the same address gets nothing', async () => {
+    entryList({ 'friend@example.com': { funding: 'owner', uid: 'u-friend' } })
+    await expect(requirePlayer(callableRequest({}, 'u-friend', { email: 'friend@example.com' }), ok)).resolves.toMatchObject({ via: 'allowlist' })
+    await expect(requirePlayer(callableRequest({}, 'u-other', { email: 'friend@example.com' }), ok)).rejects.toMatchObject({ details: { denial: 'not_invited' } })
+    await expect(requireMember(callableRequest({}, 'u-other', { email: 'friend@example.com' }), ok)).rejects.toMatchObject({ details: { denial: 'not_invited' } })
+  })
+
+  it('an entry with a funding value nobody understands admits nobody', async () => {
+    entryList({ 'typo@example.com': { funding: 'mine' } })
+    await expect(requirePlayer(callableRequest({}, 'u1', { email: 'typo@example.com' }), ok)).rejects.toMatchObject({ details: { denial: 'not_invited' } })
+  })
+
+  it('owner-funded with a stored key: the owner key pays (their key is unused), and no key read unless asked', async () => {
     guestList('both@example.com')
     keys.set('u9', summary('valid'))
-    await expect(requirePlayer(callableRequest({}, 'u9', { email: 'both@example.com' }), { nowMs: NOW, env: PROD })).resolves.toMatchObject({ via: 'allowlist' })
+    await expect(requirePlayer(callableRequest({}, 'u9', { email: 'both@example.com' }), ok)).resolves.toMatchObject({ via: 'allowlist' })
+    expect(keyLookup).not.toHaveBeenCalled()
+  })
+
+  it('a cached copy is never trusted to refuse: switched to the owner key, they get in at once', async () => {
+    const { entries, lookup } = entryList({ 'sw@example.com': { funding: 'own', uid: 'u5' } })
+    keys.set('u5', summary('valid'))
+    const req = callableRequest({}, 'u5', { email: 'sw@example.com' })
+    await expect(requirePlayer(req, ok)).resolves.toMatchObject({ via: 'key' })
+    // They remove their key and the admin switches them to the owner's key in the same minute.
+    keys.delete('u5')
+    entries['sw@example.com'] = { funding: 'owner', uid: 'u5' }
+    await expect(requirePlayer(req, { ...ok, nowMs: NOW + 1 })).resolves.toMatchObject({ via: 'allowlist' })
+    expect(lookup).toHaveBeenCalledTimes(2)
   })
 
   it('key access is never cached: a removed key locks the player out on the next call', async () => {
-    guestList()
+    entryList({ 'keyed@example.com': { funding: 'own', uid: 'u7' } })
     keys.set('u7', summary('valid'))
     const req = callableRequest({}, 'u7', { email: 'keyed@example.com' })
-    await expect(requirePlayer(req, { nowMs: NOW, env: PROD })).resolves.toMatchObject({ via: 'key' })
+    await expect(requirePlayer(req, ok)).resolves.toMatchObject({ via: 'key' })
     keys.delete('u7')
-    await expect(requirePlayer(req, { nowMs: NOW + 1, env: PROD })).rejects.toMatchObject({ details: { reason: 'not_invited' } })
+    await expect(requirePlayer(req, { ...ok, nowMs: NOW + 1 })).rejects.toMatchObject({ details: { denial: 'key_needed' } })
+  })
+
+  it('requireMember: owner-funded and approved (with or without a key) pass; nobody else, and never an unverified sign-in', async () => {
+    entryList({ 'a@example.com': {}, 'b@example.com': { funding: 'own', uid: 'ub' } })
+    await expect(requireMember(callableRequest({}, 'ua', { email: 'a@example.com' }), ok)).resolves.toMatchObject({ level: 'owner' })
+    await expect(requireMember(callableRequest({}, 'ub', { email: 'b@example.com' }), ok)).resolves.toMatchObject({ level: 'approved' })
+    await expect(requireMember(callableRequest({}, 'uc', { email: 'c@example.com' }), ok)).rejects.toMatchObject({ details: { denial: 'not_invited' } })
+    await expect(requireMember(callableRequest({}, 'ua', { email: 'a@example.com', email_verified: false }), ok)).rejects.toMatchObject({ details: { denial: 'email_unverified' } })
+  })
+
+  it('requireAdmin: only an admin entry for this account, read on every call (no cache, not even in the emulator bypass)', async () => {
+    const { entries, lookup } = entryList({ 'boss@example.com': { admin: true }, 'p@example.com': {}, 'tied@example.com': { admin: true, uid: 'u-tied' } })
+    const boss = callableRequest({}, 'u-boss', { email: 'Boss@example.com' })
+    await expect(requireAdmin(boss)).resolves.toEqual({ uid: 'u-boss', email: 'boss@example.com' })
+    await expect(requireAdmin(callableRequest({}, 'u-p', { email: 'p@example.com' }))).rejects.toMatchObject({ code: 'permission-denied', details: { reason: 'not_admin' } })
+    await expect(requireAdmin(callableRequest({}, 'u-x', { email: 'tied@example.com' }))).rejects.toMatchObject({ details: { reason: 'not_admin' } })
+    await expect(requireAdmin(callableRequest({}, 'u-boss', { email: 'boss@example.com', email_verified: false }))).rejects.toMatchObject({ details: { reason: 'not_admin' } })
+    await expect(requireAdmin(callableRequest({}))).rejects.toMatchObject({ code: 'unauthenticated' })
+    entries['boss@example.com'] = {}
+    await expect(requireAdmin(boss)).rejects.toMatchObject({ details: { reason: 'not_admin' } })
+    const before = lookup.mock.calls.length
+    const saved = process.env.FUNCTIONS_EMULATOR
+    process.env.FUNCTIONS_EMULATOR = 'true'
+    try {
+      await expect(requireAdmin(boss)).rejects.toMatchObject({ details: { reason: 'not_admin' } })
+    } finally {
+      if (saved === undefined) delete process.env.FUNCTIONS_EMULATOR
+      else process.env.FUNCTIONS_EMULATOR = saved
+    }
+    expect(lookup.mock.calls.length).toBe(before + 1)
+  })
+
+  it('isListed answers for an account when given one', async () => {
+    entryList({ 'friend@example.com': { uid: 'u-friend' } })
+    await expect(isListed('friend@example.com', NOW, PROD, 'u-friend')).resolves.toBe(true)
+    await expect(isListed('friend@example.com', NOW, PROD, 'u-other')).resolves.toBe(false)
   })
 })

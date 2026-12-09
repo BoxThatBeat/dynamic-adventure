@@ -1,4 +1,4 @@
-import type { GetAccessResponse, KeySummary, SetGeminiKeyResponse } from '@adventure/shared'
+import type { GetAccessResponse, KeySummary, RequestAccessResponse, SetGeminiKeyResponse } from '@adventure/shared'
 import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -9,14 +9,18 @@ import { KeyGroup } from '../settings/KeyGroup'
 
 const setGeminiKey = vi.fn<(key: string) => Promise<SetGeminiKeyResponse>>()
 const removeGeminiKey = vi.fn<() => Promise<{ ok: true; removed: boolean }>>(async () => ({ ok: true as const, removed: true }))
+const requestAccess = vi.fn<(note: string) => Promise<RequestAccessResponse>>()
 vi.mock('../api', () => ({
   getAccess: vi.fn<() => Promise<never>>(() => Promise.reject(new Error('the real callable is not used in these tests'))),
   setGeminiKey: (key: string) => setGeminiKey(key),
   removeGeminiKey: () => removeGeminiKey(),
+  requestAccess: (note: string) => requestAccess(note),
 }))
 
 const ALLOWED: GetAccessResponse = { allowed: true, email: 'ada@example.com', reason: null }
-const DENIED: GetAccessResponse = { allowed: false, email: 'ada@example.com', reason: 'not_invited' }
+const DENIED: GetAccessResponse = { allowed: false, email: 'ada@example.com', reason: 'not_invited', level: 'none', request: null }
+/** M19: approved by the admin to play on their own key, none stored yet. */
+const NEEDS_KEY: GetAccessResponse = { allowed: false, email: 'ada@example.com', reason: 'key_needed', level: 'approved', via: null, key: null }
 const notInvitedError = (denial = 'not_invited') => Object.assign(new Error('This game is invite-only.'), { code: 'functions/permission-denied', details: { reason: 'not_invited', denial } })
 
 function gate(check: () => Promise<GetAccessResponse>, overrides = {}) {
@@ -38,11 +42,12 @@ describe('AccessGate (guest list)', () => {
     expect(check).toHaveBeenCalledOnce()
   })
 
-  it('shows the key screen (and never the game) to a stranger, with the account and the ways out', async () => {
+  it('shows the request screen (and never the game, nor the key field) to a stranger, with the account and the ways out', async () => {
     const { state } = gate(async () => DENIED)
-    expect(await screen.findByRole('heading', { name: 'Play with your own Gemini key' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Ask to play' })).toBeInTheDocument()
     expect(screen.getByTestId('not-invited-email')).toHaveTextContent('ada@example.com')
-    expect(screen.getByText(/isn’t on the guest list/)).toBeInTheDocument()
+    expect(screen.getByText(/invite-only/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Your Gemini API key')).not.toBeInTheDocument()
     expect(screen.queryByText('the game')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Sign in with a different account' }))
     expect(state.signIn).toHaveBeenCalledOnce()
@@ -54,7 +59,7 @@ describe('AccessGate (guest list)', () => {
     const check = vi.fn<() => Promise<GetAccessResponse>>(async () => DENIED)
     gate(check)
     await userEvent.click(await screen.findByRole('button', { name: 'Check again' }))
-    expect(await screen.findByText(/Still not on the list/)).toBeInTheDocument()
+    expect(await screen.findByText(/Still not let in/)).toBeInTheDocument()
     expect(check).toHaveBeenCalledTimes(2)
     check.mockResolvedValueOnce(ALLOWED)
     await userEvent.click(screen.getByRole('button', { name: 'Check again' }))
@@ -67,17 +72,33 @@ describe('AccessGate (guest list)', () => {
     expect(await screen.findByText(/hasn’t verified/)).toBeInTheDocument()
   })
 
-  it('a not_invited refusal from any callable mid-session swaps the game for the key screen', async () => {
-    gate(async () => ALLOWED)
+  it('a not_invited refusal from any callable mid-session (revoked) swaps the game for the request screen, then asks for the details', async () => {
+    const check = vi.fn<() => Promise<GetAccessResponse>>(async () => ALLOWED)
+    gate(check)
     expect(await screen.findByText('the game')).toBeInTheDocument()
+    const revoked = { status: 'revoked' as const, createdAtMs: Date.UTC(2026, 11, 1), decidedAtMs: Date.UTC(2026, 11, 9), retryAtMs: Date.now() + 86_400_000 * 6 }
+    check.mockResolvedValue({ ...DENIED, request: revoked })
     expect(reportIfNotInvited(new Error('other'))).toBe(false)
     expect(reportIfNotInvited(Object.assign(new Error('x'), { details: { reason: 'rate_limited' } }))).toBe(false)
     act(() => {
       expect(reportIfNotInvited(notInvitedError())).toBe(true)
     })
     expect(screen.queryByText('the game')).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Play with your own Gemini key' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Ask to play' })).toBeInTheDocument()
     expect(screen.getByTestId('not-invited-email')).toHaveTextContent(testUser.email!)
+    expect(await screen.findByTestId('request-status')).toHaveTextContent(/removed your access.*adventures are kept.*ask again after/)
+    expect(check).toHaveBeenCalledTimes(2)
+  })
+
+  it('a key_needed refusal mid-session (key removed elsewhere) goes to the key screen', async () => {
+    const check = vi.fn<() => Promise<GetAccessResponse>>(async () => ALLOWED)
+    gate(check)
+    expect(await screen.findByText('the game')).toBeInTheDocument()
+    check.mockResolvedValue(NEEDS_KEY)
+    act(() => {
+      expect(reportIfNotInvited(notInvitedError('key_needed'))).toBe(true)
+    })
+    expect(screen.getByRole('heading', { name: 'Play with your own Gemini key' })).toBeInTheDocument()
   })
 
   it('a failed check offers a retry and a sign-out, not the game', async () => {
@@ -95,7 +116,7 @@ describe('AccessGate (guest list)', () => {
   it('checks a different account afresh', async () => {
     const check = vi.fn<() => Promise<GetAccessResponse>>(async () => DENIED)
     const { rerender, state } = gate(check)
-    await screen.findByRole('heading', { name: 'Play with your own Gemini key' })
+    await screen.findByRole('heading', { name: 'Ask to play' })
     check.mockResolvedValue(ALLOWED)
     const { AuthContext } = await import('../auth/authContext')
     rerender(
@@ -113,9 +134,11 @@ describe('AccessGate (guest list)', () => {
 const FAKE_KEY = 'AIzaFAKE-client-test-NOTREAL-KEY-000wxyz'
 const SUMMARY: KeySummary = { last4: 'wxyz', addedAtMs: Date.UTC(2026, 11, 8), lastValidatedAtMs: Date.UTC(2026, 11, 8), status: 'valid', problem: null }
 
-describe('the key screen (M18)', () => {
+describe('the key screen (M18; M19: approved people only)', () => {
   it('a password-style field (no autocomplete, spellcheck or storage) and the guide, collapsed, titled exactly "How to create a key"', async () => {
-    gate(async () => DENIED)
+    gate(async () => NEEDS_KEY)
+    expect(await screen.findByRole('heading', { name: 'Play with your own Gemini key' })).toBeInTheDocument()
+    expect(screen.getByText(/approved to play with your own Gemini key/)).toBeInTheDocument()
     const field = await screen.findByLabelText('Your Gemini API key')
     expect(field).toHaveAttribute('type', 'password')
     expect(field).toHaveAttribute('autocomplete', 'off')
@@ -134,7 +157,7 @@ describe('the key screen (M18)', () => {
   })
 
   it('submitting empties the field at once, keeps nothing in storage, and a saved key lets the player in', async () => {
-    const check = vi.fn<() => Promise<GetAccessResponse>>(async () => DENIED)
+    const check = vi.fn<() => Promise<GetAccessResponse>>(async () => NEEDS_KEY)
     gate(check)
     const field = (await screen.findByLabelText('Your Gemini API key')) as HTMLInputElement
     let release!: (r: SetGeminiKeyResponse) => void
@@ -152,7 +175,7 @@ describe('the key screen (M18)', () => {
   })
 
   it('shows the server’s reason when the key is refused, and checks the format before asking', async () => {
-    gate(async () => DENIED)
+    gate(async () => NEEDS_KEY)
     const field = (await screen.findByLabelText('Your Gemini API key')) as HTMLInputElement
     setGeminiKey.mockClear()
     await userEvent.type(field, 'short')
@@ -185,7 +208,7 @@ describe('Settings, your Gemini key (M18)', () => {
     expect(screen.getByRole('button', { name: 'Replace' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
     expect(removeGeminiKey).not.toHaveBeenCalled()
-    check.mockResolvedValue({ ...DENIED, via: null, key: null })
+    check.mockResolvedValue(NEEDS_KEY)
     await userEvent.click(screen.getByRole('button', { name: 'Remove key' }))
     expect(removeGeminiKey).toHaveBeenCalledOnce()
     expect(await screen.findByRole('heading', { name: 'Play with your own Gemini key' })).toBeInTheDocument()
@@ -211,5 +234,51 @@ describe('Settings, your Gemini key (M18)', () => {
       { user: testUser },
     )
     expect(await screen.findByText(/the game’s own key is used and this one is not/)).toBeInTheDocument()
+  })
+})
+
+describe('the request screen (M19)', () => {
+  it('sends an optional note (length-capped) and then shows a lasting "Request sent"', async () => {
+    const check = vi.fn<() => Promise<GetAccessResponse>>(async () => DENIED)
+    gate(check)
+    const note = (await screen.findByLabelText(/A note for the owner/)) as HTMLTextAreaElement
+    expect(note).toHaveAttribute('maxlength', '300')
+    const sent = { status: 'pending' as const, createdAtMs: Date.UTC(2026, 11, 9), decidedAtMs: null, retryAtMs: null }
+    requestAccess.mockResolvedValueOnce({ admitted: false, request: sent })
+    await userEvent.type(note, 'Ada from book club')
+    await userEvent.click(screen.getByRole('button', { name: 'Request access' }))
+    expect(requestAccess).toHaveBeenCalledWith('Ada from book club')
+    expect(await screen.findByRole('heading', { name: 'Request sent' })).toBeInTheDocument()
+    expect(screen.getByTestId('request-status')).toHaveTextContent(/Request sent — you’ll get in once it’s approved/)
+    expect(screen.queryByRole('button', { name: 'Request access' })).not.toBeInTheDocument()
+    // A reload asks the server, which still has it.
+    check.mockResolvedValue({ ...DENIED, request: sent })
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByText(/Not approved yet/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Request sent' })).toBeInTheDocument()
+  })
+
+  it('declined: says so, and offers a new request only after the cool-off', async () => {
+    const declined = { status: 'declined' as const, createdAtMs: Date.UTC(2026, 11, 1), decidedAtMs: Date.UTC(2026, 11, 2), retryAtMs: Date.now() + 86_400_000 }
+    gate(async () => ({ ...DENIED, request: declined }))
+    expect(await screen.findByTestId('request-status')).toHaveTextContent(/Your request was declined\. You can ask again after/)
+    expect(screen.queryByRole('button', { name: 'Request access' })).not.toBeInTheDocument()
+  })
+
+  it('declined long enough ago: may ask again; a full list says try again later', async () => {
+    const declined = { status: 'declined' as const, createdAtMs: 1, decidedAtMs: 2, retryAtMs: Date.now() - 1000 }
+    gate(async () => ({ ...DENIED, request: declined }))
+    expect(await screen.findByText(/You can ask again\./)).toBeInTheDocument()
+    requestAccess.mockRejectedValueOnce(Object.assign(new Error('Lots of people are asking to play right now. Try again later.'), { code: 'functions/resource-exhausted', details: { reason: 'requests_full' } }))
+    await userEvent.click(screen.getByRole('button', { name: 'Request access' }))
+    expect(await screen.findByTestId('request-problem')).toHaveTextContent(/Try again later/)
+  })
+
+  it('shows a note with markup as plain text, never as HTML', async () => {
+    requestAccess.mockResolvedValueOnce({ admitted: false, request: { status: 'pending', createdAtMs: 1, decidedAtMs: null, retryAtMs: null } })
+    gate(async () => DENIED)
+    const note = await screen.findByLabelText(/A note for the owner/)
+    await userEvent.type(note, '<b>bold</b>')
+    expect(document.querySelector('form b')).toBeNull()
   })
 })

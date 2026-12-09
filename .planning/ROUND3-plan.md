@@ -469,3 +469,53 @@ exact error texts Google returns for revoked / unbilled / free-tier keys (classi
 table plus the free-tier text seen live on 2026-12-06), and whether AQ.-style keys pass the format check (no official
 format). The deploy itself (secret mount, invoker bindings). The AI Studio UI labels in the guide are the docs' own;
 the UI was not clicked through.
+
+### M19 handoff (2026-12-09)
+
+Built by the build agent; tested against MockGemini and the emulators only (no real Gemini call, no deploy, nothing run
+against the live project).
+
+**What was built.** Three access levels with `allowlist/{email}` as the one source of truth: `funding` absent/`'owner'`
+→ owner-funded (all live entries, unchanged), `'own'` → approved (own key only), anything else → nobody; optional `uid`
+binds a page approval to one account; `admin: true` set only by `npm run allowlist -- admin`. Server: guards
+`requirePlayer` (owner-funded, or approved with a valid key), `requireMember` (the two key callables), `requireAdmin`
+(fresh read on every call) in `functions/src/access/allowlist.ts`; new callables `requestAccess`
+(`functions/src/callables/accessRequests.ts`; `accessRequests/{uid}` + counters in `accessMeta/requests`; 20/day, 50
+pending, 7-day cool-off) and `adminListAccess`, `adminDecideRequest`, `adminSetFunding`, `adminRevokeAccess`
+(`functions/src/callables/admin.ts`); `getAccess` returns `level`, `admin`, `request`, `pendingRequests`; who pays is a
+fresh read per model call (`fundingNow` in `resolve.ts`); revoke deletes entry + keys (by uid and by address; key
+records now carry `email`) + marks the request revoked in one transaction; `ping` is guarded. Rules: `player()` =
+verified Google ∧ entry exists ∧ bound to me (if bound) ∧ (owner-funded ∨ (own-funded ∧ valid key)); `accessRequests`,
+`accessMeta` deny all. Client: `RequestScreen` (who you are, optional note ≤ 300, Request access, persistent
+sent/declined/revoked state), `KeyScreen` only for approved (`key_needed` / `key_invalid`), `AdminScreen` at `#/admin`
+(admin only; others redirected to `#/`), user-menu Admin link with a waiting-count badge. Script: `admin`, `unadmin`,
+`list` shows who pays and who is admin, `add` switches own → owner, `remove` deletes stored keys.
+
+**Callable × level**, the proof that a stranger reaches nothing costly, caps, deploy steps, decisions and deviations:
+NOTES-FOR-USER "M19". Deploy in short: `npm run allowlist -- admin <you>`; `firebase deploy`; public invoker for
+`requestaccess adminlistaccess admindeciderequest adminsetfunding adminrevokeaccess`; move a friend to their own key with
+the switch on the admin page.
+
+**Deviations:** `ping` guarded; script entries not uid-bound; allowlist self-`get` rule kept; moving a friend is one
+switch instead of remove + approve (both work); no per-user cap override; `requestAccess`/`getAccess` not rate-limited
+(caps bound the writes); revoke shares decline's 7-day cool-off; script `remove` deletes keys; pictures are paid by the
+funding at draw time; "Own key: Yes" means a valid key; emulator bypass never bypasses the admin guard; e2e fake keys
+are now random (the address is stored beside the key record, so keys built from it tripped the leak grep).
+
+**Tests.** New: `shared/src/access.test.ts` (4), `functions/src/access/requests.test.ts` (3),
+`functions/test/integration/access.int.test.ts` (15), `src/screens/AdminScreen.test.tsx` (7), `e2e/admin.spec.ts`
+(3 × 2 projects; `--repeat-each=5` with access/byok specs: 90/90). Extended: guard test (open/member/admin lists, one
+lookup and no key lookup for strangers, admin flag re-read), `allowlist.int.test.ts` (every callable with valid input as
+a stranger: refused, no writes, zero mock calls of any kind; approved-without-key reaches only the key callables; script
+admin/unadmin/list/add/remove), `byok.int.test.ts` (strangers go through request → approve; "M19: switching who pays"
+own → owner mid-call → owner → own, and owner → own without a key), rules (+4), client `access.test.tsx` (request screen,
+key screen only for approved, mid-session revoke/key_needed, +4 request-screen tests). Updated legitimately: M18
+strangers pasting a key now request and get approved first (integration, e2e); the not-invited heading is "Ask to play".
+
+**Counts (2026-12-09, this tree).** `npm run build` ok; `npm run lint` 0 warnings; `npm test`: client 522 / 57 files (was
+506 / 55), functions 378 / 33 (was 307 / 32); `test:rules` 33 (was 29); `test:integration` twice: 121 / 14 files both
+times (was 101 / 13); `test:e2e` twice: **79 passed, 5 skipped** both times (was 73 + 5; the 6 new are `admin.spec.ts` on desktop and phone).
+
+**Not verified.** The deploy (invoker bindings, rules + functions together), Auth `getUsers` lookups on the live
+project (the admin list fills names best-effort and is skipped on demo projects without the Auth emulator), and anything
+against the real Gemini API.

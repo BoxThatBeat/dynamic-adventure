@@ -29,15 +29,23 @@ save uses. The new-adventure screen has an art-style dropdown ("Default" changes
 are written by the storyteller in a dedicated call; the stock foes and pedlars are gone. Deploy note: the two triggers
 moved to new paths. Details: section "M17" at the end.
 
+**M18** (2026-12-08, not deployed): players can bring their own Gemini key. **M19** (2026-12-09, not deployed): the
+game is invite-only again, now with an in-app **admin page**. Strangers can only send an access request; you approve
+them on the admin page to play on **their own key** (the default) or **on your key**, switch either way later, or
+revoke. Your existing allowlist entries keep working unchanged (owner-funded). Deploy steps (set yourself admin, the
+five new callables, moving a friend to their own key): section "M19" at the end.
+
 Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm run test:integration` and (since
 2026-12-06) `npm run test:e2e`, a Playwright browser suite of the whole app on the emulators (README "Browser end-to-end
 tests").
 
-**The game is invite-only (since 2026-12-06).** Only Google accounts on the guest list can play: Firestore collection
-`allowlist`, one document per person whose **id is their email address in lower case** (e.g. `player@example.com`; the
-document can be empty, optional `note`). Add people in the console or with
-`npm run allowlist -- add player@example.com --project dynamic-adventure` (also `remove`, `list`). Strangers who sign in
-see a "You're not on the guest list" screen and cannot call anything that costs money. This is the only protection
+**The game is invite-only (since 2026-12-06; M19 added requests and the admin page).** Only Google accounts on the guest
+list can play: Firestore collection `allowlist`, one document per person whose **id is their email address in lower
+case** (e.g. `player@example.com`; the document can be empty, optional `note`; M19 adds `funding`, `uid`, `admin`). An
+empty entry means "plays on your key". Add people in the console, with
+`npm run allowlist -- add player@example.com --project dynamic-adventure` (also `remove`, `list`, `admin`, `unadmin`),
+or approve their request on the admin page. Strangers who sign in see the "Ask to play" screen and cannot call anything
+that costs money. This is the only protection
 against strangers: there is no global budget, and the per-player daily caps apply to each invited player. Details:
 README "Access control (guest list)".
 
@@ -1466,3 +1474,154 @@ exact AI Studio clicks to delete a key (the guide uses the Cloud console Credent
   failure cap). It holds no key material.
 - The not-invited screen is kept for sign-ins that can't be matched safely (no email, unverified, not Google); they
   cannot add a key either (`setGeminiKey` needs a verified Google sign-in).
+
+## M19 — Access requests and the admin page (2026-12-09, not deployed)
+
+M18 let anyone with a Google account paste a key and play. Now only you decide who plays, and on whose key:
+
+| Level | Who | Gemini key used | How |
+|---|---|---|---|
+| **Owner-funded** | your guest list (today: you and your two friends) | yours | `npm run allowlist -- add`, or "Plays on my key (I pay)" on the admin page |
+| **Approved** | people you approve on the admin page | **only their own** | they ask on the request screen, you approve |
+| **Everyone else** | any Google account | none | may send one access request, nothing more |
+
+### What you must do at deploy, in order
+
+1. Nothing about M18 changes: if `BYOK_ENCRYPTION_KEY` is not set yet, set it first (section "M18").
+2. Make yourself admin (before or after the deploy; harmless to the old code, which ignores the field):
+   ```sh
+   gcloud auth application-default login
+   npm run allowlist -- admin you@example.com --project dynamic-adventure
+   npm run allowlist -- list --project dynamic-adventure    # shows "your key  [ADMIN]" next to you
+   ```
+3. `npm run build && npm test && npm run test:rules`, then `firebase deploy` (rules and functions must go together:
+   the new rules' `player()` reads the new `funding` field, but an entry without it is owner-funded, so old entries work
+   with both).
+4. New callables needing the **public invoker** binding (if "Request access" or the admin page fails with an HTML 403):
+   ```sh
+   for s in requestaccess adminlistaccess admindeciderequest adminsetfunding adminrevokeaccess; do gcloud run services add-iam-policy-binding $s --region northamerica-northeast1 --member=allUsers --role=roles/run.invoker; done
+   ```
+   None of them mounts `GEMINI_API_KEY` or `BYOK_ENCRYPTION_KEY`. Nothing else is added or removed (`ping` is unchanged
+   as a service; it is now guarded, see deviations).
+5. **Move a friend from your key to their own**: open the app, user menu > **Admin**, find them under "People with
+   access", press **"Plays on their own key"**. That is one field on their entry; nothing else changes. They see the key
+   screen on their next call (within about a minute; their very next model call is already not on your key), add their
+   key, and play on. Their adventures stay. (The plan's longer way also works: `npm run allowlist -- remove friend@…`,
+   they press "Request access", you approve with their own key. That one also deletes any key they had stored.)
+6. Smoke test: sign in with an account that is not on the list: "Ask to play" only; send a request; your Admin link
+   shows a badge 1; approve with their own key; they press "Check again" and see the key screen; revoke them.
+
+No data migration: every existing entry has no `funding` field and stays owner-funded; nothing is renamed or moved.
+
+### Data model (and why)
+
+- **`allowlist/{lower-cased email}`** stays the one source of truth for a person's access (the plan asked for one, and
+  the live entries had to keep working untouched):
+  - `funding`: absent or `'owner'` → owner-funded; `'own'` → approved, plays on their own key only; any other value
+    admits nobody (fails closed).
+  - `uid` (optional): written by every approval from the admin page. When present, only that Firebase account is
+    admitted, so if an address ever belongs to a different account (address recycled, account deleted and recreated),
+    the new account does not inherit the approval. Script and console entries have no `uid` and match the verified
+    address alone (as before); that keeps your own entry working whatever happens to your account's uid.
+  - `admin: true`: the admin page. Only the script writes it.
+  - `name`, `approvedAtMs`, `approvedBy`, `addedAtMs`, `note`, `fundingChangedAtMs`, `fundingChangedBy`: for you.
+  - Why one doc: the rules `player()` stays cheap (one `get` of the entry, plus `byokKeys/{uid}` only for own-key
+    players: at most two reads), and switching funding is a single-field write: atomic by construction.
+- **`accessRequests/{uid}`** (server-only): `uid`, `email`, `name`, `note`, `status` (`pending` | `approved` |
+  `declined` | `revoked`), `createdAtMs`, `updatedAtMs`, `decidedAtMs`, `decidedBy`. One per account, so "one open request
+  per account" is the document id.
+- **`accessMeta/requests`** (server-only): `day`, `createdToday`, `pending`: the counters for the caps, updated in the
+  same transaction as the request. The admin page's list re-counts and fixes `pending` if it drifted (e.g. a request
+  deleted by hand).
+- **`byokKeys/{uid}`** gains `email` (the address it was stored for), so revoking a script entry that has no `uid` can
+  still find and delete the key.
+
+### Every callable and trigger, and who can reach it
+
+"Stranger" = signed in with Google but no entry (or an entry bound to another uid). "Approved, no key" = `funding: 'own'`
+without a valid stored key.
+
+| Function | Guard | Stranger | Approved, no key | Approved + key | Owner-funded | Admin |
+|---|---|---|---|---|---|---|
+| `getAccess` | open (signed in) | yes (reads only) | yes | yes | yes | yes (+ pending count) |
+| `requestAccess` | open (verified Google) | yes (capped) | answers "admitted" | answers "admitted" | answers "admitted" | answers "admitted" |
+| `setGeminiKey`, `removeGeminiKey` | `requireMember` | **no** | yes | yes | yes | yes |
+| `ping`, `createAdventure`, `renameAdventure`, `deleteAdventure`, `takeTurn`, `playerAction`, `ensureOrientation`, `retryAsset`, `craftItems`, `speakLine`, `updateSettings`, `getAllowances`, `getStorybook` | `requirePlayer` | **no** | **no** (`key_needed`) | yes (their key) | yes (your key) | as their own level |
+| `adminListAccess`, `adminDecideRequest`, `adminSetFunding`, `adminRevokeAccess` | `requireAdmin` (fresh read every call) | **no** | **no** | **no** | **no** | yes |
+| `generateAsset`, `generateTheme` (triggers) | none needed (docs only written by guarded callables); pay via `geminiForOwner` | — | refused (no key) | their key | your key | — |
+
+An admin is just an entry with `admin: true`; `npm run allowlist -- admin` makes it owner-funded if it did not exist.
+
+### How it was proven that a stranger reaches nothing costly
+
+- `functions/src/callables/guard.test.ts` (unit): every exported callable except the two open ones refuses a stranger
+  after exactly one entry lookup and **no** key lookup; the list of open / member / admin callables is pinned, so a new
+  export lands in "player" unless someone changes the test.
+- `functions/test/integration/allowlist.int.test.ts` (emulator, enforcement on): walks **every** callable in `CALLABLES`
+  (asserting the guarded count is `CALLABLES − 2`) with *valid* input as a stranger: each is refused, the whole Firestore
+  emulator is unchanged afterwards, and the mock records **zero** model calls of every kind (text, image, TTS, music,
+  model list). Also: a stranger holding a valid key record (copied in by hand) is still refused, and an approved user
+  without a key reaches only the two key callables.
+- `e2e/access.spec.ts`: a stranger in a real browser calls only `getAccess`, opens no Firestore listener, gets no
+  `users/{uid}` doc. `e2e/admin.spec.ts`: a non-admin on `#/admin` gets the saves screen and no admin call is made.
+- Rules tests: a stranger, an own-key user without a key, and an entry bound to another uid cannot read; nobody can
+  read or write `accessRequests` / `accessMeta`.
+
+### Caps (`functions/src/config/limits.ts`)
+
+- `DAILY_ACCESS_REQUESTS` = 20 new requests per UTC day, for everyone together.
+- `MAX_PENDING_ACCESS_REQUESTS` = 50 waiting at once.
+- `ACCESS_REQUEST_COOLOFF_MS` = 7 days before asking again after a decline or a revoke.
+- Note: at most 300 characters after cleaning (control and invisible characters removed, line breaks kept, spaces
+  collapsed); the server refuses input over 2000 characters. Name: 80 characters.
+- `ADMIN_LIST_MAX_REQUESTS` = 100 (oldest first), `ADMIN_LIST_MAX_PEOPLE` = 200; the page says when it is cut.
+- When the caps are hit, the requester sees "Lots of people are asking to play right now. Try again later."
+
+### How the effects work
+
+- **Cache**: a warm instance caches a positive entry for 60 s (as before) for *admission* only. A cached copy is never
+  used to refuse: it is re-read first. `getAccess` always reads fresh.
+- **Who pays** is decided by a fresh read of the entry for every model call (`fundingNow` in `resolve.ts`), so a funding
+  switch takes effect on the very next model call, in both directions. A call already in flight keeps the provider it
+  started with: switching someone *to* their own key never bills you for a request already sent on theirs, and the
+  reverse (their in-flight call on your key) can finish on yours. Proven in `byok.int.test.ts` "M19: switching who
+  pays": own → owner in the middle of a turn (that turn stays on their key), the next turn and pictures on yours, then
+  back to own; and owner → own with no key stored gives `key_needed` and no model call at all.
+- **Revoke**: one transaction deletes the entry, every key stored for that uid or address, and marks their request
+  `revoked`. Client reads stop at once (rules); callables within 60 s on a warm instance; model calls at once (the
+  fresh funding read finds no entry). Their adventures stay.
+- **Approve**: writes the entry (`funding`, `uid`, `name`, dates, who). If they already have an entry (e.g. you added
+  them with the script meanwhile) it answers "already a member" and changes nothing; an entry bound to another account is
+  refused.
+- **Protections**: the page cannot change or revoke your own entry or any admin's (the callables refuse too); un-admin
+  takes effect on the next admin call (never cached).
+
+### Decisions
+
+- **Script entries are not uid-bound**, page approvals are. Binding script entries would need the uid at the time you
+  add someone (who may never have signed in), and would lock you out if your account were recreated.
+- **Approve defaults to their own key**; "Approve on my key" asks first and names the cost (up to about $5 a day per
+  person at the daily caps, roughly $3 per long adventure).
+- **Background pictures and themes are paid by whoever funds the person when the picture is drawn**, not when the turn
+  that asked for it was taken. Usually the same; after a switch, at most the few pictures of one turn fall on the new
+  side.
+- **The admin page shows today's use** (turns, pictures, voice lines, themes) from the existing `users/{uid}` counters:
+  free to read. "Own key: Yes" means a *valid* stored key.
+- **Revoke and decline share the 7-day cool-off.** Revoked people see "The owner has removed your access. Your
+  adventures are kept…".
+- **The script's `remove` now also deletes any stored key**, as revoke does.
+
+### Deviations
+
+- **`ping` is now guarded** (`requirePlayer`): the plan says an unapproved user may call only `getAccess` and
+  `requestAccess`. It was an open health check that did no work; the client never calls it during play.
+- **The allowlist self-`get` rule is kept** (a signed-in user may read their own entry); `player()` needs it and it
+  reveals only their own funding/admin flag.
+- **Moving a friend to own-key** is one switch on the admin page instead of "remove from allowlist, approve" (which
+  still works). The plan described the long way; the switch is the same state change without the round trip.
+- **No per-user daily cap override** (the plan called it optional): the caps are global constants and an override
+  would touch every quota path. If you want it later, the entry is the place for it.
+- **`requestAccess` and `getAccess` have no rate limit**: each costs a couple of Firestore reads; the request caps bound
+  writes. App Check (not built) would be the next step if strangers ever hammered them.
+- **Emulator bypass** (local play without enforcement) still admits everyone to the player callables, but never to the
+  admin callables: run `npm run allowlist -- admin` against the emulator to see the page locally.

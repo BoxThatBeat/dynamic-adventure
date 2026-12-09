@@ -1,11 +1,11 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setAllowlistLookup } from '../access/allowlist'
 import { MockGemini } from './mock'
 import { MockApiError } from './mockKeys'
-import { checkPlayerKey, geminiForOwner, geminiForPlayer, keyProblemOf, setGeminiProvider, setGeminiTransport, setUidIdentityLookup, type Credential } from './resolve'
+import { KeyProblemError, checkPlayerKey, geminiForOwner, geminiForPlayer, keyProblemOf, setGeminiProvider, setGeminiTransport, setUidIdentityLookup, type Credential } from './resolve'
 import { GeminiError, type GeminiProvider } from './types'
 
 const SRC = fileURLToPath(new URL('..', import.meta.url))
@@ -57,6 +57,7 @@ afterEach(() => {
 describe('resolver routing without stored keys (unit; key players are covered against the emulator)', () => {
   it('a guest-list player is served on the owner key', async () => {
     const { built } = recordingTransport()
+    setAllowlistLookup(async () => true)
     await (await geminiForPlayer({ uid: 'u', email: 'u@example.com', via: 'allowlist' })).generateText({ messages: [] })
     expect(built).toEqual([{ payer: 'owner', apiKey: OWNER_PLACEHOLDER }])
   })
@@ -67,6 +68,27 @@ describe('resolver routing without stored keys (unit; key players are covered ag
     setUidIdentityLookup(async (uid) => (uid === 'listed' ? { email: 'Listed@Example.com', emailVerified: true, google: true } : null))
     await geminiForOwner('listed')
     expect(built).toEqual([{ payer: 'owner', apiKey: OWNER_PLACEHOLDER }])
+  })
+
+  it('M19: who pays is read fresh before every call; access gone, or tied to another account, builds nothing', async () => {
+    const { built } = recordingTransport()
+    const entries: Record<string, unknown> = { 'u@example.com': { funding: 'owner', uid: 'u' } }
+    const lookup = vi.fn<(id: string) => Promise<unknown>>(async (id) => entries[id] ?? null)
+    setAllowlistLookup(lookup)
+    const player = { uid: 'u', email: 'u@example.com', via: 'allowlist' as const }
+    await geminiForPlayer(player)
+    await geminiForPlayer(player)
+    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(built).toEqual([{ payer: 'owner', apiKey: OWNER_PLACEHOLDER }, { payer: 'owner', apiKey: OWNER_PLACEHOLDER }])
+    // Revoked since the guard let them in: refused, nothing built (no call on the owner key).
+    delete entries['u@example.com']
+    await expect(geminiForPlayer(player)).rejects.toMatchObject({ code: 'permission-denied', details: { reason: 'not_invited' } })
+    // The same address, a different account: refused too.
+    entries['u@example.com'] = { funding: 'owner', uid: 'someone-else' }
+    await expect(geminiForPlayer(player)).rejects.toMatchObject({ details: { reason: 'not_invited' } })
+    setUidIdentityLookup(async () => ({ email: 'u@example.com', emailVerified: true, google: true }))
+    await expect(geminiForOwner('u')).rejects.toBeInstanceOf(KeyProblemError)
+    expect(built).toHaveLength(2)
   })
 
   it('checks a submitted key with the free list call on that key only, telling invalid from network trouble', async () => {
@@ -105,6 +127,7 @@ describe('errors leaving a provider are scrubbed and lose their raw cause', () =
       listModels: async () => ({ models: [] }),
     }
     setGeminiProvider(failing)
+    setAllowlistLookup(async () => true)
     const gemini = await geminiForPlayer({ uid: 'u', email: 'u@example.com', via: 'allowlist' })
     const err = (await gemini.generateText({ messages: [] }).catch((e: unknown) => e)) as GeminiError
     expect(err).toBeInstanceOf(GeminiError)

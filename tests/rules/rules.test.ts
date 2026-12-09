@@ -305,8 +305,9 @@ describe('firestore rules, own Gemini key (M18)', () => {
     await assertFails(setDoc(doc(eve, 'byokKeys/eve'), record('valid')))
   })
 
-  it('a player with a valid key of their own reads their own games and settings, nothing of anyone else', async () => {
+  it('an approved player (M19) with a valid key of their own reads their own games and settings, nothing of anyone else', async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'allowlist/dora@example.com'), { funding: 'own', uid: 'dora' })
       await setDoc(doc(ctx.firestore(), 'byokKeys/dora'), record('valid'))
       await setDoc(doc(ctx.firestore(), 'adventures/d1'), { ownerUid: 'dora' })
       await setDoc(doc(ctx.firestore(), 'adventures/d1/turns/1'), { n: 1 })
@@ -328,6 +329,7 @@ describe('firestore rules, own Gemini key (M18)', () => {
 
   it('a key Google refused (status invalid), or a removed key, takes read access away at once', async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'allowlist/finn@example.com'), { funding: 'own', uid: 'finn' })
       await setDoc(doc(ctx.firestore(), 'byokKeys/finn'), record('valid'))
       await setDoc(doc(ctx.firestore(), 'adventures/f1'), { ownerUid: 'finn' })
     })
@@ -339,6 +341,81 @@ describe('firestore rules, own Gemini key (M18)', () => {
     await assertSucceeds(getDoc(doc(finn, 'adventures/f1')))
     await env.withSecurityRulesDisabled((ctx) => deleteDoc(doc(ctx.firestore(), 'byokKeys/finn')))
     await assertFails(getDoc(doc(finn, 'adventures/f1')))
+  })
+})
+
+describe('firestore rules, access requests and approvals (M19)', () => {
+  const record = (status: 'valid' | 'invalid') => ({ v: 1, alg: 'aes-256-gcm', iv: 'aXY=', ct: 'Y3Q=', tag: 'dGFn', keyId: 'k1', last4: 'abcd', addedAtMs: 1, lastValidatedAtMs: 1, status, statusAtMs: 1, problem: null, problemAtMs: null })
+  const seed = (fn: (db: ReturnType<ReturnType<RulesTestEnvironment['unauthenticatedContext']>['firestore']>) => Promise<unknown>) =>
+    env.withSecurityRulesDisabled((ctx) => fn(ctx.firestore()) as Promise<void>)
+
+  it('a valid key alone no longer lets anyone read (M18 did): an approval is needed too', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'byokKeys/kim'), record('valid'))
+      await setDoc(doc(db, 'adventures/k1'), { ownerUid: 'kim' })
+      await setDoc(doc(db, 'users/kim/private/settings'), { voice: {} })
+    })
+    const kim = as('kim').firestore()
+    await assertFails(getDoc(doc(kim, 'adventures/k1')))
+    await assertFails(getDoc(doc(kim, 'users/kim/private/settings')))
+    await assertFails(getDoc(doc(kim, 'assets/h1')))
+    await seed((db) => setDoc(doc(db, 'allowlist/kim@example.com'), { funding: 'own', uid: 'kim' }))
+    await assertSucceeds(getDoc(doc(kim, 'adventures/k1')))
+  })
+
+  it('approved for their own key but no key (or a refused one): nothing; owner-funded (funding absent or owner): yes, key or not', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'allowlist/nokey@example.com'), { funding: 'own', uid: 'nokey' })
+      await setDoc(doc(db, 'adventures/n1'), { ownerUid: 'nokey' })
+      await setDoc(doc(db, 'allowlist/paid@example.com'), { funding: 'owner', uid: 'paid' })
+      await setDoc(doc(db, 'adventures/p1'), { ownerUid: 'paid' })
+    })
+    const nokey = as('nokey').firestore()
+    await assertFails(getDoc(doc(nokey, 'adventures/n1')))
+    await seed((db) => setDoc(doc(db, 'byokKeys/nokey'), record('invalid')))
+    await assertFails(getDoc(doc(nokey, 'adventures/n1')))
+    await assertSucceeds(getDoc(doc(as('paid').firestore(), 'adventures/p1')))
+    // The switch is the one field: own → owner lets them read without any key.
+    await seed((db) => setDoc(doc(db, 'allowlist/nokey@example.com'), { funding: 'owner', uid: 'nokey' }))
+    await assertSucceeds(getDoc(doc(nokey, 'adventures/n1')))
+  })
+
+  it('an entry tied to one account admits nobody else with that address; an unknown funding value admits nobody', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'allowlist/tied@example.com'), { funding: 'owner', uid: 'tied' })
+      await setDoc(doc(db, 'adventures/t1'), { ownerUid: 'tied' })
+      await setDoc(doc(db, 'adventures/t2'), { ownerUid: 'thief' })
+      await setDoc(doc(db, 'allowlist/odd@example.com'), { funding: 'mine' })
+      await setDoc(doc(db, 'adventures/o1'), { ownerUid: 'odd' })
+    })
+    await assertSucceeds(getDoc(doc(as('tied').firestore(), 'adventures/t1')))
+    const thief = as('thief', { email: 'tied@example.com' }).firestore()
+    await assertFails(getDoc(doc(thief, 'adventures/t2')))
+    await assertFails(getDocs(query(collection(thief, 'adventures'), where('ownerUid', '==', 'thief'))))
+    await assertFails(getDoc(doc(as('odd').firestore(), 'adventures/o1')))
+  })
+
+  it('requests and their counters are server-only for everyone, the sender and the admin included; nobody makes themselves admin', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'accessRequests/rae'), { uid: 'rae', email: 'rae@example.com', status: 'pending' })
+      await setDoc(doc(db, 'accessMeta/requests'), { pending: 1 })
+      await setDoc(doc(db, 'allowlist/boss@example.com'), { admin: true })
+    })
+    const contexts = [as('rae').firestore(), as('boss').firestore(), as('alice').firestore(), env.unauthenticatedContext().firestore()]
+    for (const db of contexts) {
+      for (const path of ['accessRequests/rae', 'accessMeta/requests']) {
+        await assertFails(getDoc(doc(db, path)))
+        await assertFails(setDoc(doc(db, path), { status: 'approved' }))
+        await assertFails(deleteDoc(doc(db, path)))
+      }
+      await assertFails(getDocs(collection(db, 'accessRequests')))
+      await assertFails(setDoc(doc(db, 'accessRequests/new'), { status: 'pending' }))
+    }
+    // The admin sees no one else's entry from a client either (only callables list them), and no one writes an entry.
+    await assertFails(getDocs(collection(as('boss').firestore(), 'allowlist')))
+    await assertFails(getDoc(doc(as('boss').firestore(), 'allowlist/alice@example.com')))
+    await assertFails(setDoc(doc(as('alice').firestore(), 'allowlist/alice@example.com'), { admin: true }))
+    await assertFails(setDoc(doc(as('rae').firestore(), 'allowlist/rae@example.com'), { funding: 'own', uid: 'rae' }))
   })
 })
 

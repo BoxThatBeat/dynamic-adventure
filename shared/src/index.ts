@@ -4,6 +4,7 @@
 export * from './config'
 export * from './firestore'
 export * from './api'
+export * from './access'
 export * from './byok'
 export * from './adventureDoc'
 export * from './assets'
