@@ -166,3 +166,30 @@ describe('DiceResults (M6 fight log)', () => {
     expect(screen.queryByTestId('combat-restore')).toBeNull()
   })
 })
+
+describe('StoryLog scrolling (M16)', () => {
+  it('follows the newest entry inside its own scroll box only, never scrolling the page around it', () => {
+    const intoView = vi.fn<() => void>()
+    const scrollTo = vi.fn<(opts: ScrollToOptions) => void>()
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>
+    const saved = { intoView: Element.prototype.scrollIntoView, scrollTo: Element.prototype.scrollTo }
+    Element.prototype.scrollIntoView = intoView
+    Element.prototype.scrollTo = scrollTo as unknown as typeof Element.prototype.scrollTo
+    Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => 900 })
+    Object.defineProperty(proto, 'clientHeight', { configurable: true, get: () => 300 })
+    try {
+      render(
+        <div data-log-scroll>
+          <StoryLog turns={[turnRecord(0), turnRecord(1)]} pending="go north" expanded />
+        </div>,
+      )
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 600 }))
+      expect(intoView).not.toHaveBeenCalled()
+    } finally {
+      Element.prototype.scrollIntoView = saved.intoView
+      Element.prototype.scrollTo = saved.scrollTo
+      delete proto.scrollHeight
+      delete proto.clientHeight
+    }
+  })
+})

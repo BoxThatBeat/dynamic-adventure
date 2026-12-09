@@ -60,6 +60,8 @@ export function TurnInput({
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) send(e)
     if (e.key === 'Escape') {
+      // Handled here: nothing else closes on this Escape (M16: the phone transcript).
+      if (item || addressee) e.preventDefault()
       if (item) onClearItem?.()
       else if (addressee) onClearAddressee?.()
     }

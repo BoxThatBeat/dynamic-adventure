@@ -105,7 +105,7 @@ test.describe('settings', () => {
 
     // Back in the game.
     await game.tap(page.getByTestId('settings-back'))
-    await expect(game.input).toBeVisible({ timeout: 30_000 })
+    await game.ready()
     await expect(page.locator('html')).toHaveCSS('font-size', '20px')
     await expect(page.locator('section[aria-label=Story]')).toHaveCSS('--sheet-alpha', '60%')
     await expect(page.getByTestId('progress-cue').locator('[data-tension]')).toHaveCount(0) // M11: never shown
@@ -115,12 +115,21 @@ test.describe('settings', () => {
     await expect(page.getByTestId('hotspot')).toHaveCount(3)
     await expect(page.getByTestId('hotspot').and(page.locator('[data-shown=false]'))).toHaveCount(0)
 
-    // No dice cards in the log.
-    const examined = await game.act(page.locator('[data-hotspot-id=rusty-lever]'))
+    // No dice cards in the log. (Phone: the outlined lever puts its words in the input, M16.)
+    let examined
+    if (game.phone) {
+      await game.toScene()
+      await game.tap(page.locator('[data-hotspot-id=rusty-lever]'))
+      await expect(game.input).toHaveValue('I examine the rusty lever')
+      examined = await game.act(game.sendButton)
+    } else {
+      examined = await game.act(page.locator('[data-hotspot-id=rusty-lever]'))
+    }
     await expect(examined).toContainText('I examine the rusty lever')
     await expect(examined.getByTestId('dice-result')).toHaveCount(0)
 
     // Drop at once, without "Drop it here?".
+    await game.story()
     await game.tap(game.hotbarItem('Tinderbox'))
     await game.tap(page.getByTestId('item-panel').getByRole('button', { name: 'Drop', exact: true }))
     await expect(page.getByRole('group', { name: 'Confirm drop' })).toHaveCount(0)
@@ -189,7 +198,8 @@ test.describe('settings', () => {
 
     // In the game: the engine has the volumes and the mute; the speaker button says muted.
     await game.tap(page.getByTestId('settings-back'))
-    await expect(game.input).toBeVisible({ timeout: 30_000 })
+    await game.ready()
+    await game.story()
     await expect(page.getByTestId('sound-button')).toHaveAccessibleName('Sound: muted')
     await expect.poll(() => engine(page)).toMatchObject({ master: { muted: true, volume: 0.9 }, music: 0.3, speech: 0.7 })
     // Background pause off: hiding the page does not suspend the engine.

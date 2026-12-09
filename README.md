@@ -8,7 +8,9 @@ bubbles (and, by default, out loud), named characters get their own short theme 
 did, and a finished story becomes a storybook: the storyteller retells your adventure, with a picture of every place
 you saw between its passages.
 
-- Web app: React 19 + Vite + Tailwind, phone first (portrait and landscape art), installable as a PWA.
+- Web app: React 19 + Vite + Tailwind, phone first (portrait and landscape art), installable as a PWA. On a phone the
+  scene fills the screen and a Story button slides up a full-screen transcript with the rest (M16); tablets and desktops
+  show the scene with the story sheet below or beside it.
 - Backend: Firebase Auth (Google), Firestore, Storage, Cloud Functions v2 (Node 22), Hosting.
 - Models: Gemini text (storyteller, narrator), Gemini image (pictures and edits), Gemini TTS (voices), Lyria 3 Clip
   (character themes).
@@ -254,7 +256,8 @@ player plays, removal blocks after the cache expires, and the script works again
 ### Browser end-to-end tests
 
 `npm run test:e2e` drives the real app in headless Chromium, the way a player would, in two Playwright projects: **phone**
-(390×844, touch: taps) and **desktop** (1920×1080, mouse). It builds the functions, starts the auth, firestore, functions
+(390×844, touch: taps; the M16 phone layout, so the fixtures open the transcript to type and tap the picture to look)
+and **desktop** (1920×1080, mouse). It builds the functions, starts the auth, firestore, functions
 and storage emulators (demo project) with `firebase emulators:exec`, lets Playwright start the Vite dev server in emulator
 mode on port **5391** (never 5173, which `npm run dev` uses; set `E2E_PORT` to change it; the run stops at once with a
 clear message if the port is taken), runs the tests and always shuts everything down. It is not part of `npm test`.
@@ -279,7 +282,8 @@ re-run against long-running emulators. Specs in `e2e/` (shared helpers in `e2e/f
 | `access.spec.ts` | guest list: a stranger sees only the not-invited screen (their address, deep links blocked, only `getAccess` called, no Firestore listeners, no `users/{uid}` doc), "Check again" before and after being added, sign out, sign in with a different invited account, an address with capitals gets in, a player removed mid-session is switched to the screen |
 | `saves.spec.ts` | create (preset + premise), thumbnail, rename (cancel and save), resume, delete with confirmation; five saves disable "New adventure" until one is deleted |
 | `turns.spec.ts` | typed turn: pending state, log entry, input cleared, "Saved" then "Auto-saved", Enter to send, reload restores log/room/turn, hide/show log; offline banner and recovery; the server rate limit's message and Retry |
-| `scene.spec.ts` | background and sprite pictures from Storage; the phone rotated to landscape asks for and shows the landscape picture; speech bubbles from two speakers, Reply (addressee chip, "To …" in the log), dismiss, character card Examine; hidden hotspots via Look, hover (desktop) and tap-twice (phone) |
+| `scene.spec.ts` | background and sprite pictures from Storage; the phone rotated to landscape asks for and shows the landscape picture; speech bubbles from two speakers, Reply (addressee chip, "To …" in the log), dismiss, character card Examine; hidden hotspots via Look and hover (desktop) or tapping the picture (phone) |
+| `phone.spec.ts` | M16, phone project only: the scene alone with the Story button; the transcript slides up full screen and closes with its button, Escape and Back without re-mounting the scene; tap the picture to look and again to stop; a highlight puts its words in the input without sending, marked used when sent unedited and not when edited; Reply opens the transcript with the input focused; the "someone arrived" / "somewhere new" / "a fight" cue; a fight with the enemy on the scene and the controls in the transcript; draft, scroll and sound kept across close and open; landscape, a 360×640 phone, a simulated keyboard, and a tablet keeping the standard layout (`E2E_SHOTS_DIR=<dir>` keeps screenshots) |
 | `items.spec.ts` | pick up, inspect (item panel), use on the hidden lever with a dice card, combine two items, drop with Keep/Drop confirmation, state after reload |
 | `loading.spec.ts` | M10/M14: an in-page probe checks nothing appears before its scene is whole: the opening text on the loading screen and Start playing, a new room, a character arriving, a fight (controls only with the enemy drawn), a speech bubble no earlier than its voice |
 | `combat.spec.ts` | a fight: Defend, drink the tonic, Attack until victory, take the loot; dying to the Pit Champion, "You fell", Get up, not shown again after reload; a burnt room and an armoured character still look that way after leaving, returning and reloading |
@@ -570,6 +574,8 @@ billed key. Details and timings: `.planning/NOTES-FOR-USER.md`, "Real-model smok
 - Story pacing across all three acts and the epilogues (only 7 turns of one adventure were played on the billed key).
 - Safety blocks: no blocked response was seen; a blocked orchestrator call fails the turn (refunded, Retry), a blocked
   narrator falls back to the event summaries.
+- The phone layout (M16) on real phones: the transcript above the iOS keyboard, the pull-down to close, notch and
+  home-bar padding, Android Back, VoiceOver/TalkBack in the transcript dialog.
 - Theme playback on real phones: autoplay after the first tap, pausing in the background (tested only by faking
   `visibilityState` in headless Chromium, where audio is silent), ducking under voices by ear.
 - The storybook with the real model (M15): prose quality, the JSON reply passing on the first try, length and time

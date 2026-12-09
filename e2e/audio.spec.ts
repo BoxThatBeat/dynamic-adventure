@@ -64,6 +64,7 @@ test.describe('sound', () => {
     expect((await game.audio()).errors).toEqual([]) // nothing refused by the autoplay policy
 
     // Each bubble can replay its line, and stop it.
+    await game.toScene() // phone: the bubbles are on the scene (M16)
     const play = page.getByRole('button', { name: "Play Weary Traveller's voice" })
     const before = (await game.audio()).plays.length
     await game.tap(play)
@@ -167,7 +168,7 @@ test.describe('sound', () => {
 
     // A new visit (reload): nothing plays before the player touches the page; the first tap starts it.
     await page.reload()
-    await expect(game.input).toBeVisible({ timeout: 30_000 })
+    await game.ready()
     await expect.poll(() => themeState(game).then((s) => s !== null)).toBe(true)
     // Proving that nothing starts by itself needs a moment of quiet (the theme is cached and
     // would start within a second if the autoplay rules were ignored).
@@ -175,6 +176,7 @@ test.describe('sound', () => {
     expect((await themeState(game))?.playing ?? null).toBeNull()
     expect(await themePlays(game)).toBe(0)
     await recordThemeState(game)
+    if (game.phone) await game.story() // a tap on the Story button (or nothing, if it reopened open)
     await game.tap(page.getByTestId('progress-cue'))
     await expect
       .poll(() => page.evaluate((id) => (window as unknown as { __themeSamples: { playing: string | null }[] }).__themeSamples.some((s) => s.playing === id), quill), { timeout: 15_000 })

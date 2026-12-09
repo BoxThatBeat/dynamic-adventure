@@ -3,6 +3,7 @@ import { expect, test, type Game } from './fixtures'
 async function shot(game: Game, name: string): Promise<void> {
   const dir = process.env.E2E_SHOTS_DIR
   if (!dir) return
+  await game.page.waitForTimeout(300) // fades (200 ms) done
   await game.page.screenshot({ path: `${dir}/${test.info().project.name}-${name}.png` })
 }
 
@@ -58,6 +59,7 @@ test.describe('the scene', () => {
     await game.sceneSettled({ sprites: 1 })
     const wide = await backgroundSize(game)
     expect(wide.w).toBeGreaterThan(wide.h)
+    await expect(page.locator('[data-layout=phone]')).toBeVisible() // a phone held sideways keeps the phone layout (M16)
     await expect(game.input).toBeInViewport()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
@@ -87,7 +89,8 @@ test.describe('the scene', () => {
     // The same lines are in the log.
     await expect(game.lastEntry.getByTestId('log-speech')).toHaveCount(2)
 
-    // Reply: the next line goes to Quill.
+    // Reply: the next line goes to Quill (on a phone, from the scene, into the transcript: M16).
+    await game.toScene()
     await game.tap(quill.getByRole('button', { name: 'Reply to Pedlar Quill' }))
     await expect(page.getByTestId('addressee')).toHaveText(/Talking to Pedlar Quill/)
     await expect(game.input).toBeFocused()
@@ -101,47 +104,63 @@ test.describe('the scene', () => {
     await expect(page.getByTestId('addressee')).toHaveCount(0)
 
     // Dismiss closes a bubble (the line stays in the log).
+    await game.toScene()
     await game.tap(page.getByRole('button', { name: "Dismiss Pedlar Quill's words" }))
     await expect(page.getByRole('region', { name: 'Pedlar Quill says' })).toHaveCount(0)
     await expect(game.lastEntry.getByTestId('log-speech')).toContainText("That is kind of you.")
 
-    // Tap a sprite: the character card, with Talk and Examine.
+    // Tap a sprite: the character card, with Talk and Examine. (Phone: tap the picture first, then
+    // the highlighted figure; Examine puts its words in the input, sent from there: M16.)
+    if (game.phone) await game.look(true)
     await game.tap(page.getByRole('button', { name: 'Weary Traveller: talk or examine' }))
     const card = page.getByTestId('character-card')
     await expect(card).toBeVisible()
     await expect(card.getByTestId('attitude')).toBeVisible()
-    const examined = await game.act(card.getByRole('button', { name: 'Examine' }))
+    let examined
+    if (game.phone) {
+      await game.tap(card.getByRole('button', { name: 'Examine' }))
+      await expect(game.input).toHaveValue('I take a closer look at Weary Traveller')
+      examined = await game.act(game.sendButton)
+    } else {
+      examined = await game.act(card.getByRole('button', { name: 'Examine' }))
+    }
     await expect(examined).toContainText('Weary Traveller')
     await expect(examined.getByTestId('dice-result')).toHaveCount(1)
     await expect(page.getByRole('region', { name: 'Weary Traveller says' })).toContainText('Something on my face?')
   })
 
-  test('hidden hotspots: Look reveals them; hover or tap-twice finds one and examines it', async ({ game, page }) => {
+  test('hidden hotspots: Look reveals them; hover (desktop) or a highlight (phone) finds one and examines it', async ({ game, page }) => {
     await game.newAdventure()
     await game.sceneSettled()
     const spots = page.getByTestId('hotspot')
-    await expect(spots).toHaveCount(3)
-    // The mouse still rests where Begin was, which may be over a hotspot now: move it away.
-    if (!game.touch) await page.mouse.move(1, 1)
-    await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(0) // hidden until found
-
-    await game.tap(page.getByRole('button', { name: 'Look for things to examine' }))
-    await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(3)
-    await expect(page.getByTestId('hotspot-layer')).toContainText('Rusty lever')
-    await game.tap(page.getByRole('button', { name: 'Stop looking' }))
-    await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(0)
-
     const lever = page.locator('[data-hotspot-id=rusty-lever]')
-    await expect(lever).toHaveAccessibleName('I examine the rusty lever')
     const before = await game.lastN()
-    if (game.touch) {
-      // First tap reveals it ("Tap again"), the second acts.
+    if (game.phone) {
+      // M16: nothing to find by accident; tapping the picture shows them all, tapping it again hides them.
+      await expect(spots).toHaveCount(0)
+      await game.look(true)
+      await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(3)
+      await expect(page.getByTestId('hotspot-layer')).toContainText('Rusty lever')
+      await game.look(false)
+      await expect(spots).toHaveCount(0)
+      // A highlight's words go into the input; Send plays them as the hotspot's own action.
+      await game.look(true)
+      await expect(lever).toHaveAccessibleName('I examine the rusty lever')
       await lever.tap()
-      await expect(lever).toHaveAttribute('data-shown', 'true')
-      await expect(lever).toContainText('Tap again: Examine rusty lever')
+      await expect(game.input).toHaveValue('I examine the rusty lever')
       expect(await game.lastN()).toBe(before)
-      await lever.tap()
+      await game.tap(game.sendButton)
     } else {
+      await expect(spots).toHaveCount(3)
+      // The mouse still rests where Begin was, which may be over a hotspot now: move it away.
+      await page.mouse.move(1, 1)
+      await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(0) // hidden until found
+      await game.look(true)
+      await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(3)
+      await expect(page.getByTestId('hotspot-layer')).toContainText('Rusty lever')
+      await game.look(false)
+      await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(0)
+      await expect(lever).toHaveAccessibleName('I examine the rusty lever')
       // A mouse reveals it on hover; a click acts.
       await lever.hover()
       await expect(lever).toHaveAttribute('data-shown', 'true')
@@ -154,13 +173,14 @@ test.describe('the scene', () => {
 
     // M10: a used hotspot is no longer highlighted or tappable (the others are), also after a reload.
     await expect(lever).toHaveCount(0)
-    await game.tap(page.getByRole('button', { name: 'Look for things to examine' }))
+    await game.look(true)
     await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(2)
     await expect(page.getByTestId('hotspot-layer')).not.toContainText('Rusty lever')
     await page.reload()
-    await expect(game.input).toBeVisible({ timeout: 30_000 })
+    await game.ready()
+    if (game.phone) await game.look(true)
     await expect(spots).toHaveCount(2)
-    await expect(page.locator('[data-hotspot-id=rusty-lever]')).toHaveCount(0)
+    await expect(lever).toHaveCount(0)
     // The player can still do it in words.
     const typed = await game.turn('examine the rusty lever again')
     await expect(typed).toContainText('examine the rusty lever again')
@@ -179,9 +199,10 @@ test.describe('the scene', () => {
     await game.turn('hello, is anyone there?')
     await game.turn('trade')
     await game.sceneSettled({ sprites: 2 })
+    await game.toScene()
     await game.tap(page.getByRole('button', { name: "Dismiss Pedlar Quill's words" }))
     if (!game.touch) await page.mouse.move(1, 1)
-    await game.tap(page.getByRole('button', { name: 'Look for things to examine' }))
+    await game.look(true)
     const spots = page.getByTestId('hotspot')
     await expect(spots.and(page.locator('[data-shown=true]'))).toHaveCount(5)
     await shot(game, 'm13-five-hotspots')
@@ -206,9 +227,10 @@ test.describe('the scene', () => {
       }, [box.x + box.width / 2, box.y + box.height / 2])
       expect(hit, name).toEqual({ inFigure: true, hotspot: false })
     }
-    await game.tap(page.getByRole('button', { name: 'Stop looking' }))
+    await game.look(false)
 
     // Three ways out, each a chip the player can reach (scrolled into view if the row is full).
+    await game.story()
     const viewport = page.viewportSize()!
     const chips = page.getByTestId('exit-chip')
     await expect(chips).toHaveCount(3)

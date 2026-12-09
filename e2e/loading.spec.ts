@@ -97,6 +97,7 @@ test.describe('scenes appear only when complete (M10)', () => {
     // M14: the opening was there to read while the pictures were made, and it is the story's first
     // log entry now (kept, not shown twice on screen).
     expect(p.intro?.length ?? 0).toBeGreaterThan(40)
+    await game.story() // phone: the log is in the transcript (M16)
     const first = (await game.entries.first().getByTestId('log-narration').innerText()).replace(/\s+/g, ' ').trim()
     expect(p.intro!.replace(/\s+/g, ' ').trim()).toBe(first)
     await expect(page.getByTestId('loading-intro')).toHaveCount(0)
@@ -177,7 +178,7 @@ test.describe('scenes appear only when complete (M10)', () => {
     const started = Date.now()
     await page.reload()
     // Long before the 90 s safety timeout: a missing picture counts as settled.
-    await expect(game.input).toBeVisible({ timeout: 20_000 })
+    await game.ready(20_000)
     expect(Date.now() - started).toBeLessThan(20_000)
     await expect(game.scene.getByRole('status').filter({ hasText: 'Some pictures could not be drawn.' })).toBeVisible()
     await expect(game.scene.locator('.shimmer')).toHaveCount(0)

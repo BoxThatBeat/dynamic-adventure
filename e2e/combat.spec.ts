@@ -79,7 +79,7 @@ test.describe('combat, scars and changed looks', () => {
 
     // Dismissed for good on this device: a reload does not show it again.
     await page.reload()
-    await expect(game.input).toBeVisible({ timeout: 30_000 })
+    await game.ready()
     await expect(fell).toHaveCount(0)
   })
 
@@ -119,7 +119,7 @@ test.describe('combat, scars and changed looks', () => {
 
     // And after a reload (all from the server).
     await page.reload()
-    await expect(game.input).toBeVisible({ timeout: 30_000 })
+    await game.ready()
     await game.sceneSettled({ sprites: 1 })
     expect(await game.backgroundSrc()).toBe(scarredRoom)
     await expect(travellerImg).toHaveAttribute('src', armouredLook!)

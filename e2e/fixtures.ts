@@ -70,6 +70,95 @@ export class Game {
     return this.touch ? target.tap(opts) : target.click(opts)
   }
 
+  /**
+   * The phone project plays the phone layout (M16): the scene alone with a Story button, and
+   * everything else (log, input, hotbar, header numbers, sound, saves link) in a full-screen
+   * transcript that slides up over it. Desktop has the scene and the story side by side.
+   */
+  get phone(): boolean {
+    return this.touch
+  }
+  /** The phone's transcript overlay (absent on desktop). */
+  get transcript(): Locator {
+    return this.page.getByTestId('transcript')
+  }
+  get storyButton(): Locator {
+    return this.page.getByTestId('story-button')
+  }
+  /** The transcript's "back to the scene" button. */
+  get sceneButton(): Locator {
+    return this.page.getByTestId('scene-button')
+  }
+  /** The bar with the title, numbers and sound button (desktop header; the transcript's top bar on a phone). */
+  get header(): Locator {
+    return this.phone ? this.page.getByTestId('transcript-bar') : this.page.locator('header').first()
+  }
+
+  /** Phone: open the transcript (no-op if open, and on desktop, where the story is always there). */
+  async story(): Promise<void> {
+    if (!this.phone) return
+    if ((await this.transcript.getAttribute('data-open')) !== 'true') await this.tap(this.storyButton)
+    await expect(this.transcript).toHaveAttribute('data-open', 'true')
+    await expect(this.transcript).toBeInViewport({ ratio: 0.99 })
+  }
+
+  /** Phone: close the transcript to see the scene (no-op if closed, and on desktop). */
+  async toScene(): Promise<void> {
+    if (!this.phone) return
+    if ((await this.transcript.getAttribute('data-open')) === 'true') await this.tap(this.sceneButton)
+    await expect(this.transcript).toHaveAttribute('data-open', 'false')
+    await expect(this.storyButton).toBeVisible()
+  }
+
+  /** The game screen is up (after a reload, coming back from settings…): the input on desktop, the scene with its Story button (or the open transcript) on a phone. */
+  async ready(timeout = 30_000): Promise<void> {
+    if (!this.phone) {
+      await expect(this.input).toBeVisible({ timeout })
+      return
+    }
+    await expect(this.page.locator('[data-layout=phone]')).toBeVisible({ timeout })
+    await expect(this.storyButton.or(this.input).filter({ visible: true }).first()).toBeVisible({ timeout })
+  }
+
+  /**
+   * A point on the scene's picture with nothing tappable on it (no hotspot, sprite, bubble or
+   * button), well clear of the Story button: a tap there is "tap the picture" (M16 Look).
+   */
+  async emptyScenePoint(): Promise<{ x: number; y: number }> {
+    const point = await this.page.evaluate(() => {
+      const scene = document.querySelector('[data-testid=scene]')!.getBoundingClientRect()
+      const busy = 'button, a, [role=dialog], [data-testid=speech-bubble], [data-testid=speech-chip], [data-testid=hotspot], figure, [data-testid=enemy-hp], [data-testid=phone-scene-bar], h2'
+      for (let y = scene.top + scene.height * 0.15; y < scene.bottom - 140; y += 17) {
+        for (let x = scene.left + 30; x < scene.right - 30; x += 23) {
+          const el = document.elementFromPoint(x, y)
+          if (el && el.closest('[data-testid=scene]') && !el.closest(busy)) return { x, y }
+        }
+      }
+      return null
+    })
+    if (!point) throw new Error('no empty spot on the scene')
+    return point
+  }
+
+  /**
+   * Show (or hide) what can be tapped: the Look button on desktop, a tap on an empty part of the
+   * picture on a phone (M16). Waits until the scene says so.
+   */
+  async look(on = true): Promise<void> {
+    if (!this.phone) {
+      const button = this.page.getByRole('button', { name: on ? 'Look for things to examine' : 'Stop looking' })
+      await this.tap(button)
+      return
+    }
+    await this.toScene()
+    const scene = this.page.locator('[data-looking]')
+    if ((await scene.getAttribute('data-looking')) !== String(on)) {
+      const { x, y } = await this.emptyScenePoint()
+      await this.page.touchscreen.tap(x, y)
+    }
+    await expect(scene).toHaveAttribute('data-looking', String(on))
+  }
+
   get input(): Locator {
     return this.page.locator('#turn-input')
   }
@@ -147,8 +236,9 @@ export class Game {
       await page.screenshot({ path: `${process.env.E2E_SHOTS_DIR}/${base.info().project.name}-loading-intro.png` })
     }
     await this.tap(start, 90_000)
-    await expect(this.input).toBeVisible({ timeout: 15_000 })
-    await expect(this.entries.first()).toBeVisible()
+    // Desktop: the story beside the scene. Phone (M16): the scene alone, the story one tap away.
+    await this.ready(15_000)
+    await expect(this.entries.first()).toBeAttached()
     const id = /#\/play\/([A-Za-z0-9_-]+)/.exec(page.url())?.[1]
     if (!id) throw new Error(`not on a game page: ${page.url()}`)
     return id
@@ -163,6 +253,7 @@ export class Game {
   /** Type a line, send it, wait until its log entry is in and the game is idle again. */
   async turn(text: string): Promise<Locator> {
     const before = await this.lastN()
+    await this.story()
     await this.input.fill(text)
     await this.tap(this.sendButton)
     await this.waitForStep(before)
@@ -256,6 +347,7 @@ export class Game {
 
   /** Open the in-game sound panel. */
   async openSoundPanel(): Promise<Locator> {
+    await this.story()
     const panel = this.page.getByRole('group', { name: 'Sound and settings' })
     if (!(await panel.isVisible())) await this.tap(this.page.getByTestId('sound-button'))
     await expect(panel).toBeVisible()

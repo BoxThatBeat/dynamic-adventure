@@ -17,6 +17,10 @@ character themes are a 3-second sting played once, written for each character. D
 and saves list): one text call retells the adventure in passages with the picture of every place you saw between them,
 stored so reopening it is free. No new pictures are drawn. Deploy note: the new callable `getStorybook` needs the public
 invoker binding like the others. Details: section "M15" at the end.
+Playtest round 3 (`.planning/ROUND3-plan.md`): **M16** (2026-12-09, not deployed) gives phones their own layout: the
+scene fills the screen, a Story button slides up a full-screen transcript with everything else, tapping the picture
+shows what can be tapped, and a tapped highlight puts its words in the input. Tablets and desktops are unchanged.
+Details and the decisions you may want to change: section "M16" at the end.
 
 Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm run test:integration` and (since
 2026-12-06) `npm run test:e2e`, a Playwright browser suite of the whole app on the emulators (README "Browser end-to-end
@@ -1088,3 +1092,65 @@ read on the web; no request was sent).
   - Open it a second time (from the saves list): it should open at once. In Firestore, `storybook/book` should say
     `source: "model"`; `"fallback"` means the model's reply was blocked or empty (check the Functions logs for
     "storybook").
+
+## M16 — the phone layout (2026-12-09, not deployed)
+
+- **When the phone layout applies** (one predicate, `isPhoneViewport` in `src/lib/phoneLayout.ts`, unit-tested in
+  `src/lib/m16.test.ts`): any window **narrower than 640 px**, finger or mouse; or a **sideways phone**: wider than
+  tall, a coarse (finger) pointer, and a short screen side of **500 px or less** (`window.screen`, so an on-screen
+  keyboard that shrinks a tablet's window does not turn it into a phone). Tablets (iPad mini 744, iPad Air 820, any
+  sideways tablet) and desktops keep the old layout. The layout switches live on resize and rotation
+  (`usePhoneLayout`); the page root carries `data-layout="phone"` or `"standard"`. A narrow desktop window gets the phone
+  layout too, which is deliberate (there is no room for the sheet).
+- **What you see on a phone:** the scene alone, edge to edge (room name, characters, speech bubbles with Reply and voice,
+  toasts, the loading/veil/death screens), and a **Story** button at the bottom. Story slides the transcript up over the
+  whole screen in 180 ms (160 ms down; instant with reduced motion, OS or in-game). The transcript holds everything else:
+  saves link, title, act, turn, save state, gold, lives, health, sound menu, the log, the quest card, Journal, You, fight
+  controls, ways out, what is on the ground, the hotbar and the input. It closes with the chevron at the top right, a
+  pull down on its top bar, **Escape** or the phone's **Back** (it is a history entry with the same URL, so Back closes
+  it instead of leaving the game). It is a modal dialog with a focus trap; focus goes back to the Story button.
+- **Nothing reloads:** the scene stays mounted underneath (the transcript is moved, not mounted), so pictures, music
+  and voices carry on; the scroll position of the log and a half-typed line survive closing and opening (e2e-tested).
+- **Tap to look:** a tap on the picture shows every highlight (hotspots and ways out with their labels, characters with a
+  dashed outline); a second tap on empty picture hides them. Taps on bubbles, Reply, a character card or the Story
+  button never toggle them. A tap on a highlight **puts its words in the input** ("I examine the
+  rusty lever", "I use the Coil of Rope on the rusty lever" when an item is selected) and opens the transcript, without
+  sending. Sent **unedited**, it is still the hotspot's own action (the server marks it used, M10); **edited**, it is an
+  ordinary typed turn and the hotspot stays on offer. A highlighted character opens its card; Talk focuses the input
+  addressed to them, Examine puts "I take a closer look at …" in the input. There is no Look button on a phone. A short
+  hint over the Story button explains tapping until the first time the player does it (`fyoa.lookHint` in local storage).
+- **Reply** on a bubble opens the transcript with the reply target set and the input focused.
+- **After a turn (point 5, the default you may want to change):** the player **stays in the transcript**. When the scene
+  changed behind it, the chevron turns amber with a dot and a strip under the top bar says **"A fight has started"**,
+  **"You are somewhere new"** or **"Someone has arrived"** (strongest wins; tapping it goes to the scene). The cue clears
+  when the player looks. Someone leaving, or nothing visible changing, gives no cue. In a fight the enemy (with its health
+  plate) is on the scene and Attack/Defend/Drink/Flee are in the transcript.
+- **The Story button** shows a dot when there is something new to read (a turn the player has not seen, or the quest
+  card), and a spinner while a turn is being told.
+- **Keyboard, safe areas, rotation:** the page height is `100dvh`; while the transcript is open it follows the visual
+  viewport, so the input stays just above an iOS keyboard (Android already resizes the page). Notch and home bar are
+  padded (`env(safe-area-inset-*)`). Held sideways, the transcript becomes two columns (log left, controls right).
+  Neither the page nor the scene scrolls behind the transcript.
+- **Decisions you may want to change:**
+  - Staying in the transcript after each turn, with a cue, instead of jumping back to the scene.
+  - A highlight's words **replace** whatever was typed (rather than being appended).
+  - After a reload, or Back from Settings, the transcript reopens if it was open (it is kept in the history entry).
+  - No Hide/Show log button on a phone (the transcript is the whole log).
+  - Items on the ground stay in the transcript (under "On the ground"), not on the picture; ways out are both
+    highlights on the picture and chips in the transcript.
+  - Characters go through their card (Talk / Examine) rather than inserting text directly, like on a desktop.
+  - A highlight tap focuses the transcript, not the input, so the keyboard does not cover the log until the player taps
+    the input; Reply and Talk do focus the input.
+  - The threshold numbers (640 px; 500 px short side) are constants at the top of `phoneLayout.ts`.
+- **Needs a real phone:** the iOS keyboard with `visualViewport` (only simulated in headless Chromium by shrinking the
+  window), the pull-down gesture, notch and home-bar padding, VoiceOver/TalkBack reading the dialog, Back on Android
+  (simulated with `history.back()`), and whether the 180 ms slide feels fast enough.
+- **Deviations:**
+  - The scene behind the open transcript is not made `inert`; it is hidden from assistive tech by `aria-modal` and
+    the focus trap instead (inert would also hide it from the e2e role queries that check the scene while the
+    transcript is open).
+  - Toasts show over the transcript too (placed under its top bar), so a rejected input or a quest notice is not missed
+    while typing.
+  - The tap-twice-to-act behaviour on hidden hotspots (M10) is gone on phones; it is unchanged on tablets.
+  - The story log now scrolls its own box to the newest entry instead of `scrollIntoView`, which would also scroll the
+    page under the closed transcript.

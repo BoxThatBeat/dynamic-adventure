@@ -44,7 +44,10 @@ export function Hotbar({ hotbar, selection, onSelectionChange, onAction, disable
       if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return
       const n = Number(e.key)
       if (Number.isInteger(n) && n >= 1 && n <= HOTBAR_SIZE) tap(n - 1)
-      else if (e.key === 'Escape' && selection.mode !== 'idle') onSelectionChange({ mode: 'idle' })
+      else if (e.key === 'Escape' && selection.mode !== 'idle') {
+        e.preventDefault() // consumed: the phone transcript stays open (M16)
+        onSelectionChange({ mode: 'idle' })
+      }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)

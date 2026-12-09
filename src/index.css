@@ -10,13 +10,19 @@ body {
   overscroll-behavior-y: none;
 }
 
-/* Two-column game layout: desktops, and phones/tablets held in landscape. */
+/* Two-column game layout: desktops, and tablets held in landscape. Never inside the phone layout
+   (M16: the game screen sets data-layout="phone" when src/lib/phoneLayout.ts says it is a phone;
+   a phone held sideways is wide enough for the media queries but keeps the phone layout). */
 @custom-variant wide {
   @media (min-width: 1024px) {
-    @slot;
+    &:where(:not([data-layout="phone"], [data-layout="phone"] *)) {
+      @slot;
+    }
   }
   @media (orientation: landscape) and (min-width: 640px) {
-    @slot;
+    &:where(:not([data-layout="phone"], [data-layout="phone"] *)) {
+      @slot;
+    }
   }
 }
 

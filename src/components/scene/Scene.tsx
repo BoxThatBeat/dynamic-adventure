@@ -50,6 +50,8 @@ interface Props {
   targeting?: boolean
   /** Extra CSS class per character for a moment (M6 hit feedback: "hit-shake"). */
   spriteEffects?: Readonly<Record<string, string>>
+  /** M16 (phone look mode): outline every standing character that can be tapped, like the hotspots. */
+  highlightCharacters?: boolean
 }
 
 /** Asset ids of a room's background chain for one orientation: base, then each scar edit. */
@@ -99,6 +101,7 @@ export function Scene({
   spriteActionLabel,
   targeting = false,
   spriteEffects,
+  highlightCharacters = false,
 }: Props) {
   const boxRef = useRef<HTMLDivElement>(null)
   const size = useElementSize(boxRef)
@@ -194,12 +197,13 @@ export function Scene({
                 actionLabel={spriteActionLabel?.(character) ?? `${character.name}: talk or examine`}
                 targeting={targeting}
                 effect={spriteEffects?.[character.id] ?? ''}
+                highlighted={highlightCharacters && !down && !!onCharacterSelect}
                 onSelect={onCharacterSelect && !down ? () => onCharacterSelect(character) : undefined}
               />
             )
           })}
 
-      <div className="pointer-events-none absolute left-3 top-[var(--scene-top-inset,0.75rem)] flex max-w-[80%] flex-col items-start gap-1.5">
+      <div className="pointer-events-none absolute left-[max(0.75rem,env(safe-area-inset-left))] top-[var(--scene-top-inset,0.75rem)] flex max-w-[80%] flex-col items-start gap-1.5">
         {room && <h2 className="rounded-lg bg-slate-950/55 px-2.5 py-1 text-sm font-semibold text-white shadow backdrop-blur-sm">{room.name}</h2>}
         {working && (
           <p className="rounded-full bg-slate-950/55 px-2.5 py-1 text-xs text-slate-200 backdrop-blur-sm" role="status">
@@ -256,10 +260,12 @@ interface SpriteProps {
   actionLabel: string
   targeting: boolean
   effect: string
+  /** M16 look mode: a dashed outline says "you can tap this one". */
+  highlighted: boolean
   onSelect?: () => void
 }
 
-function Sprite({ slotId, character, view, box, selected, down, showHp, actionLabel, targeting, effect, onSelect }: SpriteProps) {
+function Sprite({ slotId, character, view, box, selected, down, showHp, actionLabel, targeting, effect, highlighted, onSelect }: SpriteProps) {
   const url = view.status === 'ready' ? view.doc!.file!.url : null
   const failed = view.status === 'failed' || view.status === 'deferred' || view.status === 'missing'
   // A picture that could not be drawn leaves a still silhouette; one still being drawn (only after
@@ -276,6 +282,7 @@ function Sprite({ slotId, character, view, box, selected, down, showHp, actionLa
       data-slot-id={slotId}
       data-character-id={character.id}
       data-state={down ? 'defeated' : 'standing'}
+      data-highlighted={highlighted || undefined}
       className="absolute m-0"
       style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
       aria-label={down ? `${character.name} (defeated)` : character.name}
@@ -283,6 +290,9 @@ function Sprite({ slotId, character, view, box, selected, down, showHp, actionLa
       <div className={`absolute inset-0 ${down ? 'sprite-fallen' : effect}`}>
         <CrossfadeImage url={url} placeholder={silhouette} className={`absolute inset-0 h-full w-full object-contain object-bottom ${glow}`} />
       </div>
+      {highlighted && (
+        <span aria-hidden="true" className="pointer-events-none absolute inset-x-[8%] inset-y-0 rounded-xl border-2 border-dashed border-amber-300/90 bg-amber-200/5 shadow-[0_0_14px_rgba(251,191,36,0.45)]" />
+      )}
       {onSelect && (
         // Tap target over the sprite (at least 44 px wide even for slim sprites).
         <button

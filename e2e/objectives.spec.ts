@@ -21,6 +21,7 @@ test.describe('objectives (M11)', () => {
   test('the quest intro and journal, a toast, a quest item kept safe, one health bar, no tension', async ({ game, page }) => {
     await game.newAdventure()
     await game.sceneSettled()
+    await game.story() // phone: the story sheet is the transcript (M16)
 
     // The main quest is shown once, after the loading screen, in the story sheet.
     const intro = page.getByTestId('quest-intro')

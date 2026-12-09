@@ -19,6 +19,23 @@ interface Props {
   earlier?: { status: 'idle' | 'loading' | 'error'; load: () => void } | null
 }
 
+/**
+ * Follow the newest entry by scrolling only the log's own scroll box (marked `data-log-scroll`).
+ * scrollIntoView would also scroll every ancestor, and with the phone transcript closed (moved
+ * below the screen, M16) that would drag the whole game screen up under the player.
+ */
+function scrollToEnd(end: HTMLElement | null, behavior: ScrollBehavior): void {
+  if (!end) return
+  const box = end.closest<HTMLElement>('[data-log-scroll]')
+  if (!box) {
+    end.scrollIntoView?.({ block: 'end', behavior })
+    return
+  }
+  const top = box.scrollHeight - box.clientHeight
+  if (typeof box.scrollTo === 'function') box.scrollTo({ top, behavior })
+  else box.scrollTop = top
+}
+
 /** Engine summaries worth listing under "What happened" (image bookkeeping is not story). */
 function details(t: TurnRecord): string[] {
   return t.events
@@ -109,7 +126,7 @@ export function StoryLog({ turns, pending, expanded, names: liveNames, earlier }
   const { autoScroll } = useSettings().settings.play
   useEffect(() => {
     if (!autoScroll) return
-    endRef.current?.scrollIntoView?.({ block: 'end', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+    scrollToEnd(endRef.current, prefersReducedMotion() ? 'auto' : 'smooth')
   }, [last, pending, expanded, autoScroll])
   return (
     <ol className="flex flex-col gap-4" aria-label="Story log" aria-live="polite">

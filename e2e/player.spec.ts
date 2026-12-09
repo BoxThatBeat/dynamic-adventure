@@ -27,7 +27,8 @@ test.describe('the player character (M12)', () => {
     await game.tap(page.getByRole('button', { name: 'Begin' }))
     // M14: the opening is read on the loading screen; the game opens with Start playing.
     await game.tap(page.getByRole('button', { name: 'Start playing' }), 90_000)
-    await expect(game.input).toBeVisible({ timeout: 60_000 })
+    await game.ready(60_000)
+    await game.story() // phone: the header and sheet are the transcript (M16)
     await expect(game.entries.first()).toBeVisible()
     await game.sceneSettled()
     const intro = page.getByTestId('quest-intro')
@@ -44,9 +45,11 @@ test.describe('the player character (M12)', () => {
     expect(gold.x).toBeLessThan(hp.x)
     expect(lives.x).toBeLessThan(hp.x)
     for (const box of [gold, lives, hp]) expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width)
-    // Look, Journal and the player button sit together in the story sheet.
+    // Look, Journal and the player button sit together in the story sheet (a phone has no Look
+    // button: the player taps the picture, M16).
     const tools = page.getByTestId('sheet-tools')
-    await expect(tools.getByTestId('look-button')).toBeVisible()
+    if (game.phone) await expect(page.getByTestId('look-button')).toHaveCount(0)
+    else await expect(tools.getByTestId('look-button')).toBeVisible()
     await expect(tools.getByTestId('journal-button')).toBeVisible()
     await expect(tools.getByTestId('player-button')).toBeVisible()
     await shot(game, 'header')
@@ -86,7 +89,9 @@ test.describe('the player character (M12)', () => {
     // M13: a trader's card shows their wares at the price they would charge, and that they buy.
     await game.turn('trade')
     // The pedlar's greeting bubble can cover the figure on a phone: close it first.
+    await game.toScene()
     await game.tap(page.getByRole('button', { name: "Dismiss Pedlar Quill's words" }))
+    if (game.phone) await game.look(true) // M16: a figure takes taps while highlighted
     await game.tap(page.getByRole('button', { name: 'Pedlar Quill: talk or examine' }))
     const card = page.getByTestId('character-card')
     await expect(card.getByTestId('wares')).toContainText('Wares · buys goods too')

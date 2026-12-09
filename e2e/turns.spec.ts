@@ -4,7 +4,8 @@ test.describe('the turn loop', () => {
   test('a typed turn shows pending, lands in the log, auto-saves, and survives a reload', async ({ game }) => {
     const { page } = game
     await game.newAdventure()
-    const header = page.locator('header').first()
+    await game.story() // phone: the story is in the transcript (M16)
+    const header = game.header
     await expect(header.getByRole('heading', { level: 1 })).toHaveText('The Lantern of Hollowmere')
     await expect(game.entries).toHaveCount(1)
     await expect(game.entries.first()).toHaveAttribute('data-n', '0') // the opening
@@ -41,13 +42,19 @@ test.describe('the turn loop', () => {
 
     // State lives on the server: a reload shows the same log, room and turn.
     await page.reload()
-    await expect(game.input).toBeVisible({ timeout: 30_000 })
+    await game.ready()
+    await game.story()
     await expect(game.entries).toHaveCount(3)
     await expect(game.lastEntry).toHaveAttribute('data-n', '2')
     await expect(game.scene.getByRole('heading', { level: 2 })).toHaveText(room)
     if (!game.touch) await expect(header).toContainText('Turn 2')
 
-    // Hide the log: only the newest entry stays; Show brings the rest back.
+    // Hide the log: only the newest entry stays; Show brings the rest back. (A phone's transcript
+    // is the whole log, full screen: there is nothing to hide it for, M16.)
+    if (game.phone) {
+      await expect(page.getByRole('button', { name: /Hide log|Show log/ })).toHaveCount(0)
+      return
+    }
     await game.tap(page.getByRole('button', { name: 'Hide log' }))
     await expect(game.entries).toHaveCount(1)
     await expect(game.entries.first()).toHaveAttribute('data-n', '2')

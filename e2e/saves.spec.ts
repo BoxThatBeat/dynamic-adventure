@@ -4,6 +4,7 @@ test.describe('saves management', () => {
   test('create, resume, rename and delete an adventure', async ({ game }) => {
     const { page } = game
     await game.newAdventure({ preset: 'Noir', premise: 'A jazz singer vanished from the Blue Lantern club.' })
+    await game.story() // phone: title and saves link are in the transcript (M16)
     await expect(page.getByRole('heading', { name: 'Rain Over Pier Nine', level: 1 })).toBeVisible()
     await game.turn('look around')
 
@@ -28,6 +29,8 @@ test.describe('saves management', () => {
 
     // Resume shows the renamed adventure with its log.
     await game.tap(renamed.getByRole('button', { name: 'Resume' }))
+    await game.ready()
+    await game.story()
     await expect(page.getByRole('heading', { name: 'The Case of the Blue Lantern', level: 1 })).toBeVisible()
     await expect(game.entries).toHaveCount(2)
     await game.tap(page.getByRole('link', { name: 'Back to your adventures' }))
@@ -53,6 +56,7 @@ test.describe('saves management', () => {
     const presets = ['Fantasy', 'Sci-fi', 'Noir', 'Horror', 'Fantasy']
     for (const [i, preset] of presets.entries()) {
       await game.newAdventure({ preset })
+      await game.story()
       await game.tap(page.getByRole('link', { name: 'Back to your adventures' }))
       await expect(page.getByTestId('save-count')).toContainText(`${i + 1} / 5 save slots used`)
     }
