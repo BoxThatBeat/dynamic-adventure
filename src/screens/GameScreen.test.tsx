@@ -12,12 +12,14 @@ import { resetAssetCache } from '../hooks/useAsset'
 import { resetThemeCache } from '../hooks/useThemes'
 import { resetClipCache } from '../lib/audio/clipCache'
 
+// The mocked steps answer with a log entry the screen already has (n below its logSeq): M20 keeps a
+// step pending until its save is on screen (GameScreen.m20.test.tsx covers that wait).
 vi.mock('firebase/firestore', () => firestoreMock.module)
 vi.mock('../firebase', () => ({ db: {}, usingEmulators: false }))
 vi.mock('../lib/orientation', () => ({ useOrientation: () => 'portrait' }))
-const takeTurn = vi.fn<(req: unknown) => Promise<{ n: number; turn: number; narration: string; status: 'active' }>>(async () => ({ n: 9, turn: 4, narration: 'ok', status: 'active' }))
-const craftItems = vi.fn<(req: unknown) => Promise<unknown>>(async () => ({ status: 'crafted', n: 10, itemId: 'item-9-grapple', itemName: 'Grapple', cached: false, reason: null, narration: 'ok' }))
-const playerAction = vi.fn<(req: unknown) => Promise<unknown>>(async () => ({ n: 11, status: 'accepted', reason: null, narration: 'ok' }))
+const takeTurn = vi.fn<(req: unknown) => Promise<{ n: number; turn: number; narration: string; status: 'active' }>>(async () => ({ n: 0, turn: 4, narration: 'ok', status: 'active' }))
+const craftItems = vi.fn<(req: unknown) => Promise<unknown>>(async () => ({ status: 'crafted', n: 0, itemId: 'item-9-grapple', itemName: 'Grapple', cached: false, reason: null, narration: 'ok' }))
+const playerAction = vi.fn<(req: unknown) => Promise<unknown>>(async () => ({ n: 0, status: 'accepted', reason: null, narration: 'ok' }))
 vi.mock('../api', () => ({
   takeTurn: (req: unknown) => takeTurn(req),
   craftItems: (req: unknown) => craftItems(req),
@@ -240,7 +242,8 @@ describe('GameScreen combat (M6)', () => {
     expect(screen.getByTestId('combat-controls')).toBeInTheDocument()
     expect(screen.queryByText('10 gold')).toBeNull()
     // Enemy HP plates over the scene; the name plates then leave HP out.
-    expect(screen.getAllByTestId('enemy-hp').map((p) => p.textContent)).toEqual(['8/8', '8/8'])
+    // M20: each plate also shows the enemy's defence (10 + armour 0 + agility 1).
+    expect(screen.getAllByTestId('enemy-hp').map((p) => p.textContent)).toEqual(['8/811', '8/811'])
   })
 
   it('tap an enemy sprite to target it; Attack swings the best weapon or the selected hotbar item', async () => {

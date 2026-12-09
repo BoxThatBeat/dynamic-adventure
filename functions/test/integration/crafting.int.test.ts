@@ -1,5 +1,6 @@
 import {
   AdventureDocSchema,
+  HANDS_FULL,
   EMULATOR_PROJECT_ID,
   RecipeSchema,
   TurnRecordSchema,
@@ -198,7 +199,7 @@ describe('crafting (M5)', () => {
     await turn('m5-gus', g, 'gather junk')
     expect(await items(g)).toHaveLength(8)
     const rope = (await db().collection(`adventures/${g}/rooms`).get()).docs[0]!.get('groundItems')[0] as Item
-    expect(await action('m5-gus', g, { kind: 'pick_up', itemId: rope.id })).toMatchObject({ status: 'rejected', reason: 'the hotbar is full (8)' })
+    expect(await action('m5-gus', g, { kind: 'pick_up', itemId: rope.id })).toMatchObject({ status: 'rejected', reason: HANDS_FULL }) // M20: the plainer reason
 
     mock.queueText(recipeReply('Pebble Sling', { class: 'weapon' }))
     const crafted = await craft('m5-gus', g, (await item(g, 'Pebble')).id, (await item(g, 'Twig')).id)

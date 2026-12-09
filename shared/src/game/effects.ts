@@ -7,6 +7,7 @@ import {
   MAX_VARIANTS_PER_CHARACTER,
   rulesFor,
 } from './balance'
+import { confrontHostiles } from './combat'
 import { reject, type Ctx } from './context'
 import type { CallOutcome, EventOf, PlayerStat } from './events'
 import { guardItemRemoval, isItemProtected, onActAdvanced, onAdventureEnded } from './objectives'
@@ -77,6 +78,9 @@ export function giveToPlayer(
 ): void {
   const slot = firstFreeSlot(ctx.world)
   const room = currentRoom(ctx.world)
+  // M20: picking up, dropping, using and quest steps all find hotbar items by id: a second thing with
+  // an id already carried gets a fresh one instead of shadowing the first.
+  if (ctx.adv.player.hotbar.some((it) => it?.id === item.id)) item.id = ctx.nextId('item', item.name)
   if (slot < 0 && room.groundItems.length >= MAX_GROUND_ITEMS) {
     reject('capacity', `hotbar is full (${HOTBAR_SIZE}) and there is no room on the ground`)
   }
@@ -427,7 +431,10 @@ export function playerDies(ctx: Ctx, cause: string, kind: 'died' | 'objective_lo
     return
   }
   const cp = ctx.adv.checkpoint ?? { roomId: ctx.adv.currentRoomId, previousRoomId: ctx.adv.previousRoomId, turn: ctx.adv.turn, playerHp: p.stats.maxHp }
-  const place = ctx.world.rooms[cp.roomId]?.name ?? 'the last safe place'
+  // M20: the player wakes in the room they came from (away from what felled them); in the first
+  // room, with nowhere they came from, they wake where they are.
+  const wakeRoomId = wakeRoomOf(ctx, cp.previousRoomId)
+  const place = ctx.world.rooms[wakeRoomId]?.name ?? 'the last safe place'
   // Health as it was on entering the checkpoint room, and at least half (M12: announced; after a
   // lost quest the player was not down, so this may also lower it).
   setPlayerStat(
@@ -437,16 +444,28 @@ export function playerDies(ctx: Ctx, cause: string, kind: 'died' | 'objective_lo
     kind === 'objective_lost' ? `time turns back to ${place}` : `you wake in ${place}`,
     'restore',
   )
-  ctx.adv.currentRoomId = cp.roomId
-  ctx.adv.previousRoomId = cp.previousRoomId
+  ctx.adv.currentRoomId = wakeRoomId
+  // Nowhere to flee back to from here: the way they came is where they fell.
+  ctx.adv.previousRoomId = null
+  // The next fall in this room wakes them here again (until they move on).
+  ctx.adv.checkpoint = { roomId: wakeRoomId, previousRoomId: null, turn: ctx.adv.turn, playerHp: Math.max(1, p.stats.hp) }
   ctx.emit({
     type: 'checkpoint_restored',
-    summary: `${p.name} wakes in ${ctx.world.rooms[cp.roomId]?.name ?? cp.roomId} with ${p.stats.hp} HP.`,
-    roomId: cp.roomId,
+    summary: `${p.name} wakes in ${place} with ${p.stats.hp} HP.`,
+    roomId: wakeRoomId,
     hp: p.stats.hp,
   })
   ctx.addTension(rulesFor(ctx.adv).pacing.deltas.playerDied, 'player died')
+  // A hostile still standing here (the first room, or one waiting where they came from) does not
+  // stand idle: the fight is on at once, with the player to move first.
+  confrontHostiles(ctx, 'wake')
   ctx.halt('superseded', 'the player died and was returned to the checkpoint')
+}
+
+/** Where a fallen player wakes (M20): the room they came from if it still exists, else where they are. */
+function wakeRoomOf(ctx: Ctx, cameFrom: string | null): string {
+  const back = cameFrom ?? ctx.adv.previousRoomId
+  return back && back !== ctx.adv.currentRoomId && ctx.world.rooms[back] ? back : ctx.adv.currentRoomId
 }
 
 // ---------------------------------------------------------------- movement
@@ -464,6 +483,9 @@ export function enterRoom(ctx: Ctx, toRoomId: string, exitId: string): void {
   ctx.emit({ type: 'moved', summary: `${ctx.adv.player.name} goes ${exitId} to ${room.name}.`, fromRoomId: from, toRoomId, exitId, firstVisit })
   ctx.adv.checkpoint = { roomId: toRoomId, previousRoomId: from, turn: ctx.adv.turn, playerHp: Math.max(1, ctx.adv.player.stats.hp) }
   ctx.emit({ type: 'checkpoint_taken', summary: `Checkpoint: ${room.name}.`, roomId: toRoomId, hp: ctx.adv.checkpoint.playerHp })
+  // M20: walking in on a hostile character (back to a fight that was lost or fled, or one who only
+  // threatened) starts the fight at once.
+  confrontHostiles(ctx, 'enter')
 }
 
 /** Note the first time the player stands in a room (M13 places per act; once per room). */

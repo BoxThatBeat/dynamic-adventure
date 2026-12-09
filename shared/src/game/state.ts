@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DEFAULT_SLOTS, LEGACY_PORTRAIT_FEET_MAX } from './balance'
 import { DiceSpecSchema } from './dice'
 import { RngStateSchema } from './rng'
 
@@ -273,12 +274,25 @@ export const SlotPositionSchema = z.object({
 export type SlotPosition = z.infer<typeof SlotPositionSchema>
 
 /** A fixed place a character sprite stands. Occupancy is shared; position is per orientation. */
-export const CharacterSlotSchema = z.object({
-  id: z.string().min(1).max(20),
-  characterId: IdSchema.nullable(),
-  portrait: SlotPositionSchema,
-  landscape: SlotPositionSchema,
-})
+export const CharacterSlotSchema = z
+  .object({
+    id: z.string().min(1).max(20),
+    characterId: IdSchema.nullable(),
+    portrait: SlotPositionSchema,
+    landscape: SlotPositionSchema,
+  })
+  .transform(migrateSlot)
+
+/**
+ * M20: rooms saved before the portrait ground line moved down (balance.ts DEFAULT_SLOTS) stored
+ * their default slots with the feet at mid-picture; read them as today's default position, so the
+ * characters of an adventure already under way stand on the ground too. Anything else is kept.
+ */
+function migrateSlot<T extends { id: string; portrait: { x: number; y: number; scale: number } }>(slot: T): T {
+  const def = DEFAULT_SLOTS.find((d) => d.id === slot.id)
+  if (!def || slot.portrait.y > LEGACY_PORTRAIT_FEET_MAX) return slot
+  return { ...slot, portrait: { ...def.portrait } }
+}
 export type CharacterSlot = z.infer<typeof CharacterSlotSchema>
 
 /** Orientation-independent scar description; replayed onto each orientation's image. */

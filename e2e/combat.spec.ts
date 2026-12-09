@@ -50,7 +50,7 @@ test.describe('combat, scars and changed looks', () => {
     await expect(over).toHaveCount(0)
   })
 
-  test('dying to the Pit Champion: "You fell", Get up restores you, it stays dismissed', async ({ game, page }) => {
+  test('dying to the Pit Champion: "You fell", Get up restores you (the champion is still here: the fight resumes, M20), it stays dismissed', async ({ game, page }) => {
     await game.newAdventure()
     await game.turn('I challenge the champion of this place')
     const controls = page.getByTestId('combat-controls')
@@ -71,7 +71,10 @@ test.describe('combat, scars and changed looks', () => {
 
     await game.tap(fell.getByRole('button', { name: 'Get up' }))
     await expect(fell).toHaveCount(0)
-    await expect(controls).toHaveCount(0)
+    // M20: no place to fall back to (the first room) and the champion still stands here, so the
+    // fight begins again at once, the player moving first.
+    await expect(controls).toBeVisible()
+    await expect(controls.getByRole('status')).toHaveText(/Your turn/)
     const { hp, max } = await health(game)
     expect(hp).toBeGreaterThan(0)
     expect(hp).toBeLessThanOrEqual(max)

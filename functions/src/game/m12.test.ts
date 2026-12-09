@@ -190,8 +190,10 @@ describe('invariant: a long demo playthrough through the real pipeline has no si
 
   it('matches every turn-to-turn difference with notice events', async () => {
     mock.setTextHandler(demoTextHandler)
+    // M20: walking back in on a hostile (or waking beside one) starts the fight at once, so this
+    // script spends more of its turns fighting: it trains before its first fight to see a growth.
     const inputs = [
-      'go north', 'hello there', 'trade', 'buy something', 'take the rope', 'attack', 'attack', 'attack', 'search the room', 'I train hard',
+      'go north', 'hello there', 'trade', 'buy something', 'take the rope', 'I train hard', 'attack', 'attack', 'attack', 'search the room',
       'go back', 'rest', 'drink the potion', 'I study the old map', 'hello everyone', 'toughen up hauling stones', 'attack',
       'pull the rusty lever', 'go north', 'I sleep', 'dodge drills', 'I pick the lock and find a crown', 'attack', 'wait',
     ]

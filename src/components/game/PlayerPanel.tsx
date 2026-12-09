@@ -1,5 +1,5 @@
-import type { AdventureDoc, Room } from '@adventure/shared'
-import type { ReactNode } from 'react'
+import { visitedRoomIds, type AdventureDoc, type Room } from '@adventure/shared'
+import { useMemo, type ReactNode } from 'react'
 import { btn } from '../ui'
 
 interface Props {
@@ -28,6 +28,8 @@ function exitName(id: string): string {
  */
 export function PlayerPanel({ adventure, room, disabled, onSuggest, tools }: Props) {
   const inCombat = !!adventure.combat
+  // M20: a way out to a place the player has already been gets a small "visited" mark.
+  const visited = useMemo(() => visitedRoomIds(adventure), [adventure])
   return (
     <div className="flex flex-col gap-2 text-sm">
       {tools && (
@@ -43,6 +45,12 @@ export function PlayerPanel({ adventure, room, disabled, onSuggest, tools }: Pro
             {room.exits.map((e) => (
               <button key={e.id} type="button" data-testid="exit-chip" className={`${btn.chip} shrink-0`} disabled={disabled} onClick={() => onSuggest(`go ${e.id}`)} title={e.label}>
                 {exitName(e.id)}
+                {e.targetRoomId && visited.has(e.targetRoomId) && (
+                  <>
+                    {' '}
+                    <VisitedMark />
+                  </>
+                )}
                 {e.locked && <span className="text-xs text-slate-400">(locked)</span>}
               </button>
             ))}
@@ -50,5 +58,18 @@ export function PlayerPanel({ adventure, room, disabled, onSuggest, tools }: Pro
         </div>
       )}
     </div>
+  )
+}
+
+/** M20: "you have been there" beside a way out (footprints; screen readers hear "visited"). */
+function VisitedMark() {
+  return (
+    <svg role="img" aria-label="visited" data-testid="exit-visited" viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0 text-emerald-300" fill="currentColor">
+      <title>Visited</title>
+      <ellipse cx="8" cy="8.5" rx="2.6" ry="3.6" />
+      <ellipse cx="8" cy="15.3" rx="1.7" ry="1.4" />
+      <ellipse cx="16" cy="11.5" rx="2.6" ry="3.6" />
+      <ellipse cx="16" cy="18.3" rx="1.7" ry="1.4" />
+    </svg>
   )
 }

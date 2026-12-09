@@ -593,6 +593,19 @@ export function buildRoom(p: RoomProposal, opts: BuildRoomOptions, sink: ClampSi
   }
 }
 
+// ---------------------------------------------------------------- visited places (M20)
+
+/**
+ * Rooms the player has stood in (M20: "Ways out" marks an exit leading to one). From the first-visit
+ * record (M13) plus where they are, where they came from and the checkpoint, so saves from before
+ * M13 (no record) still know their way back.
+ */
+export function visitedRoomIds(adv: Pick<Adventure, 'currentRoomId' | 'previousRoomId' | 'checkpoint'> & Partial<Pick<Adventure, 'firstVisits'>>): Set<string> {
+  const out = new Set((adv.firstVisits ?? []).map((v) => v.roomId))
+  for (const id of [adv.currentRoomId, adv.previousRoomId, adv.checkpoint?.roomId, adv.checkpoint?.previousRoomId]) if (id) out.add(id)
+  return out
+}
+
 // ---------------------------------------------------------------- used hotspots (M10)
 
 /**
@@ -600,8 +613,13 @@ export function buildRoom(p: RoomProposal, opts: BuildRoomOptions, sink: ClampSi
  * lever") it is no longer highlighted or tappable; the player may still type the same thing.
  * Exits stay: a way out is used again and again (and is also in the room's "Ways out").
  */
-export function hotspotUsable(room: Pick<Room, 'usedHotspotIds'>, hotspot: Pick<Hotspot, 'id' | 'kind'>): boolean {
-  return hotspot.kind === 'exit' || !(room.usedHotspotIds ?? []).includes(hotspot.id)
+export function hotspotUsable(room: Pick<Room, 'usedHotspotIds'> & Partial<Pick<Room, 'groundItems'>>, hotspot: Pick<Hotspot, 'id' | 'kind'> & Partial<Pick<Hotspot, 'targetId'>>): boolean {
+  if (hotspot.kind === 'exit') return true
+  if ((room.usedHotspotIds ?? []).includes(hotspot.id)) return false
+  // M20: "Take the brass key" once the key is no longer lying here (picked up from the ground tray,
+  // taken in a fight's loot card) would only answer "that is not on the ground here".
+  if (hotspot.kind === 'item' && hotspot.targetId && room.groundItems && !room.groundItems.some((it) => it.id === hotspot.targetId)) return false
+  return true
 }
 
 /** Record that the player took a hotspot's action in a room (no-op for exits and unknown ids). */

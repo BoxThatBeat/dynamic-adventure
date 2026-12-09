@@ -5,7 +5,7 @@ import { sampleAssetDoc } from '../../test/assetFixtures'
 import { PRESET_STYLES } from '../game/prompts'
 import { assetHash, assetKeyFor } from './hash'
 import { generationSpec } from './job'
-import { backgroundPrompt, chosenStyleLine, iconPrompt, scarEditPrompt, spritePrompt, variantEditPrompt } from './prompts'
+import { backgroundPrompt, chosenStyleLine, iconPrompt, scarEditPrompt, spritePrompt, subjectAlone, variantEditPrompt } from './prompts'
 
 /**
  * M17 part B: the art style dropdown. "Default" sends no style, so every picture prompt (and every
@@ -14,7 +14,17 @@ import { backgroundPrompt, chosenStyleLine, iconPrompt, scarEditPrompt, spritePr
  * GOLDEN was computed from the pre-M17 code (commit 18158b7, functions/src/images/prompts.ts and
  * hash.ts at that commit) with exactly the inputs below. If this test fails, a "Default" adventure
  * no longer gets the pictures it used to: fix the prompt code, do not update the constant.
+ *
+ * M20 changed the wording on purpose for every style (the owner asked for it: sprites and icons
+ * alone, without ground or shadow; portrait ground near the bottom). The test takes exactly those
+ * M20 sentences back out before hashing, so it still proves that nothing else changed.
  */
+const M20_PORTRAIT_GROUND = 'standing on open ground near the bottom of the picture (about 85% of the way down): keep the lower half open, simple floor or ground. '
+const PRE_M20_PORTRAIT_GROUND =
+  'standing on open ground about 40–50% of the way down: keep that band clear, and keep the lower half simple floor or ground (the game text panel covers it). '
+const withoutM20 = (prompt: string) =>
+  prompt.split(subjectAlone('character')).join('').split(subjectAlone('object')).join('').replace(M20_PORTRAIT_GROUND, PRE_M20_PORTRAIT_GROUND)
+
 const GOLDEN = '07a204b00275b93537fbcba6182c8629cc650993a628a6ba581b21bba3f98043'
 
 const req = (artStyle: string, over: Partial<ImageRequest> = {}): ImageRequest => ({
@@ -46,7 +56,8 @@ describe('art styles (M17)', () => {
       parts.push(assetHash(assetKeyFor(req(advStyle), null)))
     }
     expect(parts).toHaveLength(40)
-    expect(createHash('sha256').update(parts.join('\n---\n')).digest('hex')).toBe(GOLDEN)
+    expect(parts.filter((p) => p !== withoutM20(p))).toHaveLength(4 * (1 + 6)) // the portrait background, and every sprite, icon and sprite edit
+    expect(createHash('sha256').update(parts.map(withoutM20).join('\n---\n')).digest('hex')).toBe(GOLDEN)
   })
 
   it('the list: 8–12 styles, unique ids, technique-and-look prompts, and unknown ids are refused', () => {

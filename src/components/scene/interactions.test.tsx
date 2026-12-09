@@ -1,5 +1,5 @@
 import { DEFAULT_SLOTS, priceFor, type Character, type Room } from '@adventure/shared'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SpeechLine } from '../../lib/dialogue'
@@ -196,6 +196,24 @@ describe('characters', () => {
     expect(onExamine).toHaveBeenCalled()
     await userEvent.keyboard('{Escape}')
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('M20: a hostile character’s card shows their defence beside their health; a friendly one shows neither', async () => {
+    const brute = character('char-2-joss', 'Joss', { hostile: true, role: 'enemy', stats: { hp: 6, maxHp: 9, armor: 2, agility: 1 } as Character['stats'] })
+    await renderScene(<CharacterCard character={brute} slotId="right" insets={insets} busy={false} onTalk={() => {}} onExamine={() => {}} onClose={() => {}} />)
+    const card = screen.getByRole('dialog', { name: 'Joss' })
+    expect(card).toHaveTextContent('6/9 HP')
+    expect(within(card).getByRole('img', { name: 'defence 13' })).toHaveTextContent('13')
+    cleanup()
+    await renderScene(<CharacterCard character={mira} slotId="left" insets={insets} busy={false} onTalk={() => {}} onExamine={() => {}} onClose={() => {}} />)
+    expect(screen.queryByTestId('enemy-defence')).toBeNull()
+    // The name plate under a hostile sprite (outside a fight) shows it too.
+    cleanup()
+    render(<Scene room={room} characters={[mira, brute]} orientation="portrait" preset="fantasy" />)
+    act(() => firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait')))
+    const plate = screen.getByRole('figure', { name: 'Joss' })
+    expect(plate).toHaveTextContent('Joss6/913')
+    expect(within(screen.getByRole('figure', { name: 'Mira' })).queryByTestId('enemy-defence')).toBeNull()
   })
 
   it('M13: a trader’s card lists their wares at the price they would charge, and that they buy; no buy buttons', async () => {

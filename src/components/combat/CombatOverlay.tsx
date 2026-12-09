@@ -1,6 +1,7 @@
-import { PLAYER_ID, type Character } from '@adventure/shared'
+import { PLAYER_ID, characterDefense, type Character } from '@adventure/shared'
 import type { HitFeedback } from '../../lib/combat'
 import { useSceneGeometry } from '../scene/sceneGeometry'
+import { DefenceBadge } from './DefenceBadge'
 import { HpBar } from './HpBar'
 
 /** Height of an HP plate above an enemy's head (px), and the speech-bubble lift that clears it. */
@@ -46,7 +47,8 @@ export function CombatOverlay({ enemies, slotOf, fallen, targetId, insets, feedb
         const slot = slotOf[e.id]
         const box = slot ? geometry.slotBox(slot) : null
         if (!box) return null
-        const width = clamp(box.width * 0.9, 76, 120)
+        // M20: wide enough for the defence too.
+        const width = clamp(box.width * 0.9, 100, 140)
         const left = clamp(box.head.x - width / 2, 4, W - width - 4)
         const y = clamp(box.head.y - HP_PLATE_HEIGHT - 2, top, Math.max(top, bottom))
         const on = e.id === targetId
@@ -56,7 +58,7 @@ export function CombatOverlay({ enemies, slotOf, fallen, targetId, insets, feedb
             type="button"
             data-testid="enemy-hp"
             data-character-id={e.id}
-            aria-label={`Target ${e.name}, ${e.stats.hp} of ${e.stats.maxHp} health`}
+            aria-label={`Target ${e.name}, ${e.stats.hp} of ${e.stats.maxHp} health, defence ${characterDefense(e)}`}
             aria-pressed={on}
             disabled={!onTarget}
             onClick={() => onTarget?.(e.id)}
@@ -67,6 +69,7 @@ export function CombatOverlay({ enemies, slotOf, fallen, targetId, insets, feedb
             <span className="shrink-0 text-[10px] font-semibold tabular-nums leading-none text-red-100">
               {e.stats.hp}/{e.stats.maxHp}
             </span>
+            <DefenceBadge character={e} className="text-[10px] font-semibold leading-none text-sky-200" />
           </button>
         )
       })}

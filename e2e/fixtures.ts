@@ -122,16 +122,22 @@ export class Game {
 
   /**
    * A point on the scene's picture with nothing tappable on it (no hotspot, sprite, bubble or
-   * button), well clear of the Story button: a tap there is "tap the picture" (M16 Look).
+   * button), well clear of the Story button: a tap there is "tap the picture" (M16 Look). Clear
+   * for 16 px around too: a touch tap is a finger, and the browser moves a tap in a thin gap
+   * between two hotspots onto the nearer one.
    */
   async emptyScenePoint(): Promise<{ x: number; y: number }> {
     const point = await this.page.evaluate(() => {
       const scene = document.querySelector('[data-testid=scene]')!.getBoundingClientRect()
       const busy = 'button, a, [role=dialog], [data-testid=speech-bubble], [data-testid=speech-chip], [data-testid=hotspot], figure, [data-testid=enemy-hp], [data-testid=phone-scene-bar], h2'
+      const empty = (x: number, y: number) => {
+        const el = document.elementFromPoint(x, y)
+        return !!el && !!el.closest('[data-testid=scene]') && !el.closest(busy)
+      }
+      const R = 16
       for (let y = scene.top + scene.height * 0.15; y < scene.bottom - 140; y += 17) {
         for (let x = scene.left + 30; x < scene.right - 30; x += 23) {
-          const el = document.elementFromPoint(x, y)
-          if (el && el.closest('[data-testid=scene]') && !el.closest(busy)) return { x, y }
+          if ([[0, 0], [-R, 0], [R, 0], [0, -R], [0, R], [-R, -R], [R, R], [-R, R], [R, -R]].every(([dx, dy]) => empty(x + dx!, y + dy!))) return { x, y }
         }
       }
       return null

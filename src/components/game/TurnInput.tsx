@@ -18,6 +18,8 @@ interface Props {
   /** Show the "Using <item>" chip (off when the item panel above already shows the selection). */
   itemChip?: boolean
   inputRef?: RefObject<HTMLTextAreaElement | null>
+  /** M20: a control before the text box in the same row (the phone's "back to the scene" button). */
+  leading?: ReactNode
 }
 
 function Chip({ children, onClear, clearLabel, testId }: { children: ReactNode; onClear?: () => void; clearLabel: string; testId: string }) {
@@ -50,6 +52,7 @@ export function TurnInput({
   onClearItem,
   itemChip = true,
   inputRef,
+  leading,
 }: Props) {
   const text = value.trim()
   const send = (e?: FormEvent) => {
@@ -85,6 +88,7 @@ export function TurnInput({
         </div>
       )}
       <div className="flex items-end gap-2">
+      {leading}
       <label htmlFor="turn-input" className="sr-only">
         {item ? `What you do with the ${item.name}` : addressee ? `Say something to ${addressee.name}` : 'Your action'}
       </label>

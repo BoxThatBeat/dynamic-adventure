@@ -13,7 +13,7 @@ import { DeathScreen, FightOverCard } from './CombatOutcome'
 import { CombatOverlay, HP_PLATE_HEIGHT } from './CombatOverlay'
 
 const ghoul = enemy('char-5-ghoul', 'Ghoul', { stats: { ...enemy('x', 'x').stats, hp: 5, maxHp: 8 } })
-const rat = enemy('char-6-rat', 'Rat', { stats: { ...enemy('x', 'x').stats, hp: 3, maxHp: 4 } })
+const rat = enemy('char-6-rat', 'Rat', { stats: { ...enemy('x', 'x').stats, hp: 3, maxHp: 4, armor: 2 } })
 
 function controls({ hotbar = [sword, dagger, potion], selection = IDLE as HotbarSelection, targetId = ghoul.id, busy = false } = {}) {
   const onAction = vi.fn<(a: ClientPlayerAction) => void>()
@@ -40,7 +40,7 @@ function controls({ hotbar = [sword, dagger, potion], selection = IDLE as Hotbar
 }
 
 describe('CombatControls', () => {
-  it('shows round, turn (no second player HP bar, M11), turn order and a card per enemy with HP', () => {
+  it('shows round, turn (no second player HP bar, M11), turn order and a card per enemy with HP and defence (M20)', () => {
     controls()
     const panel = screen.getByTestId('combat-controls')
     expect(panel).toHaveTextContent('Round 3')
@@ -48,7 +48,9 @@ describe('CombatControls', () => {
     expect(screen.queryByLabelText(/Your health/)).toBeNull()
     expect(within(screen.getByRole('list', { name: 'Turn order' })).getAllByRole('listitem').map((li) => li.textContent?.replace('›', ''))).toEqual(['You', 'Ghoul', 'Rat'])
     const cards = screen.getAllByTestId('target-card')
-    expect(cards.map((c) => c.textContent)).toEqual(['Ghoul5/8', 'Rat3/4'])
+    // M20: defence = 10 + armour + agility (the rules engine's number), beside the health.
+    expect(cards.map((c) => c.textContent)).toEqual(['Ghoul5/811', 'Rat3/413'])
+    expect(within(cards[1]!).getByRole('img', { name: 'defence 13' })).toBeVisible()
     expect(cards[0]).toHaveAttribute('aria-checked', 'true')
   })
 
@@ -127,7 +129,8 @@ describe('CombatOverlay', () => {
   it('anchors an HP plate above each enemy head, clamped clear of the header and the sheet', async () => {
     const { geometry, onTarget } = overlay()
     const plates = screen.getAllByTestId('enemy-hp')
-    expect(plates.map((p) => p.textContent)).toEqual(['5/8', '3/4'])
+    expect(plates.map((p) => p.textContent)).toEqual(['5/811', '3/413'])
+    expect(plates[1]).toHaveAccessibleName('Target Rat, 3 of 4 health, defence 13')
     expect(plates[0]).toHaveAttribute('aria-pressed', 'true')
     for (const [i, slot] of [slot0, slot1].entries()) {
       const box = geometry.slotBox(slot)!
@@ -136,7 +139,7 @@ describe('CombatOverlay', () => {
       expect(top + HP_PLATE_HEIGHT).toBeLessThanOrEqual(844 - 470)
       expect(top).toBeLessThanOrEqual(Math.max(64, box.head.y - HP_PLATE_HEIGHT - 2) + 0.01)
       const left = parseFloat(plates[i]!.style.left)
-      expect(left + parseFloat(plates[i]!.style.width) / 2).toBeCloseTo(Math.min(Math.max(box.head.x, 4 + 38), 390 - 4 - 38), -1)
+      expect(left + parseFloat(plates[i]!.style.width) / 2).toBeCloseTo(Math.min(Math.max(box.head.x, 4 + parseFloat(plates[i]!.style.width) / 2), 390 - 4 - parseFloat(plates[i]!.style.width) / 2), -1)
     }
     await userEvent.click(plates[1]!)
     expect(onTarget).toHaveBeenCalledWith(rat.id)

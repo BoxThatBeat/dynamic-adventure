@@ -11,14 +11,16 @@ import { resetClipCache } from '../lib/audio/clipCache'
 
 // M16: the game screen in the phone layout (the predicate itself is tested in lib/m16.test.ts).
 vi.mock('../lib/phoneLayout', () => ({ usePhoneLayout: () => true }))
+// The mocked steps answer with a log entry the screen already has (n below its logSeq): M20 keeps a
+// step pending until its save is on screen (GameScreen.m20.test.tsx covers that wait).
 vi.mock('firebase/firestore', () => firestoreMock.module)
 vi.mock('../firebase', () => ({ db: {}, usingEmulators: false }))
 vi.mock('../lib/orientation', () => ({ useOrientation: () => 'portrait' }))
-const takeTurn = vi.fn<(req: unknown) => Promise<{ n: number; turn: number; narration: string; status: 'active' }>>(async () => ({ n: 9, turn: 4, narration: 'ok', status: 'active' }))
+const takeTurn = vi.fn<(req: unknown) => Promise<{ n: number; turn: number; narration: string; status: 'active' }>>(async () => ({ n: 0, turn: 4, narration: 'ok', status: 'active' }))
 vi.mock('../api', () => ({
   takeTurn: (req: unknown) => takeTurn(req),
   craftItems: vi.fn<() => Promise<never>>(),
-  playerAction: vi.fn<() => Promise<unknown>>(async () => ({ n: 11, status: 'accepted', reason: null, narration: 'ok' })),
+  playerAction: vi.fn<() => Promise<unknown>>(async () => ({ n: 0, status: 'accepted', reason: null, narration: 'ok' })),
   ensureOrientation: vi.fn<() => Promise<{ changed: boolean }>>(async () => ({ changed: false })),
   retryAsset: vi.fn<() => Promise<never>>(),
   speakLine: vi.fn<() => Promise<unknown>>(async () => ({ status: 'unavailable', url: null, cached: false, resetsAtMs: null })),
@@ -148,6 +150,28 @@ describe('GameScreen on a phone (M16)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Mira: talk or examine' }))
     expect(screen.getByRole('dialog', { name: 'Mira' })).toBeInTheDocument()
     expect(looking()).toBe('false')
+  })
+
+  it('M20: "back to the scene" is a button at the bottom, beside the input; the top bar has no chevron (pull-down still closes)', async () => {
+    await open()
+    await userEvent.click(screen.getByTestId('story-button'))
+    const back = screen.getByTestId('scene-button')
+    expect(back).toHaveAccessibleName('Back to the scene')
+    expect(back).toHaveTextContent('Scene')
+    expect(screen.getByTestId('transcript-bar')).not.toContainElement(back)
+    expect(within(screen.getByTestId('transcript-bar')).queryByRole('button', { name: /scene/i })).toBeNull()
+    // In the input's row, before the text box.
+    const row = screen.getByLabelText('Your action').parentElement!
+    expect(row).toContainElement(back)
+    expect(row.firstElementChild).toBe(back)
+    await userEvent.click(back)
+    expect(transcript()).toHaveAttribute('data-open', 'false')
+    // The pull-down on the top bar still closes it.
+    await userEvent.click(screen.getByTestId('story-button'))
+    const bar = screen.getByTestId('transcript-bar')
+    fireEvent.touchStart(bar, { touches: [{ clientX: 100, clientY: 20 }] })
+    fireEvent.touchEnd(bar, { changedTouches: [{ clientX: 104, clientY: 120 }] })
+    expect(transcript()).toHaveAttribute('data-open', 'false')
   })
 
   it('a highlight puts its words in the input; sent unedited it is the hotspot (hidden on send), edited it is typed', async () => {

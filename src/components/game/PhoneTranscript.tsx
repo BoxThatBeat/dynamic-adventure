@@ -84,16 +84,16 @@ export function PhoneSceneBar({ barRef, open, onOpen, unread, pending, looking, 
 
 interface TopBarProps {
   children: ReactNode
-  cue: SceneCue | null
+  /** Pull-down on the bar closes the transcript. */
   onClose: () => void
 }
 
 /**
- * The transcript's top bar (M16): a grab handle (pull down to close), the header's contents (saves,
- * title, gold / lives / health, sound) and the "back to the scene" button, which carries the cue
- * when the scene changed while the player was reading.
+ * The transcript's top bar (M16): a grab handle (pull down to close) and the header's contents
+ * (saves, title, gold / lives / health, sound). M20: the "back to the scene" button moved from here
+ * (top right, out of thumb reach) to the bottom of the transcript: SceneReturnButton.
  */
-export function TranscriptTopBar({ children, cue, onClose }: TopBarProps) {
+export function TranscriptTopBar({ children, onClose }: TopBarProps) {
   const start = useRef<{ x: number; y: number } | null>(null)
   const onTouchStart = (e: TouchEvent) => {
     const t = e.touches[0]
@@ -116,27 +116,47 @@ export function TranscriptTopBar({ children, cue, onClose }: TopBarProps) {
       data-testid="transcript-bar"
     >
       <div aria-hidden="true" className="mx-auto h-1 w-10 rounded-full bg-slate-600/80" />
-      <div className="flex items-center gap-2 px-2 pb-1.5 pt-1">
-        {children}
-        <button
-          type="button"
-          data-testid="scene-button"
-          data-cue={cue ?? ''}
-          onClick={onClose}
-          aria-label={cue ? `Back to the scene: ${SCENE_CUE_TEXT[cue].toLowerCase()}` : 'Back to the scene'}
-          title="Back to the scene"
-          className={`relative inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${cue ? 'bg-amber-400 text-slate-950 hover:bg-amber-300' : 'text-slate-100 hover:bg-slate-800'}`}
-        >
-          <ChevronDown className="h-6 w-6" />
-          {cue && (
-            <span aria-hidden="true" className="absolute -right-0.5 -top-0.5 flex h-3 w-3">
-              <span className="absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-75 motion-safe:animate-ping" />
-              <span className="relative inline-flex h-3 w-3 rounded-full bg-amber-500 ring-2 ring-slate-950" />
-            </span>
-          )}
-        </button>
-      </div>
+      <div className="flex items-center gap-2 px-2 pb-1.5 pt-1">{children}</div>
     </header>
+  )
+}
+
+function PictureIcon({ className = 'h-5 w-5' }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+      <path d="m3.5 17 5-5.5 4 4 2.5-2.5 5.5 5" />
+      <circle cx="16" cy="9" r="1.6" />
+    </svg>
+  )
+}
+
+/**
+ * M20: back to the scene from the bottom of the transcript, beside the input (in thumb reach),
+ * carrying the cue when the scene changed while the player was reading (M16).
+ */
+export function SceneReturnButton({ cue, onClose }: { cue: SceneCue | null; onClose: () => void }) {
+  return (
+    <button
+      type="button"
+      data-testid="scene-button"
+      data-cue={cue ?? ''}
+      onClick={onClose}
+      aria-label={cue ? `Back to the scene: ${SCENE_CUE_TEXT[cue].toLowerCase()}` : 'Back to the scene'}
+      title="Back to the scene"
+      className={`relative inline-flex min-h-11 min-w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-2 text-[11px] font-semibold leading-none focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${
+        cue ? 'border-amber-300 bg-amber-400 text-slate-950 hover:bg-amber-300' : 'border-slate-600 bg-slate-900 text-slate-100 hover:bg-slate-800'
+      }`}
+    >
+      <PictureIcon />
+      <span aria-hidden="true">Scene</span>
+      {cue && (
+        <span aria-hidden="true" className="absolute -right-1 -top-1 flex h-3 w-3">
+          <span className="absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-75 motion-safe:animate-ping" />
+          <span className="relative inline-flex h-3 w-3 rounded-full bg-amber-500 ring-2 ring-slate-950" />
+        </span>
+      )}
+    </button>
   )
 }
 

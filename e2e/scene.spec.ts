@@ -68,6 +68,58 @@ test.describe('the scene', () => {
     await game.sceneSettled({ sprites: 1 })
   })
 
+  test('M20: characters stand in the lower three quarters of the scene, feet near the bottom; their bubbles and the hotspots still fit', async ({ game, page }) => {
+    await game.newAdventure()
+    await game.turn('hello, is anyone there?') // the Weary Traveller arrives
+    await game.turn('I want to trade') // Pedlar Quill arrives
+    await game.sceneSettled({ sprites: 2 })
+    await game.toScene()
+    const scene = (await game.scene.boundingBox())!
+    for (const name of ['Weary Traveller', 'Pedlar Quill']) {
+      const figure = game.scene.getByRole('figure', { name })
+      // The slot box the sprite is drawn in (the picture is bottom-aligned in it) and the picture itself.
+      for (const box of [(await figure.boundingBox())!, (await figure.locator('img[data-layer=shown]').boundingBox())!]) {
+        const top = (box.y - scene.y) / scene.height
+        const feet = (box.y + box.height - scene.y) / scene.height
+        expect(top, `${name}: top of the sprite`).toBeGreaterThanOrEqual(0.25)
+        expect(feet, `${name}: feet near the bottom`).toBeGreaterThanOrEqual(0.8)
+        expect(feet, `${name}: feet on screen`).toBeLessThanOrEqual(1)
+      }
+    }
+    // Their words still fit above them, inside the scene.
+    await expect(page.getByTestId('speech-bubble').first()).toBeVisible()
+    await expectWhole(game)
+    await shot(game, 'm20-sprites-on-the-ground')
+    // Hotspots still lie inside the scene and are not hidden behind the characters.
+    await game.tap(page.getByRole('button', { name: /^Dismiss .* words$/ }).first())
+    if (!game.touch) await page.mouse.move(1, 1)
+    await game.look(true)
+    const spots = page.getByTestId('hotspot').and(page.locator('[data-shown=true]'))
+    expect(await spots.count()).toBeGreaterThan(0)
+    for (const spot of await spots.all()) {
+      const b = (await spot.boundingBox())!
+      expect(b.y).toBeGreaterThanOrEqual(scene.y - 1)
+      expect(b.y + b.height).toBeLessThanOrEqual(scene.y + scene.height + 1)
+      const hit = await page.evaluate(([x, y]) => !!document.elementFromPoint(x!, y!)?.closest('[data-testid=hotspot]'), [b.x + b.width / 2, b.y + b.height / 2])
+      expect(hit, 'the middle of each hotspot can be tapped').toBe(true)
+    }
+    await shot(game, 'm20-hotspots-with-characters')
+    await game.look(false)
+  })
+
+  test('M20: a way out back to a place already visited carries a "visited" mark', async ({ game, page }) => {
+    await game.newAdventure()
+    await game.story()
+    const chips = page.getByTestId('exit-chip')
+    const visited = chips.filter({ has: page.getByRole('img', { name: 'visited' }) })
+    await expect(chips.first()).toBeVisible()
+    await expect(visited).toHaveCount(0) // nowhere has been visited yet
+    await game.turn('go north')
+    await game.story()
+    await expect(visited).toHaveCount(1) // the way back to the gate
+    await expect(visited.first()).toBeVisible()
+  })
+
   test('speech bubbles: several speakers, Reply addresses one, dismiss, the character card', async ({ game, page }) => {
     await game.newAdventure()
     await game.turn('hello, is anyone there?') // the Weary Traveller arrives

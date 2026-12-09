@@ -85,6 +85,7 @@ import {
   currentBackgroundTarget,
   currentRoom,
   firstFreeSlot,
+  hotbarIndexOf,
   initBackgroundVariant,
   itemIconRequest,
   oppositeExitId,
@@ -94,6 +95,9 @@ import {
 } from './world'
 
 // ================================================================ public types
+
+/** M20: why something on the ground cannot be picked up (it stays where it lies). */
+export const HANDS_FULL = `your hands are full: all ${HOTBAR_SIZE} hotbar slots are taken (drop or use something first)`
 
 export interface EngineOptions {
   /** The client's current screen orientation (backgrounds are generated for it only). */
@@ -429,7 +433,13 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
     if (args.itemId) {
       const list = giver ? giver.inventory : currentRoom(ctx.world).groundItems
       const idx = list.findIndex((it) => it.id === args.itemId)
-      if (idx < 0) reject('not_found', `"${args.itemId}" is not ${giver ? `carried by ${giver.name}` : 'on the ground here'}`)
+      if (idx < 0) {
+        if (!giver && hotbarIndexOf(ctx.world, args.itemId) >= 0) reject('not_allowed', `"${args.itemId}" is already in the player's hotbar`)
+        reject('not_found', `"${args.itemId}" is not ${giver ? `carried by ${giver.name}` : 'on the ground here'}`)
+      }
+      // M20: picking something up off the ground is all or nothing: with no free hotbar slot it stays
+      // where it lies (no "take it and drop it again" that looks like a gift but changes nothing).
+      if (!giver && firstFreeSlot(ctx.world) < 0) reject('capacity', HANDS_FULL)
       item = list.splice(idx, 1)[0]!
       from = giver ? 'character' : 'ground'
     } else {
@@ -747,8 +757,11 @@ function applyPlayerActionTo(ctx: Ctx, action: PlayerAction): void {
     case 'pick_up': {
       const room = currentRoom(ctx.world)
       const idx = room.groundItems.findIndex((it) => it.id === action.itemId)
-      if (idx < 0) reject('not_found', `"${action.itemId}" is not on the ground here`)
-      if (firstFreeSlot(ctx.world) < 0) reject('capacity', `the hotbar is full (${HOTBAR_SIZE})`)
+      if (idx < 0) {
+        if (hotbarIndexOf(ctx.world, action.itemId) >= 0) reject('not_allowed', 'you are already carrying that')
+        reject('not_found', `"${action.itemId}" is not on the ground here`)
+      }
+      if (firstFreeSlot(ctx.world) < 0) reject('capacity', HANDS_FULL)
       const [item] = room.groundItems.splice(idx, 1)
       giveToPlayer(ctx, item!, 'ground', null, 0)
       return

@@ -1625,3 +1625,83 @@ An admin is just an entry with `admin: true`; `npm run allowlist -- admin` makes
   writes. App Check (not built) would be the next step if strangers ever hammered them.
 - **Emulator bypass** (local play without enforcement) still admits everyone to the player callables, but never to the
   admin callables: run `npm run allowlist -- admin` against the emulator to see the page locally.
+
+## M20 — Fixes and scene polish (2026-12-09, not deployed)
+
+Eight playtest fixes. Nothing to do at deploy beyond the usual `firebase deploy`: no new secrets, indexes or rules.
+Old saves load unchanged (no new stored fields; old rooms' character positions are read as the new ones).
+
+### What changed, in plain words
+
+1. **No more "A turn is being played in another window".** That message (and its spinner) is gone everywhere. It was
+   almost always your *own* turn: the server answers a moment before the saved game reaches the screen, and in that
+   moment the screen still saw the turn as "in progress". Now the normal "Thinking…" line stays until the saved turn
+   is on screen. If a second window really is playing at the same moment, the turn you send is refused with a short
+   orange note ("Your previous action is still being played. Wait a moment."); your text stays in the box.
+2. **Enemy defence is shown** beside its health: a small shield with a number on the fight panel's target cards, the
+   health plate over an enemy's head, the name plate under a hostile character, and a hostile character's card. The
+   number is what an attack roll must reach (10 + armour + agility), the same number the dice log shows. Screen
+   readers hear "defence 12".
+3. **"Ways out" marks places you have been**: a small footprints icon (screen readers: "visited") beside a way out that
+   leads to a room you have already stood in.
+4. **Phone transcript: "Scene" button at the bottom**, left of the text box (thumb reach). The chevron at the top right
+   is gone; pulling the top bar down still closes the transcript. The button still pulses when the scene changed.
+5. **Character and item pictures are asked to show the subject alone**: no background objects, scenery, ground, floor,
+   terrain, platform, pedestal or shadow under it. This is in the one place picture prompts are written
+   (`functions/src/images/prompts.ts`) and covers new characters, item icons and edits of a character's look.
+   Pictures already drawn keep their look (their ids did not change); new ones use the new wording.
+6. **Characters stand on the ground.** On a phone their feet are now about 86% of the way down the picture (they were
+   at half-way), so they stand in the lower part of the scene with their heads a little below the middle. Desktop was
+   already near the bottom and is unchanged. Rooms of adventures already under way move their characters too.
+   New portrait backgrounds are asked for open ground near the bottom (not "around 40–50% down").
+   *Why they were too high:* the phone positions were made for the old phone screen, where the story covered the lower
+   half of the picture, so characters had to stand at half height. Since the phone layout change (M16) the picture fills
+   the whole phone, but the positions stayed, and the bigger sprites of M10 grew upwards from those same feet. A
+   character drawn with a patch of floor or a shadow under it (point 5) stood even higher, because that patch is part of
+   the cut-out picture.
+   On a tablet held upright (story panel over the lower part of the picture) characters stand just above the panel and
+   are shrunk a little if needed so their heads stay under the header.
+7. **Dying: you wake in the room you came from**, not where you fell. If there is no such room (you fell in the first
+   room) you wake where you are. A new rule in the game code: whenever you enter or wake in a room with a hostile
+   living character, the fight starts at once. So walking back to the enemy restarts the fight, and waking next to one
+   never leaves it standing idle (when you wake next to it, you move first). Enemies heal as before. Losing the quest
+   ("time turns back") follows exactly the same flow.
+8. **The item that could not be picked up.** Reproduced and fixed. See "Item bug: what it was" below.
+
+### Item bug: what it was
+
+Reproduced in a test of the game screen: tap an item on the ground; the server picks it up and answers at once, but the
+saved game (hotbar and room) reaches the screen a moment later through the live connection. In that moment the screen
+let you tap again on the old picture of the room, where the item was still lying, and the second tap was refused: "the
+item is not on the ground here". On a slow phone connection that moment is long enough to look like "nothing happened,
+then an error". The fix: a step now counts as finished only when its saved result is on the screen (or after 10 seconds
+at most), so the item is in your hotbar and gone from the ground before you can tap again.
+
+The game rules were also made stricter, so a pick-up is always all-or-nothing, whichever way it happens (the button or
+the storyteller):
+- With a full hotbar the item stays on the ground with the reason "your hands are full: all 8 hotbar slots are taken
+  (drop or use something first)". Before, the storyteller's path could take the item and drop it again.
+- Tapping an item already in your hotbar answers "you are already carrying that".
+- An item whose id clashed with one already in the hotbar gets a new id instead of being half-added.
+- A picture hotspot for an item stops offering "Take" once the item is gone, and the storyteller is told it is taken.
+
+I cannot prove that your playtest hit the screen race rather than one of the rule cases; all of them are fixed.
+
+### Decisions
+
+- Waking next to an enemy: you get the first move, and it does not count as a new encounter for the fight budget.
+  Walking into a room with an enemy does count, like any other fight.
+- After waking, "where you came from" is cleared, so dying again right away wakes you in the same room.
+- A character who must survive for the quest (and is revived when the quest is lost) keeps their mood; if they were
+  hostile, walking back to them starts the fight again, as the rule says.
+- The visited mark uses the first-visit record (M13) plus where you are, came from and last woke, so older saves
+  without that record still mark the way back.
+
+### What to check on the live site
+
+- Phone: characters' feet on the drawn ground with the new pictures (old backgrounds drew ground around half-way, so
+  in rooms made before this change characters may stand below the drawn horizon); bubbles above their heads.
+- A new character's picture: no ground patch or shadow under the feet.
+- Desktop and an upright tablet: characters fully visible above the story panel.
+- Die in a second room: you wake in the room before it; walk back: the fight starts at once.
+- Two windows on the same adventure, send in both: the second shows the orange note, no spinner.

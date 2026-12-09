@@ -133,9 +133,10 @@ describe('combat (M6)', () => {
     expect((await adventure(id)).player.hotbar.some((it) => it?.id === fang.id)).toBe(true)
   })
 
-  it('dying restores the checkpoint (enemies heal), and the last death ends the adventure in defeat', async () => {
+  it('dying wakes the player in the room they came from (M20; enemies heal), walking back in restarts the fight, and the last death ends the adventure in defeat', async () => {
     const uid = 'm6-death'
     const id = await create(uid, 'death-1')
+    const start = (await adventure(id)).currentRoomId
     await turn(uid, id, 'go north')
     const checkpoint = (await adventure(id)).checkpoint!
     expect(checkpoint.roomId).toBe((await adventure(id)).currentRoomId)
@@ -147,7 +148,9 @@ describe('combat (M6)', () => {
 
     await fightWith(uid, id, () => ({ kind: 'combat_defend' }))
     const after = await adventure(id)
-    expect(after).toMatchObject({ status: 'active', combat: null, currentRoomId: checkpoint.roomId })
+    // M20: not where they fell, but where they came from (the champion is not there: no fight).
+    expect(checkpoint.previousRoomId).toBe(start)
+    expect(after).toMatchObject({ status: 'active', combat: null, currentRoomId: start, previousRoomId: null })
     expect(after.player.deaths).toBe(1)
     expect(after.player.stats.hp).toBe(Math.min(after.player.stats.maxHp, Math.max(checkpoint.playerHp, Math.ceil(after.player.stats.maxHp / 2))))
     const healed = (await characters(id)).find((c) => c.id === champion!.id)!
@@ -158,8 +161,10 @@ describe('combat (M6)', () => {
     expect(last.events.find((e) => e.type === 'player_died')).toMatchObject({ deaths: 1, livesLeft: MAX_DEATHS - 1 })
 
     // The final death: the adventure ends as a defeat and accepts no more actions.
+    // Walking back in to the champion starts the fight at once (M20).
     await db().doc(`adventures/${id}`).update({ 'player.deaths': MAX_DEATHS - 1, 'player.stats.hp': 1 })
-    await turn(uid, id, 'attack')
+    await turn(uid, id, 'go north')
+    expect((await adventure(id)).combat?.enemyIds).toEqual([champion!.id])
     await fightWith(uid, id, () => ({ kind: 'combat_defend' }))
     const over = await adventure(id)
     expect(over).toMatchObject({ status: 'ended', combat: null, ending: { outcome: 'defeat' } })

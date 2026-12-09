@@ -213,7 +213,7 @@ const DEMO_SETUPS: Record<Preset, { title: string; room: [string, string, string
  */
 function demoHotspots(orientation: Orientation, names: readonly string[]) {
   const p = orientation === 'portrait'
-  // Portrait: the story sheet covers the picture from about y 0.45, so all stay above that.
+  // Portrait: all in the upper part (the characters stand on the ground below, M20).
   const rects = [
     { x: p ? 0.06 : 0.04, y: p ? 0.14 : 0.3, w: p ? 0.24 : 0.14, h: p ? 0.12 : 0.22 },
     { x: p ? 0.62 : 0.8, y: p ? 0.12 : 0.25, w: p ? 0.3 : 0.15, h: p ? 0.14 : 0.25 },

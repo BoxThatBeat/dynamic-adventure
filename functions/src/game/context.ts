@@ -16,6 +16,7 @@ import {
   objectiveDebts,
   primaryOf,
   rulesFor,
+  hotspotUsable,
   stallTurns,
   scarEditsLeft,
   traderDebt,
@@ -444,7 +445,9 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
   if (room.hotspots.length) {
     // Used ones are no longer tappable (M10); the player may still ask about them in words.
     const used = new Set(room.usedHotspotIds)
-    out.push(`Hotspots (hidden until found): ${room.hotspots.map((h) => `${describeHotspot(h)}${used.has(h.id) && h.kind !== 'exit' ? ' [already used]' : ''}`).join(', ')}`)
+    // M20: an item hotspot whose thing is no longer lying here is "[taken]".
+    const mark = (h: Hotspot) => (hotspotUsable(room, h) ? '' : used.has(h.id) ? ' [already used]' : ' [taken]')
+    out.push(`Hotspots (hidden until found): ${room.hotspots.map((h) => `${describeHotspot(h)}${mark(h)}`).join(', ')}`)
   }
   if (room.background.scars.length) out.push(`Lasting changes: ${room.background.scars.map((s) => s.description).join('; ')}`)
   out.push(`Room picture edits left (scar_room): ${scarEditsLeft(world, room.id)}`)

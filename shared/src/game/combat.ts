@@ -184,7 +184,18 @@ export function recordEncounter(ctx: Ctx, by: 'story' | 'engine'): void {
   if (ctx.adv.encounters.length > MAX_ENCOUNTER_LOG) ctx.adv.encounters.splice(0, ctx.adv.encounters.length - MAX_ENCOUNTER_LOG)
 }
 
-export function startCombat(ctx: Ctx, initiatorId: string, focusIds: string[], by: 'story' | 'engine' = 'story'): void {
+export interface StartCombatOptions {
+  /**
+   * M20: the player has just woken (a death or a lost quest) in a room with a hostile still standing:
+   * the fight is on at once, but the player moves first this round (enemies ahead of them in the
+   * initiative order wait until the next round), so nobody is struck down again before they can act.
+   */
+  playerFirst?: boolean
+  /** Log the fight for the act's encounter budget (M13). Off when the same fight resumes after a death. */
+  record?: boolean
+}
+
+export function startCombat(ctx: Ctx, initiatorId: string, focusIds: string[], by: 'story' | 'engine' = 'story', opts: StartCombatOptions = {}): void {
   if (ctx.adv.combat) return
   const present = charactersInRoom(ctx.world)
   const ids: string[] = []
@@ -200,7 +211,7 @@ export function startCombat(ctx: Ctx, initiatorId: string, focusIds: string[], b
   const order = rolls
     .map((r) => ({ id: r.actorId, initiative: r.total }))
     .sort((a, b) => b.initiative - a.initiative || agilityOf(b.id) - agilityOf(a.id) || (a.id === PLAYER_ID ? -1 : b.id === PLAYER_ID ? 1 : a.id.localeCompare(b.id)))
-  ctx.adv.combat = {
+  const combat = {
     roomId: ctx.adv.currentRoomId,
     round: 1,
     order,
@@ -209,6 +220,7 @@ export function startCombat(ctx: Ctx, initiatorId: string, focusIds: string[], b
     playerDefending: false,
     startedTurn: ctx.adv.turn,
   }
+  ctx.adv.combat = combat
   ctx.emit({
     type: 'combat_started',
     summary: `Combat! ${ids.map((id) => nameOf(ctx, id)).join(', ')} vs ${ctx.adv.player.name}. Order: ${order.map((o) => `${nameOf(ctx, o.id)} (${o.initiative})`).join(', ')}.`,
@@ -218,9 +230,27 @@ export function startCombat(ctx: Ctx, initiatorId: string, focusIds: string[], b
     order: order.map((o) => o.id),
     initiatorId,
   })
-  recordEncounter(ctx, by)
+  if (opts.record !== false) recordEncounter(ctx, by)
   ctx.addTension(rulesFor(ctx.adv).pacing.deltas.combatStarted, 'combat started')
+  if (opts.playerFirst) {
+    combat.turnIndex = order.findIndex((o) => o.id === PLAYER_ID)
+    return
+  }
   runEnemyTurns(ctx, 0)
+}
+
+/**
+ * M20: hostile characters never stand idle in the player's room. Whenever the player walks into a
+ * room (or wakes in one after a death or a lost quest) where an active hostile character stands, the
+ * fight begins at once: walking back to an enemy restarts the fight, and waking beside one does too.
+ * `how` 'wake' resumes the fight the player lost (not a new encounter; the player moves first).
+ */
+export function confrontHostiles(ctx: Ctx, how: 'enter' | 'wake'): void {
+  if (ctx.adv.combat || ctx.adv.status !== 'active') return
+  const hostile = charactersInRoom(ctx.world).filter((c) => c.hostile)
+  if (!hostile.length) return
+  const ids = hostile.map((c) => c.id)
+  startCombat(ctx, ids[0]!, ids, 'story', how === 'wake' ? { playerFirst: true, record: false } : {})
 }
 
 /** Add a newly hostile character to a running fight (capacity permitting). */
@@ -276,10 +306,13 @@ function requirePlayerTurn(ctx: Ctx): void {
 export function playerCombatTurn(ctx: Ctx, act: () => void): void {
   requirePlayerTurn(ctx)
   ctx.combatActionTaken = true
+  const fight = ctx.adv.combat
   act()
   checkCombatOver(ctx)
   const combat = ctx.adv.combat
-  if (combat && !ctx.halted) runEnemyTurns(ctx, combat.turnIndex + 1)
+  // M20: a successful flight can walk straight into another fight (confrontHostiles), which has
+  // already run its own opening turns: only the fight the player acted in carries on here.
+  if (combat && combat === fight && !ctx.halted) runEnemyTurns(ctx, combat.turnIndex + 1)
 }
 
 export function applyCombatAction(ctx: Ctx, action: CombatAction): void {

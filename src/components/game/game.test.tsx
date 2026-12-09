@@ -1,5 +1,5 @@
 import type { ResolvedEvent } from '@adventure/shared'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { attackEvent } from '../../test/combatFixtures'
@@ -111,6 +111,32 @@ describe('PlayerPanel', () => {
     // Slugs from the model read as words; the suggestion keeps the id the engine knows.
     await userEvent.click(screen.getByRole('button', { name: 'Stairs down' }))
     expect(onSuggest).toHaveBeenLastCalledWith('go stairs-down')
+  })
+
+  it('M20: a way out to a place already visited carries a small "visited" mark; unexplored and unvisited ones do not', () => {
+    const exit = (id: string, targetRoomId: string | null) => ({ id, label: id, targetRoomId, locked: false, keyId: null })
+    const room = {
+      id: 'room-6-crypt',
+      name: 'Crypt',
+      description: '',
+      exits: [exit('back', 'room-1-square'), exit('stairs', 'room-9-vault'), exit('door', null), exit('well', 'room-4-well')],
+      hotspots: [],
+      slots: [],
+      groundItems: [],
+      background: { prompt: '', scars: [], variants: { portrait: null, landscape: null } },
+      createdTurn: 0,
+      createdAct: 1 as const,
+      visits: 1,
+      usedHotspotIds: [],
+    }
+    // The square is known from the first-visit record; the well only as where the player came from
+    // (a save from before that record).
+    const adv = adventureDoc({ currentRoomId: 'room-6-crypt', previousRoomId: 'room-4-well', firstVisits: [{ roomId: 'room-1-square', turn: 0, act: 1 }] })
+    render(<PlayerPanel adventure={adv} room={room} disabled={false} onSuggest={() => {}} />)
+    const chips = screen.getAllByTestId('exit-chip')
+    expect(chips.map((c) => !!within(c).queryByRole('img', { name: 'visited' }))).toEqual([true, false, false, true])
+    expect(screen.getByRole('button', { name: 'Back visited' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Stairs' })).toBeVisible()
   })
 })
 

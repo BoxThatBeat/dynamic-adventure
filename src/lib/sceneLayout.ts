@@ -1,4 +1,4 @@
-import { SPRITE_HEIGHT, type Orientation, type Rect, type SlotPosition } from '@adventure/shared'
+import { DEFAULT_SLOTS, SPRITE_HEIGHT, type Orientation, type Rect, type SlotPosition } from '@adventure/shared'
 
 /**
  * Scene geometry. Backgrounds are drawn with CSS `object-fit: cover` (centred) so they fill the
@@ -19,6 +19,8 @@ export interface CoverLayout {
   container: { width: number; height: number }
   /** Where the whole image lands (px, relative to the scene box); may extend past its edges. */
   image: Box
+  /** M20: px of the scene box covered at the top and bottom by overlays (header, story sheet); see spriteBox. */
+  stage?: { top: number; bottom: number }
 }
 
 /** Same maths as `object-fit: cover; object-position: 50% 50%`. */
@@ -60,12 +62,37 @@ export interface SpriteBox extends Box {
 }
 
 /**
+ * M20: the feet never sit lower than this share of the scene box's height. Slot feet are on the
+ * picture's ground line near its bottom (balance.ts DEFAULT_SLOTS); a scene box wider than the
+ * picture (a tablet or a square desktop window in portrait) crops the picture's top and bottom, and
+ * the characters would otherwise stand below the visible edge.
+ */
+export const FEET_MAX_Y = 0.97
+/** M20: gap (px) kept between the feet and whatever covers the scene's bottom (a tablet's story sheet). */
+const FEET_ABOVE_COVER = 6
+/** M20: a character squeezed between header and story sheet keeps at least this share of its height. */
+const MIN_SQUEEZE = 0.6
+
+/**
  * Box of a character sprite standing at a slot: feet on (x, y), height = SPRITE_HEIGHT × scale
- * of the displayed image height, width from the sprite's aspect (width / height).
+ * of the displayed image height, width from the sprite's aspect (width / height). M20: the feet
+ * stay on screen (FEET_MAX_Y) and above what covers the scene's bottom (`layout.stage`: the story
+ * sheet of a tablet in portrait), and a character lifted that way is shortened (to MIN_SQUEEZE at
+ * most) so its head stays under the header. Where nothing covers the scene (phone, desktop) the
+ * feet are simply on the slot.
  */
 export function spriteBox(layout: CoverLayout, slot: SlotPosition, orientation: Orientation, spriteAspect: number): SpriteBox {
-  const feet = toScreen(layout, slot.x, slot.y)
-  const height = SPRITE_HEIGHT[orientation] * slot.scale * layout.image.height
+  const at = toScreen(layout, slot.x, slot.y)
+  const H = layout.container.height
+  const stage = layout.stage ?? { top: 0, bottom: 0 }
+  const lowest = Math.min(H * FEET_MAX_Y, stage.bottom > 0 ? H - stage.bottom - FEET_ABOVE_COVER : Infinity)
+  // Everyone is lifted by the same amount (the front ground line onto `lowest`), so the ones
+  // standing behind stay behind.
+  const ground = toScreen(layout, 0, Math.max(...DEFAULT_SLOTS.map((d) => d[orientation].y))).y
+  const lift = Math.max(0, ground - lowest, at.y - lowest)
+  const feet = { x: at.x, y: at.y - lift }
+  const natural = SPRITE_HEIGHT[orientation] * slot.scale * layout.image.height
+  const height = feet.y < at.y ? Math.min(natural, Math.max(natural * MIN_SQUEEZE, feet.y - stage.top)) : natural
   const width = height * spriteAspect
   return { left: feet.x - width / 2, top: feet.y - height, width, height, head: { x: feet.x, y: feet.y - height }, feet }
 }

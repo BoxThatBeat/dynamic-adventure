@@ -1,6 +1,6 @@
-import { SPRITE_HEIGHT } from '@adventure/shared'
+import { DEFAULT_SLOTS, SPRITE_HEIGHT } from '@adventure/shared'
 import { describe, expect, it } from 'vitest'
-import { clipToContainer, coverLayout, hitBox, obscuredInsets, rectToScreen, spriteBox, toScreen } from './sceneLayout'
+import { FEET_MAX_Y, clipToContainer, coverLayout, hitBox, obscuredInsets, rectToScreen, spriteBox, toScreen } from './sceneLayout'
 
 describe('cover layout (object-fit: cover maths)', () => {
   it('portrait 9:16 image on a 390×844 phone: height fits, sides are cropped equally', () => {
@@ -51,6 +51,36 @@ describe('cover layout (object-fit: cover maths)', () => {
     expect(b.head).toEqual({ x: b.feet.x, y: b.top })
     const big = spriteBox(coverLayout(1920, 1080, 16 / 9), { x: 0.3, y: 0.9, scale: 1 }, 'landscape', 0.5)
     expect(big.height).toBeCloseTo(SPRITE_HEIGHT.landscape * 1080)
+  })
+
+  it('M20: default slots stand the characters in the lower three quarters on phone and desktop; feet stay on a cropped screen', () => {
+    // Phone (portrait, full picture) and a desktop scene (landscape, the log beside it).
+    for (const [w, h, o] of [[390, 844, 'portrait'], [360, 800, 'portrait'], [1440, 1024, 'landscape'], [1920, 1080, 'landscape']] as const) {
+      const l = coverLayout(w, h, o === 'portrait' ? 9 / 16 : 16 / 9)
+      for (const slot of DEFAULT_SLOTS.slice(0, 2)) {
+        const b = spriteBox(l, slot[o], o, 0.5)
+        expect(b.top, `${w}x${h}`).toBeGreaterThanOrEqual(h / 4)
+        expect(b.feet.y, `${w}x${h}`).toBeGreaterThanOrEqual(h * 0.8)
+        expect(b.feet.y, `${w}x${h}`).toBeLessThanOrEqual(h * FEET_MAX_Y)
+      }
+    }
+    // A square portrait window crops the picture's bottom: the feet are lifted onto the screen.
+    const square = coverLayout(900, 900, 9 / 16)
+    const b = spriteBox(square, DEFAULT_SLOTS[0].portrait, 'portrait', 0.5)
+    expect(b.feet.y).toBeCloseTo(900 * FEET_MAX_Y)
+    expect(b.top + b.height).toBeCloseTo(b.feet.y)
+    // A tablet in portrait: the story sheet covers the scene's lower part. The characters stand
+    // just above it, all lifted alike (the ones behind stay behind), shortened to fit under the header.
+    const tablet = { ...coverLayout(820, 1180, 9 / 16), stage: { top: 60, bottom: 660 } }
+    const front = spriteBox(tablet, DEFAULT_SLOTS[0].portrait, 'portrait', 0.5)
+    const back = spriteBox(tablet, DEFAULT_SLOTS[2].portrait, 'portrait', 0.5)
+    expect(front.feet.y).toBeCloseTo(1180 - 660 - 6)
+    expect(back.feet.y).toBeLessThan(front.feet.y)
+    expect(front.top).toBeGreaterThanOrEqual(60 - 0.01)
+    expect(front.height).toBeLessThan(SPRITE_HEIGHT.portrait * tablet.image.height)
+    // Nothing covering the bottom (phone, desktop): exactly on the slot.
+    const phone = { ...coverLayout(390, 844, 9 / 16), stage: { top: 0, bottom: 80 } }
+    expect(spriteBox(phone, DEFAULT_SLOTS[0].portrait, 'portrait', 0.5).feet.y).toBeCloseTo(0.86 * 844)
   })
 })
 

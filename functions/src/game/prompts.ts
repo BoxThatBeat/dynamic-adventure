@@ -127,7 +127,7 @@ export const EYES_ONLY = 'for your eyes only: convey in fiction, never quote'
 
 /**
  * How to place hotspot rectangles for the picture the player actually sees. The backgrounds are
- * prompted to keep the character band and (portrait) the lower half clear: see images/prompts.ts.
+ * prompted to keep the ground where the characters stand clear: see images/prompts.ts.
  */
 export function hotspotGuidance(orientation: Orientation): string {
   const band = HOTSPOT_BANDS[orientation]
@@ -137,8 +137,8 @@ export function hotspotGuidance(orientation: Orientation): string {
   const side = HOTSPOT_SIDE_MARGIN[orientation]
   const spread = `With several hotspots, spread them out: keep them apart, never overlapping, and within x ${side}-${1 - side} (narrow screens crop the sides; the game nudges them in and apart).`
   return orientation === 'portrait'
-    ? `The player's screen is PORTRAIT: the background is a tall 9:16 picture whose lower half is plain floor covered by the
-  story text. Give hotspot rectangles (x, y, w, h as 0-1 fractions of that picture) only for things in the upper part:
+    ? `The player's screen is PORTRAIT: the background is a tall 9:16 picture whose lower part is open ground where the
+  characters stand. Give hotspot rectangles (x, y, w, h as 0-1 fractions of that picture) only for things in the upper part:
   between y ${band.top} and ${band.bottom}, e.g. a shelf at x 0.6 y 0.15 w 0.25 h 0.15. Characters stand around y ${head}-${front.y}
   at x 0.28 and 0.72 (about ${tall('portrait')} tall), so features fit best near the top, the centre (x 0.4-0.6) or towards the sides.
   ${spread}`

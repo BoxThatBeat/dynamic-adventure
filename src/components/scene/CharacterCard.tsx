@@ -1,5 +1,6 @@
 import { SPRITE_FACE_DEPTH, attitudeOf, priceFor, type Character } from '@adventure/shared'
 import { useEffect, useRef } from 'react'
+import { DefenceBadge } from '../combat/DefenceBadge'
 import { BUBBLE_MARGIN, placeBubbles } from '../../lib/bubbleLayout'
 import { useMeasuredHeights } from './useMeasuredHeights'
 import { useSceneGeometry } from './sceneGeometry'
@@ -83,6 +84,12 @@ export function CharacterCard({ character, slotId, insets, busy, onTalk, onExami
               <span className={character.hostile ? 'text-red-300' : ''}>
                 {' '}
                 · {character.stats.hp}/{character.stats.maxHp} HP
+              </span>
+            )}
+            {character.hostile && (
+              <span className="normal-case text-sky-200">
+                {' '}
+                · <DefenceBadge character={character} className="align-[-0.15em]" />
               </span>
             )}
           </p>

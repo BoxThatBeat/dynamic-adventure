@@ -1,4 +1,5 @@
 import {
+  ERROR_REASONS,
   MAX_DEATHS,
   OUTCOME_TITLES,
   PLAYER_ID,
@@ -25,7 +26,7 @@ import { SoundMenu } from '../components/SoundMenu'
 import { CombatOverlay, HP_PLATE_LIFT } from '../components/combat/CombatOverlay'
 import { HpBar } from '../components/combat/HpBar'
 import { JournalButton, JournalSheet, ObjectiveToasts, QuestIntro } from '../components/game/Journal'
-import { PhoneSceneBar, SceneCueStrip, TranscriptTopBar } from '../components/game/PhoneTranscript'
+import { PhoneSceneBar, SceneCueStrip, SceneReturnButton, TranscriptTopBar } from '../components/game/PhoneTranscript'
 import { PlayerPanel } from '../components/game/PlayerPanel'
 import { LookButton, PlayerButton, PlayerSheet } from '../components/game/PlayerSheet'
 import { ProgressCue } from '../components/game/ProgressCue'
@@ -77,8 +78,15 @@ const LOOK_HINT_KEY = 'fyoa.lookHint'
 /** M16: taps on these parts of the phone's scene are their own (they never toggle the Look highlights). */
 const SCENE_CONTROLS = 'button, a, input, textarea, select, [role="dialog"], [data-testid="speech-bubble"], [data-testid="speech-chip"]'
 const NO_CHARACTERS: Character[] = []
-/** Matches the server's TURN_LOCK_TTL_MS: an older lock is abandoned and no longer blocks input. */
+/** Matches the server's TURN_LOCK_TTL_MS: an older lock was abandoned by a server that stopped mid-step. */
 const TURN_LOCK_TTL_MS = 150_000
+/**
+ * M20: a step is over once its save is on screen (the live adventure's logSeq passes the entry the
+ * server wrote). The callable usually answers a moment before the listeners deliver its writes; on a
+ * slow phone network that moment is long enough to tap the same ground item again over the stale
+ * room ("not on the ground here"). If the save never shows (listener trouble), the wait ends here.
+ */
+const SAVE_WAIT_MS = 10_000
 /** Event-handler timestamps (kept out of render). */
 const clock = () => Date.now()
 
@@ -112,6 +120,8 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
   const orientation = useOrientation()
   const [text, setText] = useState('')
   const [pending, setPending] = useState<Pending>(null)
+  // M20: the log entry the last step wrote, until the live data has it (see SAVE_WAIT_MS).
+  const [awaitSeq, setAwaitSeq] = useState<number | null>(null)
   const [failure, setFailure] = useState<Failure>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
@@ -129,6 +139,24 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
     setDraft((d) => keepDraft(d, value))
   }, [])
   const liveAdventure = live.adventure
+  const liveSeq = liveAdventure?.logSeq ?? 0
+  if (awaitSeq !== null && liveSeq > awaitSeq) {
+    setAwaitSeq(null)
+    setPending(null)
+  }
+  useEffect(() => {
+    if (awaitSeq === null) return
+    const t = setTimeout(() => {
+      setAwaitSeq(null)
+      setPending(null)
+    }, SAVE_WAIT_MS)
+    return () => clearTimeout(t)
+  }, [awaitSeq])
+  /** End a step: at once, or (it wrote log entry `n`) once that save has arrived. */
+  function settle(n: number | null | undefined) {
+    if (n === null || n === undefined) setPending(null)
+    else setAwaitSeq(n)
+  }
   // M10 scene gate: a new room (or a change of who is in it) appears only once its pictures, the
   // opening line's voice and the theme of whoever is present have settled; until then the old
   // scene stays under a veil with inputs off. The first scene waits behind the loading screen.
@@ -231,10 +259,10 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
   // M11 objectives: the journal, quest toasts for entries that arrive while playing, the main
   // quest shown once on a new adventure's first scene, and the hotbar items a quest needs.
   const [journalOpen, setJournalOpen] = useState(false)
-  const closeJournal = useCallback(() => setJournalOpen(false), [])
+  const closeJournal = useCallback(() => setJournalOpen(false), [setJournalOpen])
   // M12: the player view sheet, and toasts for quest changes, number changes, spent items and a rejected input.
   const [playerOpen, setPlayerOpen] = useState(false)
-  const closePlayer = useCallback(() => setPlayerOpen(false), [])
+  const closePlayer = useCallback(() => setPlayerOpen(false), [setPlayerOpen])
   const { toasts, push: pushToast } = useGameToasts(turns, live.status === 'ready' && gate.revealed)
   const needed = useMemo(() => neededItems(adventure), [adventure])
   const [introSeen, setIntroSeen] = useState(() => readFlag(introKey(adventureId)))
@@ -335,6 +363,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
     setPending({ kind: 'turn', label: input })
     setFailure(null)
     setNotice(null)
+    let wrote: number | null = null
     try {
       const res = await takeTurn({ adventureId, text: input, orientation, expectedTurn: adventure.turn, ...(via ? { via } : {}) })
       if (res.rejected) {
@@ -353,14 +382,27 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
       // An item use is done once played; the player picks it again for another go.
       if (via?.kind === 'use') setSelection((cur) => (cur.mode === 'use' && cur.itemId === via.itemId ? IDLE : cur))
       setSavedAt(clock())
+      wrote = res.n
     } catch (err) {
-      const error = toCallError(err)
-      setFailure({ error, retry: error.retryable ? () => void submitTurn(input, via, fromInput) : null })
+      fail(err, () => void submitTurn(input, via, fromInput))
       // The tapped hotspot was not used after all: offer it again.
       if (via?.kind === 'hotspot' && tappedRoom) untapHotspot(`${tappedRoom}:${via.hotspotId}`)
     } finally {
-      setPending(null)
+      settle(wrote)
     }
+  }
+
+  /**
+   * A step that failed. M20: "a step is still being played" (another window, or a double send) is a
+   * warning toast, not an error box; nothing was changed and the input keeps its text.
+   */
+  function fail(err: unknown, again: () => void) {
+    const error = toCallError(err)
+    if (error.reason === ERROR_REASONS.turnInProgress) {
+      pushToast(error.message, 'warn')
+      return
+    }
+    setFailure({ error, retry: error.retryable ? again : null })
   }
 
   function untapHotspot(key: string) {
@@ -443,20 +485,21 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
     setPending({ kind: 'action', label: `Combining ${a.name} and ${b.name}` })
     setFailure(null)
     setNotice(null)
+    let wrote: number | null = null
     try {
       const res = await craftItems({ adventureId, itemIdA: a.id, itemIdB: b.id, orientation })
       if (res.status === 'crafted') {
         // Deselect so the sheet shows the log's craft entry; the new item is one tap away.
         setSelection(IDLE)
         setSavedAt(clock())
+        wrote = res.n
       } else {
         setNotice(res.narration)
       }
     } catch (err) {
-      const error = toCallError(err)
-      setFailure({ error, retry: error.retryable ? () => void submitCraft(a, b) : null })
+      fail(err, () => void submitCraft(a, b))
     } finally {
-      setPending(null)
+      settle(wrote)
     }
   }
 
@@ -464,15 +507,18 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
     setPending({ kind: 'action', label: ACTION_LABELS[action.kind] ?? action.kind.replace(/_/g, ' ') })
     setFailure(null)
     setNotice(null)
+    let wrote: number | null = null
     try {
       const res = await playerAction({ adventureId, action, orientation })
       if (res.status === 'rejected') setNotice(res.narration)
-      else setSavedAt(clock())
+      else {
+        setSavedAt(clock())
+        wrote = res.n
+      }
     } catch (err) {
-      const error = toCallError(err)
-      setFailure({ error, retry: error.retryable ? () => void submitAction(action) : null })
+      fail(err, () => void submitAction(action))
     } finally {
-      setPending(null)
+      settle(wrote)
     }
   }
 
@@ -505,11 +551,12 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
   }
 
   const ended = adventure.status === 'ended'
-  const otherTabBusy = !pending && !!adventure.lock && now - adventure.lock.startedAtMs < TURN_LOCK_TTL_MS
   // A lock older than its TTL was left by a server that stopped mid-turn (M8 stuck-state recovery):
-  // it no longer blocks anything; say so and offer the input again.
-  const abandoned = !pending && !failure && !adventure.lastError && !!adventure.lock && !otherTabBusy ? adventure.lock : null
-  const busy = !!pending || otherTabBusy || gate.waiting
+  // say so and offer the input again. M20: a fresh lock shows nothing and blocks nothing (it is
+  // usually this window's own step, still in the snapshot on screen); if another window really is
+  // playing, the server refuses and a warning toast says so (see `fail`).
+  const abandoned = !pending && !failure && !adventure.lastError && !!adventure.lock && now - adventure.lock.startedAtMs >= TURN_LOCK_TTL_MS ? adventure.lock : null
+  const busy = !!pending || gate.waiting
   const serverError = !failure && !pending && adventure.lastError ? adventure.lastError : null
   const player = adventure.player
   const weapon = attackWeapon(hotbar, selection, player.stats.damage)
@@ -615,6 +662,8 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
       </span>
     </div>
   )
+  // M20 (phone): back to the scene from the bottom of the transcript (beside the input).
+  const sceneReturn = <SceneReturnButton cue={cue} onClose={transcript.hide} />
   const soundMenu = <SoundMenu note={voice.limitNote} playing={!!voice.playingKey} onStop={voice.stop} settingsHref={hrefFor({ name: 'settings', from: adventureId })} />
   const toastLayer = <ObjectiveToasts toasts={toasts} />
 
@@ -672,6 +721,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
           spriteActionLabel={combat ? (c) => (enemyIds.has(c.id) ? `Target ${c.name}` : `${c.name}: talk or examine`) : undefined}
           spriteEffects={spriteEffects}
           highlightCharacters={phone && lookMode && !combat}
+          insets={insets}
           below={
             // Phone: hotspots exist only while highlighted (a tap elsewhere on the picture is Look).
             !ended && room && (!phone || highlights) ? (
@@ -775,7 +825,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
         {...(phone ? { role: 'dialog', 'aria-modal': true, tabIndex: -1, inert: !storyOpen, 'data-testid': 'transcript', 'data-open': storyOpen } : {})}
       >
         {phone && (
-          <TranscriptTopBar cue={cue} onClose={transcript.hide}>
+          <TranscriptTopBar onClose={transcript.hide}>
             {savesLink}
             {titleBlock}
             {combatBadge}
@@ -859,11 +909,6 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
                 <Spinner /> {pending.label}…
               </p>
             )}
-            {otherTabBusy && (
-              <p className="flex items-center gap-2 text-sm text-slate-400">
-                <Spinner /> A turn is being played in another window…
-              </p>
-            )}
 
             {ended ? (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3" data-testid="ended-card">
@@ -872,6 +917,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
                 </p>
                 <p className="mt-1 text-sm text-slate-300">This story is finished and can no longer be played. You can still read it, open its storybook or delete it.</p>
                 <div className="mt-2 flex flex-wrap gap-2">
+                  {phone && sceneReturn}
                   <button type="button" className={btn.primary} onClick={() => setEndView('ending')}>
                     See the ending
                   </button>
@@ -962,7 +1008,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
                 value={text}
                 onChange={changeText}
                 onSubmit={submitTyped}
-                disabled={otherTabBusy}
+                disabled={false}
                 pending={!!pending || gate.waiting}
                 addressee={addressee}
                 onClearAddressee={() => setAddresseeId(null)}
@@ -970,6 +1016,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
                 onClearItem={() => setSelection(IDLE)}
                 itemChip={false}
                 inputRef={inputRef}
+                leading={phone ? sceneReturn : undefined}
               />
             </>
           )}

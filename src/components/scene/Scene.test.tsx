@@ -102,7 +102,9 @@ describe('Scene', () => {
     const left = (W - imgWidth) / 2
     const height = SPRITE_HEIGHT.portrait * H
     expect(parseFloat(f.style.height)).toBeCloseTo(height)
-    expect(parseFloat(f.style.top) + parseFloat(f.style.height)).toBeCloseTo(0.5 * H)
+    // M20: feet on the ground line near the bottom of the picture.
+    expect(DEFAULT_SLOTS[0].portrait.y).toBe(0.86)
+    expect(parseFloat(f.style.top) + parseFloat(f.style.height)).toBeCloseTo(0.86 * H)
     expect(parseFloat(f.style.left) + parseFloat(f.style.width) / 2).toBeCloseTo(left + 0.28 * imgWidth)
   })
 
@@ -115,7 +117,7 @@ describe('Scene', () => {
     act(() => firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait')))
     const imgWidth = H * (768 / 1376)
     const left = (W - imgWidth) / 2
-    expect(screen.getByTestId('anchor')).toHaveTextContent(`${Math.round(left + 0.28 * imgWidth)},${Math.round((0.5 - SPRITE_HEIGHT.portrait) * H)} ${Math.round(left + 0.4 * imgWidth)}`)
+    expect(screen.getByTestId('anchor')).toHaveTextContent(`${Math.round(left + 0.28 * imgWidth)},${Math.round((0.86 - SPRITE_HEIGHT.portrait) * H)} ${Math.round(left + 0.4 * imgWidth)}`)
   })
 
   it('a rotated device shows the other orientation while this one is drawn', () => {

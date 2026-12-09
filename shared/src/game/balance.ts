@@ -57,17 +57,29 @@ export const TEXT_LIMITS = {
  * Default character slots for every room (x = sprite centre, y = feet baseline, 0–1 of the
  * background image; scale multiplies SPRITE_HEIGHT in ../assets.ts). Array order is fill order:
  * two in front (left, right), then two smaller behind them nearer the centre.
- * Portrait feet sit at half the image height: on a phone the scene fills the screen and the
- * lower half is covered by the story panel; portrait background prompts keep that area as floor.
+ *
+ * M20 (playtest: "characters stand too high"): portrait feet are on a ground line near the bottom,
+ * where portrait backgrounds are asked to draw open ground (images/prompts.ts), so the figures stand
+ * in the lower part of the scene. Before, portrait feet were at half the picture's height: that
+ * suited the old phone layout, whose story sheet covered the lower half, but since M16 the phone
+ * shows the whole picture, so the characters floated in its upper half (and M10's taller sprites
+ * lifted their heads into the top quarter). Landscape feet were already near the bottom.
+ * Older rooms stored the old portrait positions; RoomSchema moves them to these (LEGACY_PORTRAIT_FEET_MAX).
  */
 export const DEFAULT_SLOTS = [
-  { id: 'left', landscape: { x: 0.3, y: 0.9, scale: 1 }, portrait: { x: 0.28, y: 0.5, scale: 1 } },
-  { id: 'right', landscape: { x: 0.7, y: 0.9, scale: 1 }, portrait: { x: 0.72, y: 0.5, scale: 1 } },
+  { id: 'left', landscape: { x: 0.3, y: 0.9, scale: 1 }, portrait: { x: 0.28, y: 0.86, scale: 1 } },
+  { id: 'right', landscape: { x: 0.7, y: 0.9, scale: 1 }, portrait: { x: 0.72, y: 0.86, scale: 1 } },
   // Portrait (M10, taller sprites): the third character stands in the gap between the two in front,
   // so on a 390 px phone a strip of them (face included) stays visible and tappable.
-  { id: 'center-left', landscape: { x: 0.43, y: 0.82, scale: 0.8 }, portrait: { x: 0.5, y: 0.46, scale: 0.85 } },
-  { id: 'center-right', landscape: { x: 0.57, y: 0.82, scale: 0.8 }, portrait: { x: 0.6, y: 0.44, scale: 0.8 } },
+  { id: 'center-left', landscape: { x: 0.43, y: 0.82, scale: 0.8 }, portrait: { x: 0.5, y: 0.82, scale: 0.85 } },
+  { id: 'center-right', landscape: { x: 0.57, y: 0.82, scale: 0.8 }, portrait: { x: 0.6, y: 0.8, scale: 0.8 } },
 ] as const
+
+/**
+ * Portrait feet at or above this line (0–1 of the picture) are a pre-M20 default slot (0.5, 0.46,
+ * 0.44); such stored slots are read as today's DEFAULT_SLOTS position (state.ts CharacterSlotSchema).
+ */
+export const LEGACY_PORTRAIT_FEET_MAX = 0.5
 
 export const PLAYER_START_STATS: StatBlock = {
   maxHp: 20,

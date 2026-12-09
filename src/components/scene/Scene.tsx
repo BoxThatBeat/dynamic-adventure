@@ -15,6 +15,7 @@ import { useMediaScope } from '../../hooks/mediaScopeContext'
 import { toCallError } from '../../lib/errors'
 import { MAX_SPRITE_CHAIN, firstReady, spriteChain } from '../../lib/combat'
 import { coverLayout, spriteBox } from '../../lib/sceneLayout'
+import { DefenceBadge } from '../combat/DefenceBadge'
 import { CrossfadeImage } from './CrossfadeImage'
 import { SceneGeometryContext, makeGeometry } from './sceneGeometry'
 import { SCENE_TINTS } from './tints'
@@ -55,6 +56,11 @@ interface Props {
   spriteEffects?: Readonly<Record<string, string>>
   /** M16 (phone look mode): outline every standing character that can be tapped, like the hotspots. */
   highlightCharacters?: boolean
+  /**
+   * M20: px of the scene covered at the top (header) and bottom (a tablet's story sheet): the
+   * characters stand above what covers the bottom (sceneLayout.ts spriteBox).
+   */
+  insets?: { top: number; bottom: number }
 }
 
 /** Asset ids of a room's background chain for one orientation: base, then each scar edit. */
@@ -127,6 +133,7 @@ export function Scene({
   targeting = false,
   spriteEffects,
   highlightCharacters = false,
+  insets,
 }: Props) {
   const boxRef = useRef<HTMLDivElement>(null)
   const size = useElementSize(boxRef)
@@ -174,7 +181,8 @@ export function Scene({
 
   const file = shown?.doc?.file ?? null
   const aspect = file ? file.width / file.height : BACKGROUND_ASPECT_VALUE[shownOrientation]
-  const layout = coverLayout(size.width, size.height, aspect)
+  const cover = coverLayout(size.width, size.height, aspect)
+  const layout = insets ? { ...cover, stage: insets } : cover
   const geometry = makeGeometry(layout, shownOrientation, room, SPRITE_PLACEHOLDER_ASPECT)
 
   const [retryNote, setRetryNote] = useState<string | null>(null)
@@ -357,6 +365,8 @@ function Sprite({ slotId, character, view, box, selected, down, showHp, actionLa
             </span>
           )
         )}
+        {/* M20: an enemy's defence wherever its health shows. */}
+        {!down && showHp && character.hostile && <DefenceBadge character={character} className="ml-1 align-[-0.15em] text-sky-200" />}
       </figcaption>
     </figure>
   )

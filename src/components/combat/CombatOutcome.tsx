@@ -76,8 +76,8 @@ function Modal({ label, children, onClose, tone }: { label: string; children: Re
 }
 
 /**
- * The player fell (M6) but has lives left: the checkpoint was restored (room and HP at the
- * start of the fight's story turn). One tap to carry on.
+ * The player fell (M6) but has lives left: they wake in the room they came from (M20; where they
+ * fell when there is none) with the checkpoint's health. One tap to carry on.
  */
 export function DeathScreen({ notice, roomName, onContinue }: { notice: DeathNotice; roomName: string | null; onContinue: () => void }) {
   // M11: the main quest's condition broke. The very same flow as a death (a life, the checkpoint);

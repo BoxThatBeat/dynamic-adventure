@@ -65,10 +65,13 @@ describe('combat', () => {
     expect(after.adventure.player.stats.hp).toBeGreaterThan(0)
   })
 
-  it('dies, restores the checkpoint with half HP and heals the surviving enemies', () => {
+  it('dies, wakes in the room the player came from with half HP and heals the surviving enemies', () => {
+    const square = newWorld('death').adventure.currentRoomId
     let w = createAndEnterNorth(newWorld('death'))
     const cp = w.adventure.checkpoint!
     expect(cp.roomId).toBe(w.adventure.currentRoomId)
+    // M20: waking is in the room the player came from (the checkpoint's previous room).
+    expect(cp.previousRoomId).toBe(square)
     const s = spawn(w, { stats: { maxHp: 12, might: 2, agility: 2, wits: 0, armor: 1, damage: { count: 1, sides: 8 } } })
     w = patch(s.world, (x) => {
       x.adventure.player.stats.hp = 2
@@ -79,10 +82,10 @@ describe('combat', () => {
     const events = [...opened.events, ...all.flatMap((r) => r.events)]
     expect(events.some((e) => e.type === 'player_died')).toBe(true)
     expect(events.some((e) => e.type === 'combat_ended' && e.outcome === 'player_defeated')).toBe(true)
-    expect(events.find((e) => e.type === 'checkpoint_restored')).toMatchObject({ roomId: cp.roomId, hp: 10 })
+    expect(events.find((e) => e.type === 'checkpoint_restored')).toMatchObject({ roomId: square, hp: 10 })
     expect(after.adventure.player).toMatchObject({ deaths: 1 })
     expect(after.adventure.player.stats.hp).toBe(10)
-    expect(after.adventure.currentRoomId).toBe(cp.roomId)
+    expect(after.adventure.currentRoomId).toBe(square)
     expect(after.adventure.status).toBe('active')
     expect(after.characters[s.id]!.stats.hp).toBe(after.characters[s.id]!.stats.maxHp)
   })

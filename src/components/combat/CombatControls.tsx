@@ -2,6 +2,7 @@ import type { Character, ClientPlayerAction, CombatState, Item } from '@adventur
 import { useState, type ReactNode } from 'react'
 import type { AttackWeapon, OrderEntry } from '../../lib/combat'
 import { consumeVerb } from '../../lib/hotbarSelection'
+import { DefenceBadge } from './DefenceBadge'
 import { HpBar } from './HpBar'
 
 interface Props {
@@ -92,6 +93,7 @@ export function CombatControls({ combat, enemies, order, target, onTarget, weapo
                 <span className="ml-auto tabular-nums text-slate-300">
                   {e.stats.hp}/{e.stats.maxHp}
                 </span>
+                <DefenceBadge character={e} className="text-sky-200" />
               </span>
               <HpBar hp={e.stats.hp} maxHp={e.stats.maxHp} enemy />
             </button>
