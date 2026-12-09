@@ -72,7 +72,7 @@ import {
   waiveDebt,
   type Debt,
 } from './objectives'
-import { ENCOUNTER_KINDS, ENGINE_FOES, ENGINE_TRADERS, encounterFoeStats, storyDebts } from './debts'
+import { TRADER_STATS, capFoeStats, nextEncounterKind, storyDebts, type CastRequest, type OwedCast } from './debts'
 import { checkEnd, placesNeeded, placesThisAct, turnsInAct } from './pacing'
 import { pickVoice } from './voices'
 import { PLAYER_ID, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
@@ -103,6 +103,22 @@ export interface EngineOptions {
    * recorded as text only (`drawn: false`) and request no image.
    */
   draw?: DrawOptions
+  /**
+   * M17 (startTurn only): characters the storyteller wrote, in a dedicated call, for the overdue
+   * fight or trader this turn needs (see `StartedTurn.castWanted`). Already validated; the engine
+   * still clamps them like any spawned character.
+   */
+  cast?: OwedCast
+}
+
+/** startTurn's result: a Resolution plus what it could not stage without the storyteller (M17). */
+export interface StartedTurn extends Resolution {
+  /**
+   * An overdue fight or trader needs a new character and `opts.cast` had none for it: ask the
+   * storyteller for one and run startTurn again from the same world with `cast` set. Null when
+   * nothing is needed (or it was staged).
+   */
+  castWanted: CastRequest | null
 }
 
 /** Result of every engine entry point. `world` is a new object; the input is never mutated. */
@@ -974,8 +990,9 @@ export const AUTO_TENSION_REASON = 'time passes'
  * act if the current one has run too long. Call before `applyToolCalls` for each player
  * input (or use `runTurn`).
  */
-export function startTurn(world: World, opts: EngineOptions): Resolution {
+export function startTurn(world: World, opts: EngineOptions): StartedTurn {
   const ctx = new Ctx(world, opts.orientation, opts.draw)
+  ctx.cast = opts.cast ?? null
   const outcome = runOne(ctx, 0, 'start_turn', () => {
     const PACING = rulesFor(ctx.adv).pacing
     ctx.adv.turn += 1
@@ -987,7 +1004,7 @@ export function startTurn(world: World, opts: EngineOptions): Resolution {
     }
     placeOverdueDebts(ctx)
   })
-  return finish(world, ctx, [outcome])
+  return { ...finish(world, ctx, [outcome]), castWanted: ctx.castWanted }
 }
 
 // ================================================================ debts (M11, M13)
@@ -998,8 +1015,10 @@ export function startTurn(world: World, opts: EngineOptions): Resolution {
  *  - a quest's thing (M11): an item on the ground here, a person in a free slot here (a foe if a
  *    step says to defeat them), a place behind a free (or newly found) way out of this room. If even
  *    that is impossible for DEBT.graceTurns more turns, the steps that need it are waived;
- *  - the trader (M13): a merchant with a few goods in a free slot here;
+ *  - the trader (M13): a merchant with a few goods in a free slot here (placeTrader);
  *  - the act's next fight (M13): an ambush (stageEncounter).
+ * M17: a new trader or foe is written by the storyteller (EngineOptions.cast); when none was
+ * written yet the engine records what it needs (ctx.castWanted) and the debt waits.
  * At most one trader or fight per turn. Then a way onward is opened if the player has found no new
  * place for a while (openWayIfStuck). A debt never strands the player.
  */
@@ -1044,11 +1063,13 @@ function lastSpawnedId(ctx: Ctx): string | null {
 
 /**
  * The act's next fight is overdue (M13): a hostile character already here who never struck (a
- * threat that only threatened) attacks now, else a foe from ENGINE_FOES of the next kind in turn
- * (ambush, guard, beast, rival) springs out of a free slot and attacks. Foes are small
- * (encounterFoeStats), so the fight stays winnable. Not while the player is below three quarters
- * of their health, on their last life or the story is wrapping up, and never where a hostile
- * character a quest needs stands (the fight would pull them in; M11 protection): the debt waits.
+ * threat that only threatened) attacks now. Otherwise someone new springs out of a free slot and
+ * attacks: M17, never a stock foe. The storyteller writes them for this story and room in a
+ * dedicated call (`ctx.cast.foe`); without one the engine asks for it (`ctx.castWanted`) and the
+ * debt waits. Their numbers are clamped to the act budget like any spawned character and then to
+ * the owed-fight ceiling (capFoeStats), so the fight stays winnable. Not while the player is below
+ * three quarters of their health, on their last life or the story is wrapping up, and never where
+ * a hostile character a quest needs stands (the fight would pull them in; M11 protection).
  */
 function stageEncounter(ctx: Ctx): string | null {
   const adv = ctx.adv
@@ -1062,56 +1083,63 @@ function stageEncounter(ctx: Ctx): string | null {
   const present = charactersInRoom(ctx.world)
   if (present.some((c) => c.hostile && needed.has(c.id))) return null
   let foe = present.find((c) => c.hostile) ?? null
+  let summary = foe ? `${foe.name} attacks without warning!` : ''
   if (!foe) {
     if (!here.slots.some((s) => !s.characterId)) return null
-    const kind = ENCOUNTER_KINDS[(adv.encounters ?? []).length % ENCOUNTER_KINDS.length]!
-    const t = ENGINE_FOES[adv.preset][kind]
+    const written = ctx.cast?.foe
+    if (!written) {
+      const debt = storyDebts(ctx.world).find((d) => d.kind === 'encounter')
+      ctx.castWanted ??= { kind: 'foe', encounter: nextEncounterKind(adv), act: adv.act, roomId: here.id, index: debt?.kind === 'encounter' ? debt.index : 0, of: debt?.kind === 'encounter' ? debt.of : 1 }
+      return null
+    }
+    // Act budget first (like any spawn), then the owed-fight ceiling.
+    const budgeted = clampStats(written.stats, adv.act, 'enemy', () => undefined)
     HANDLERS.spawn_character(ctx, {
-      name: t.name,
-      description: t.description,
-      spritePrompt: t.spritePrompt,
+      ...written,
       role: 'enemy',
       hostile: true,
-      species: t.species,
-      personality: t.personality,
-      goal: t.goal,
-      voiceStyle: t.voiceStyle,
-      stats: encounterFoeStats(adv.act),
+      slotId: undefined,
+      trust: undefined,
+      inventory: undefined,
+      stats: capFoeStats({ ...budgeted, damage: { count: budgeted.damage.count, sides: budgeted.damage.sides, bonus: budgeted.damage.bonus } }, adv.act),
     })
     const id = lastSpawnedId(ctx)
     foe = id ? (ctx.world.characters[id] ?? null) : null
     if (!foe) return null
+    summary = `${foe.name} attacks without warning!`
   }
-  const summary = `${foe.name} attacks without warning!`
   ctx.emit({ type: 'story_placed', summary, what: 'encounter', roomId: here.id, characterId: foe.id, exitId: null })
   startCombat(ctx, foe.id, [foe.id], 'engine')
   return summary
 }
 
-/** A trader is overdue (M13): one from ENGINE_TRADERS sets up in a free slot here, goods clamped to the act. */
+/**
+ * A trader is overdue (M13): a merchant sets up in a free slot here. M17: never a stock trader. The
+ * storyteller writes one who fits this story and room in a dedicated call (`ctx.cast.trader`),
+ * with wares at list prices; the engine clamps the wares to the act budget (like any spawned
+ * character's inventory) and gives them modest, fixed numbers. Without one the engine asks for it
+ * (`ctx.castWanted`) and the debt waits.
+ */
 function placeTrader(ctx: Ctx): string | null {
   const adv = ctx.adv
   const here = currentRoom(ctx.world)
   if (!here.slots.some((s) => !s.characterId)) return null
-  const t = ENGINE_TRADERS[adv.preset]
-  const taken = new Set(Object.values(ctx.world.characters).map((c) => c.name.toLowerCase()))
-  const name = t.names.find((n) => !taken.has(n.toLowerCase())) ?? t.names[0]
+  const written = ctx.cast?.trader
+  if (!written) {
+    ctx.castWanted ??= { kind: 'trader', act: adv.act, roomId: here.id }
+    return null
+  }
   HANDLERS.spawn_character(ctx, {
-    name,
-    description: t.description,
-    spritePrompt: t.spritePrompt,
+    ...written,
     role: 'merchant',
     hostile: false,
-    species: t.species,
-    personality: t.personality,
-    goal: 'buy low, sell fair',
-    voiceStyle: t.voiceStyle,
-    stats: { maxHp: 8, might: 0, agility: 1, wits: 2, armor: 0, damage: { count: 1, sides: 3 } },
+    slotId: undefined,
+    stats: { ...TRADER_STATS, damage: { ...TRADER_STATS.damage } },
     trust: 10,
-    inventory: t.stock.map((it) => ({ ...it, ...(it.damage && { damage: { ...it.damage, sides: adv.act === 1 ? 6 : adv.act === 2 ? 8 : 10 } }) })),
   })
   const id = lastSpawnedId(ctx)
   if (!id) return null
+  const name = ctx.world.characters[id]!.name
   const summary = `${name} has set out wares here, ready to buy and sell.`
   ctx.emit({ type: 'story_placed', summary, what: 'trader', roomId: here.id, characterId: id, exitId: null })
   return summary

@@ -1,9 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import {
+  ADVENTURE_SUBCOLLECTIONS,
   CreateAdventureRequestSchema,
   DeleteAdventureRequestSchema,
   MAX_SAVES,
+  MEDIA_SUBCOLLECTIONS,
   OWNER_FIELD,
+  adventureArtStyle,
+  storagePaths,
   RenameAdventureRequestSchema,
   createAdventure as buildAdventure,
   imageRequestsOf,
@@ -20,6 +24,7 @@ import { PRESET_STYLES } from '../game/prompts'
 import { storyteller } from '../game/provider'
 import { db } from '../firebase'
 import { assertOwner, consumeQuotaTx, enforceRateLimit, refs, refundQuotaFor, saveWorld } from '../game/store'
+import { firebaseAssetStore, type AssetFileStore } from '../images/storage'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
 import { playerCallable } from './player'
 import { parseInput } from './util'
@@ -57,7 +62,10 @@ export const createAdventure = playerCallable<CreateAdventureResponse>(
         ownerUid: uid,
         preset: input.preset,
         premise: input.premise ?? '',
-        artStyle: PRESET_STYLES[input.preset].artStyle,
+        // M17: "Default" (no style sent) keeps the preset's own art line, exactly as before.
+        artStyle: adventureArtStyle(PRESET_STYLES[input.preset].artStyle, input.artStyle),
+        artStyleId: input.artStyle ?? null,
+        mediaHome: 'adventure',
         seed: randomBytes(16).toString('hex'),
         nowMs,
         orientation: input.orientation,
@@ -69,7 +77,7 @@ export const createAdventure = playerCallable<CreateAdventureResponse>(
         const user = await tx.get(refs.user(uid))
         const owned = await tx.get(ownerQuery(uid))
         if (owned.size >= MAX_SAVES) throw fail('failed-precondition', savesFullMessage, ERROR_REASONS.savesFull)
-        const { world } = await prepareImageRequests(tx, created.world, imageRequestsOf(created.events))
+        const { world } = await prepareImageRequests(tx, ref.id, created.world, imageRequestsOf(created.events))
         const record: TurnRecord = {
           n: 0,
           storyTurn: 0,
@@ -107,15 +115,42 @@ export const renameAdventure = playerCallable<OkResponse>(async (request, uid) =
 })
 
 /**
- * Delete a save and all its subcollections (owner only). Global `assets/` and `recipes/`
- * are shared with other players and are kept. A turn still in flight for this adventure
- * fails its final transaction (the doc is gone) and writes nothing.
+ * Delete a save and everything generated for it (owner only; M17). In order, each step safe to
+ * repeat, so a failed or interrupted delete is finished by asking again:
+ *   1. mark the adventure `deletingAtMs` (transaction): from then on every callable treats it as
+ *      gone, a turn still in flight fails its final transaction and writes nothing, and the
+ *      background jobs (pictures, themes, voice clips) neither start nor finish for it (a job that
+ *      was already drawing removes its own upload);
+ *   2. delete every subcollection recursively and in pages (rooms, characters, turns, storybook,
+ *      and the media: assets, themes, ttsClips, recipes);
+ *   3. delete every Storage file under `media/{ownerUid}/{adventureId}/`, page by page;
+ *   4. delete the adventure document.
+ * A save that no longer exists is already deleted: `ok`. An adventure from before M17 may still
+ * show pictures from the old global caches: those are never deleted here (other old saves may use
+ * them; `npm run legacy-media` removes the ones no save references).
  */
 export const deleteAdventure = playerCallable<OkResponse>(async (request, uid) => {
   const input = parseInput(DeleteAdventureRequestSchema, request.data)
   await enforceRateLimit(uid, 'manage')
-  const ref = refs.adventure(input.adventureId)
-  assertOwner(await ref.get(), uid)
-  await db().recursiveDelete(ref)
+  await deleteAdventureFully(input.adventureId, uid)
   return { ok: true }
 })
+
+/** Steps 1–4 above (exported for tests). Throws only if a step failed; repeat to finish. */
+export async function deleteAdventureFully(adventureId: string, uid: string, store: Pick<AssetFileStore, 'removePrefix'> = firebaseAssetStore()): Promise<void> {
+  const ref = refs.adventure(adventureId)
+  const marked = await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    if (!snap.exists) return false
+    assertOwner(snap, uid)
+    if (!snap.get('deletingAtMs')) tx.update(ref, { deletingAtMs: Date.now(), lock: null })
+    return true
+  })
+  if (!marked) return
+  // Every subcollection there is, the known ones included (also any written by a racing request).
+  const known = [ADVENTURE_SUBCOLLECTIONS.rooms, ADVENTURE_SUBCOLLECTIONS.characters, ADVENTURE_SUBCOLLECTIONS.turns, ADVENTURE_SUBCOLLECTIONS.storybook, ...MEDIA_SUBCOLLECTIONS]
+  const listed = (await ref.listCollections()).map((c) => c.id)
+  for (const name of new Set([...known, ...listed])) await db().recursiveDelete(ref.collection(name))
+  await store.removePrefix(storagePaths.adventurePrefix(uid, adventureId))
+  await ref.delete()
+}

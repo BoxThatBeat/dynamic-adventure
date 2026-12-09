@@ -3,11 +3,11 @@ import type { DocumentSnapshot, Transaction } from 'firebase-admin/firestore'
 import { MAX_THEME_ATTEMPTS, MAX_THEMES_PER_ADVENTURE, MUSIC_PIPELINE_VERSION, THEME_CLAIM_TTL_MS, THEME_RETRY_COOLDOWN_MS } from '../config/limits'
 import { MODELS } from '../config/models'
 import { allocateMusic } from '../game/quota'
-import { refs } from '../game/store'
+import { legacyRefs, readsLegacyMedia, refs } from '../game/store'
 import { buildThemePrompt, themeIdFor, type ThemePrompt } from './prompt'
 
 /**
- * ================= M9: character themes → global theme cache =================
+ * ================= M9: character themes → the adventure's theme cache (M17) =================
  *
  * Called inside the persisting transactions of takeTurn and playerAction, split in two because a
  * Firestore transaction must do all reads before any write:
@@ -19,13 +19,16 @@ import { buildThemePrompt, themeIdFor, type ThemePrompt } from './prompt'
  * planThemes decides, for the characters the player dealt with this turn that qualify
  * (shared `themeRequestCandidates`) and for present characters whose theme is still unresolved:
  *   - theme doc exists and is ready → set `themeId` + `themeSongUrl` (free);
- *   - pending / generating → set `themeId` (the client listens to `themes/{id}`), free;
+ *   - pending / generating → set `themeId` (the client listens to
+ *     `adventures/{adventureId}/themes/{id}`), free;
  *   - failed with attempts left, or abandoned → re-queue (counts one against today's music cap);
  *   - missing → create `pending` (the onDocumentWritten trigger generates it in the background)
  *     if the player's daily cap and the adventure's cap allow; otherwise nothing is requested
  *     and the character simply has no theme (the game stays quiet).
  * Nothing at all happens when the player switched themes off: no clip is ever paid for then.
- * A turn never waits for music.
+ * A turn never waits for music. M17: theme docs live under the adventure (no sharing between
+ * adventures); an adventure from before M17 also finds a *ready* theme in the old global cache
+ * (read-only).
  */
 
 export interface ThemePlanOptions {
@@ -88,7 +91,7 @@ function parseTheme(snap: DocumentSnapshot | undefined): ThemeDoc | null {
   return parsed.success ? parsed.data : null
 }
 
-export async function planThemes(tx: Transaction, world: World, events: readonly ResolvedEvent[], opts: ThemePlanOptions): Promise<ThemePlan> {
+export async function planThemes(tx: Transaction, adventureId: string, world: World, events: readonly ResolvedEvent[], opts: ThemePlanOptions): Promise<ThemePlan> {
   if (!opts.settings.music.themes) return NOTHING
   const nowMs = opts.nowMs ?? Date.now()
   const here = world.adventure.currentRoomId
@@ -107,8 +110,15 @@ export async function planThemes(tx: Transaction, world: World, events: readonly
 
   // ---- reads
   const ids = [...new Set([...requests.map((r) => r.id), ...unresolved.map((r) => r.id)])]
-  const snaps = await tx.getAll(...ids.map((id) => refs.theme(id)))
+  const snaps = await tx.getAll(...ids.map((id) => refs.theme(adventureId, id)))
   const docs = new Map(ids.map((id, i) => [id, parseTheme(snaps[i])]))
+  // An old save's theme may be ready in the global cache: use it as it is (never written there).
+  const legacyIds = readsLegacyMedia(world.adventure) ? ids.filter((id) => !docs.get(id)) : []
+  const legacySnaps = legacyIds.length ? await tx.getAll(...legacyIds.map((id) => legacyRefs.theme(id))) : []
+  legacyIds.forEach((id, i) => {
+    const old = parseTheme(legacySnaps[i])
+    if (old?.status === 'ready' && old.file) docs.set(id, old)
+  })
   const user = await tx.get(refs.user(opts.uid))
 
   // ---- decide (no writes yet), one decision per theme id, in order (present characters first)
@@ -174,8 +184,8 @@ export async function planThemes(tx: Transaction, world: World, events: readonly
     apply(current: World): World {
       for (const d of kept) {
         if (!d.write) continue
-        if ('doc' in d.write) tx.set(refs.theme(d.id), d.write.doc)
-        else tx.update(refs.theme(d.id), d.write.patch)
+        if ('doc' in d.write) tx.set(refs.theme(adventureId, d.id), d.write.doc)
+        else tx.update(refs.theme(adventureId, d.id), d.write.patch)
       }
       if (quota) tx.set(refs.user(opts.uid), { quota: { music: quota } }, { merge: true })
       let changed = false

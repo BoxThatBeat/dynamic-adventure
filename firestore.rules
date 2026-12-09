@@ -1,9 +1,11 @@
 rules_version = '2';
 
 // All writes go through Cloud Functions (Admin SDK bypasses these rules).
-// Clients may only read: their own adventures (+ every subcollection), their settings, the global
-// asset / recipe / theme caches, and their own guest-list entry. Every read except that entry
-// needs a guest-list entry (`player()`), so a removed player loses read access at once.
+// Clients may only read: their own adventures (+ every subcollection, which since M17 includes the
+// adventure's own generated media: assets, themes, ttsClips, recipes), their settings, the
+// read-only global caches from before M17 (old saves still show those pictures), and their own
+// guest-list entry. Every read except that entry needs a guest-list entry (`player()`), so a
+// removed player loses read access at once.
 // Owner field name: `ownerUid` (OWNER_FIELD in shared/src/firestore.ts).
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -43,13 +45,18 @@ service cloud.firestore {
       allow read: if player() && resource.data.ownerUid == request.auth.uid;
       allow write: if false;
 
-      // rooms, characters, turns and (M15) storybook/book: the owner reads; only Functions write.
+      // rooms, characters, turns, (M15) storybook/book and (M17) the adventure's media
+      // (assets/{id}, themes/{id}, ttsClips/{id}, recipes/{key}): only the owner reads, nobody
+      // else (not even another invited player); only Functions write.
       match /{subcollection}/{document=**} {
         allow read: if ownsAdventure(adventureId);
         allow write: if false;
       }
     }
 
+    // LEGACY global caches from before M17, read-only: adventures created before M17 still show
+    // these pictures and themes (the client falls back to them when the adventure has no copy).
+    // Nothing writes here any more; `npm run legacy-media` deletes what no save references.
     match /assets/{assetId} {
       allow read: if player();
       allow write: if false;
@@ -60,7 +67,6 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Character themes (M9): global cache like assets; the client listens for a theme to be ready.
     match /themes/{themeId} {
       allow read: if player();
       allow write: if false;
@@ -72,8 +78,8 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Everything else is server-only: users/{uid} (quotas, rate buckets), ttsClips/{hash}
-    // (voice-clip cache; clients get clip URLs from the speakLine callable), anything new.
+    // Everything else is server-only: users/{uid} (quotas, rate buckets), the legacy global
+    // ttsClips/{hash} (clients get clip URLs from the speakLine callable), anything new.
     match /{document=**} {
       allow read, write: if false;
     }

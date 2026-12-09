@@ -5,8 +5,9 @@ import { cloneJson, slugify, truncate } from './util'
 
 /**
  * Crafting (M5). Two hotbar items are combined into one. The result is proposed once by the
- * LLM per *pair of item names* and cached globally in `recipes/{pairKey}`, so the same pair
- * gives the same item for every player in every adventure.
+ * LLM per *pair of item names* and cached in `adventures/{id}/recipes/{pairKey}`, so the same pair
+ * gives the same item every time within an adventure. (M17: per adventure. Before M17 the cache
+ * was the global `recipes/{pairKey}`, shared by every adventure; old saves still read it.)
  *
  * Budget rule: the cache stores the model's proposal as proposed (shape-checked, not clamped).
  * The engine clamps it to the *current* act budget every time it is used (`craft` →
@@ -19,7 +20,7 @@ export function recipeItemKey(name: string): string {
 }
 
 /**
- * Stable, order-independent key for the global `recipes/{pairKey}` cache, built from the two
+ * Stable, order-independent key for the `recipes/{pairKey}` cache (per adventure since M17), built from the two
  * input item names (ids differ between adventures; names are what recur). Safe as a
  * Firestore document id.
  */
@@ -32,7 +33,7 @@ export function recipePairKey(nameA: string, nameB: string): string {
 export const RECIPE_VERSION = 1
 
 /**
- * `recipes/{pairKey}`: the cached result of combining two named items, or a cached refusal
+ * `adventures/{id}/recipes/{pairKey}` (legacy: `recipes/{pairKey}`): the cached result of combining two named items, or a cached refusal
  * (`result: null`, `refusal` says why), so a pair the model rejected is not asked again.
  * Only Functions write it; signed-in clients may read it.
  */

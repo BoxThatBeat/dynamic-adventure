@@ -21,6 +21,13 @@ Playtest round 3 (`.planning/ROUND3-plan.md`): **M16** (2026-12-09, not deployed
 scene fills the screen, a Story button slides up a full-screen transcript with everything else, tapping the picture
 shows what can be tapped, and a tapped highlight puts its words in the input. Tablets and desktops are unchanged.
 Details and the decisions you may want to change: section "M16" at the end.
+**M17** (2026-12-09, not deployed): every adventure keeps its own pictures, voices, themes and recipes (under
+`adventures/{id}/…` and `media/{uid}/{id}/…` in Storage), readable only by its owner, and deleting an adventure deletes
+all of it. Nothing is shared between adventures any more, so there are no cross-adventure cache hits (cost notes
+updated). Old saves keep reading the old global media; `npm run legacy-media` (dry run unless `--apply`) removes what no
+save uses. The new-adventure screen has an art-style dropdown ("Default" changes nothing). Owed fights and the owed trader
+are written by the storyteller in a dedicated call; the stock foes and pedlars are gone. Deploy note: the two triggers
+moved to new paths. Details: section "M17" at the end.
 
 Tests: `npm test`, `npm run lint`, `npm run build`, `npm run test:rules`, `npm run test:integration` and (since
 2026-12-06) `npm run test:e2e`, a Playwright browser suite of the whole app on the emulators (README "Browser end-to-end
@@ -96,8 +103,8 @@ to check:
 | Missing quest things ("debts"): due 10 / 12 / 6 turns into acts 1 / 2 / 3 (side quests: 6 turns after they start), placed by the engine 3 turns later (saves from before M13: 5 / 6 / 3, 4, 2) | | `balance.ts` `DEBT`, `LEGACY_DEBT` |
 | Stuck on the main quest: a hint from 7 turns, easier checks from 12 (before M13: 4 / 7); a chapter done in under half the act's minimum turns adds 10 tension | | `balance.ts` `STALL`, `RUSH` |
 | Places (M13): at least 5 new places in act 1 and 5 in act 2 before the story may move on (none in act 3; a forced act change ignores it); a nudge to the storyteller after 4 turns without a new place; after 6, the engine opens a new way out | | `balance.ts` `ROOMS` |
-| Fights (M13): owed at turns 6, 12 of act 1; 5, 11, 16 of act 2; 4 of act 3; overdue by 3 turns, the engine starts one (only while you have 75 % health or more, are not on your last life and the story is before turn 80) | | `balance.ts` `ENCOUNTERS`, `shared/src/game/debts.ts` |
-| Trader (M13): someone who buys and sells, owed by turn 8 of act 1 (again by turn 6 of act 2 if gone); the engine places a pedlar 3 turns later | | `balance.ts` `TRADER`, `debts.ts` |
+| Fights (M13): owed at turns 6, 12 of act 1; 5, 11, 16 of act 2; 4 of act 3; overdue by 3 turns, the engine starts one (only while you have 75 % health or more, are not on your last life and the story is before turn 80); M17: a new foe is written by a dedicated storyteller call (25 s, one retry), capped to the old owed-fight size | | `balance.ts` `ENCOUNTERS`, `shared/src/game/debts.ts`, `functions/src/game/cast.ts`, `limits.ts` `CAST_CALL_TIMEOUT_MS` |
+| Trader (M13): someone who buys and sells, owed by turn 8 of act 1 (again by turn 6 of act 2 if gone); 3 turns later a dedicated storyteller call writes one for this story and the engine places them (M17; no stock traders) | | `balance.ts` `TRADER`, `debts.ts`, `functions/src/game/cast.ts` |
 | Hotspots (M13): the storyteller is asked for 3–5 per room (at most 5 kept), 2–3 ways out; laid out apart, within x 0.1–0.9 of the picture | | `balance.ts` `MAX_HOTSPOTS_PER_ROOM`, `HOTSPOT_SIDE_MARGIN`, `functions/src/game/prompts.ts` |
 | New themes per player per day / per adventure | 10 ($0.40) / 8 ($0.32) | `limits.ts` `DAILY_MUSIC_LIMIT`, `MAX_THEMES_PER_ADVENTURE` |
 | Who gets a theme | bosses, merchants; npcs/allies with a proper name; named enemies after they talk | `shared/src/music.ts` |
@@ -113,8 +120,9 @@ to check:
 | Player start: 20 HP, +1 stats, 10 gold; world limits (40 rooms, 4 characters per room, ...) | | `balance.ts` |
 | Earned growth (M12, M13): growths per act 2 / 3 / 2, at least 6 turns apart (before M13: 1 / 2 / 1, 4 apart); +1 might/agility/wits (caps 2 / 3 / 4 by act) or +4 max health (caps 24 / 30 / 34). No change ever comes from a new act | | `balance.ts` `GROWTH` |
 | Player name (M12): at most 24 characters kept (60 accepted before cleaning); empty means a random built-in name for the preset | | `balance.ts` `PLAYER_NAME_MAX`, `shared/src/api.ts` `MAX_PLAYER_NAME_INPUT`, `shared/src/game/names.ts` |
-| Art style fixed per preset (better cache hits) | | `functions/src/game/prompts.ts` |
-| Recipes shared by everyone, keyed by the two item names | | `shared/src/game/crafting.ts` `recipePairKey` |
+| Art style: per preset by default; M17 adds 10 optional styles chosen when the adventure is made | | `functions/src/game/prompts.ts` `PRESET_STYLES`, `shared/src/artStyles.ts` |
+| Recipes kept per adventure (M17; were shared by everyone), keyed by the two item names | | `shared/src/game/crafting.ts` `recipePairKey` |
+| Media per adventure (M17): nothing shared between adventures; deleting a save deletes its media | | `shared/src/firestore.ts` `paths`, `storagePaths` |
 | Picture size cap | 1K | `models.ts` `MAX_IMAGE_SIZE` |
 | Storybook (M15): new books per player per day (reopening free, failures refunded); log budget for the one call | 5 (≈ $0.15, ≈ $0.25 worst case); ~36,000 characters | `limits.ts` `DAILY_STORYBOOK_LIMIT`, `STORYBOOK_*` |
 | Storybook opens once its text is there and its first 2 pictures are decoded (20 s safety timeout) | | `src/lib/storybook.ts` |
@@ -122,14 +130,14 @@ to check:
 
 ### (d) Known gaps (not built)
 
-- No cleanup of unused theme clips (like pictures and voices, they are immutable and shared).
+- ~~No cleanup of unused theme clips~~ (M17: media is per adventure and deleted with it; the old global media can be
+  cleaned with `npm run legacy-media`).
 - Themes are not regenerated when a character's look changes later (the theme follows the first meeting).
 - No App Check; the full CSP is report-only (only `object-src`, `base-uri`, `frame-ancestors` are enforced).
-- No cleanup of unused pictures or voice clips in Storage (all are immutable and shared; they only grow).
+- ~~No cleanup of unused pictures or voice clips in Storage~~ (M17: see above).
 - No service worker: the PWA manifest and icons make the app installable where the browser allows, but there is no
   offline mode. Offline, a turn is not queued; the player sees a banner and retries.
-- A typed craft and a Combine-button craft of the same *new* pair in two adventures at the same moment both make an
-  item; the first stored recipe wins for later (harmless, not locked).
+- ~~A typed craft and a Combine-button craft of the same new pair in two adventures~~ (M17: recipes are per adventure).
 - Allies fighting on your side; enemies using carried items as weapons; a separate enemy-turn animation.
 - Hotspots on the other orientation are an estimate (no second model call).
 - The epilogue is read aloud only if narration voice is on.
@@ -138,7 +146,9 @@ to check:
   one Firestore read per call.
 - A removed player's callables keep working for up to 60 s (per-instance cache), and Firestore listeners they already
   have open may keep receiving updates until they reconnect (new reads are refused at once).
-- Storage files under `assets/` stay public-read for anyone with the (unguessable, hashed) URL, as before the guest list.
+- Storage files under `assets/` (old saves' media, from before M17) stay public-read for anyone with the (unguessable,
+  hashed) URL. M17 media under `media/` is owner-only for SDK reads; its tokened download URLs work for whoever has them
+  (only the owner's documents hold them).
 - The enemy HP plates in a fight are 22 px tall (below the 24 px target guideline); the enemy sprite itself is the main,
   larger tap target.
 - Character voice pitch tags are a best guess until checked by ear.
@@ -1154,3 +1164,152 @@ read on the web; no request was sent).
   - The tap-twice-to-act behaviour on hidden hotspots (M10) is gone on phones; it is unchanged on tablets.
   - The story log now scrolls its own box to the newest entry instead of `scrollIntoView`, which would also scroll the
     page under the closed transcript.
+
+## M17 — every adventure keeps its own media; art styles; no stock enemies or traders (2026-12-09, not deployed)
+
+### The new layout
+
+Everything generated for an adventure now belongs to that adventure and is stored under it. Nothing new is written to
+the old shared places.
+
+| What | Firestore | Storage |
+|---|---|---|
+| Pictures (backgrounds, sprites, icons, scars, looks) | `adventures/{adventureId}/assets/{assetId}` | `media/{ownerUid}/{adventureId}/images/{assetId}.webp` (+ `{assetId}-thumb.webp` for backgrounds) |
+| The raw model output kept for later edits | — | `media/{ownerUid}/{adventureId}/sources/{assetId}` (server-only) |
+| Voice clips | `adventures/{adventureId}/ttsClips/{clipId}` | `media/{ownerUid}/{adventureId}/voice/{clipId}.mp3` |
+| Character themes | `adventures/{adventureId}/themes/{themeId}` | `media/{ownerUid}/{adventureId}/themes/{themeId}.mp3` |
+| Crafting recipes | `adventures/{adventureId}/recipes/{pairKey}` | — |
+
+- The same picture, line or theme asked for twice **in one adventure** is still made once (ids are still content
+  hashes). Two adventures never share anything, even when the prompt is identical.
+- **Only the owner can read** an adventure's media: Firestore through the adventure's own rule; Storage through
+  `media/{uid}/{adventureId}/…`, readable only by that uid (never `sources/`). Nobody can write from a client. Rules
+  tests cover the owner, another invited player and a signed-out visitor. The game shows files through their download
+  URLs (which carry their own token, like before); those URLs are only ever written into owner-only documents.
+- **Deleting an adventure deletes all of it**: every document under it (any depth, including the storybook) and every
+  file under `media/{uid}/{adventureId}/`, page by page. It first marks the save as being deleted (it vanishes from the
+  saves list and nothing can play, retry or finish a picture in it), so a delete that fails half-way leaves a closed
+  save, and deleting again finishes the job. A picture or theme that finishes while its save is being deleted removes
+  its own file.
+
+### What happens to existing saves
+
+- Saves made before M17 have no `mediaHome` field and count as old saves. They keep **reading** their pictures, themes,
+  voice clips and recipes from the old global places (read-only). Anything new they need (a new room, a scar, a line) is
+  written under the adventure, like a new save. A scar on an old global background works: the edit is the adventure's,
+  its parent stays global.
+- A picture of an old save that never finished (failed, deferred, or stuck pending) is copied into the adventure when
+  you press retry, and drawn there (one picture from the daily allowance).
+- Deleting an old save deletes its own new media but **never** the global media (another old save may use it).
+- New saves never read the global places at all.
+- Old saves keep their art style (they keep the style stored when they were made).
+
+### The cleanup script (legacy global media)
+
+`scripts/legacy-media.mjs` removes the global media from before M17 that no remaining adventure uses. **It is a dry run
+unless you add `--apply`.** It was only run against the emulators by me, never against the live project.
+
+```sh
+gcloud auth application-default login
+npm run legacy-media -- --project dynamic-adventure --bucket <your bucket>          # dry run: prints what it would delete
+npm run legacy-media -- --project dynamic-adventure --bucket <your bucket> --apply  # deletes
+```
+
+- `--bucket` defaults to `<project>.appspot.com`; check the bucket name in the console (Storage) first: newer projects
+  use `<project>.firebasestorage.app`.
+- It reads every document under every adventure and keeps every global picture whose id is mentioned anywhere (plus the
+  pictures it was edited from) and every mentioned theme. Voice clips and recipes are found by their content, not by id,
+  so they are all kept while any old save remains, and all removed once none does. Stray files under `assets/` and
+  `asset-sources/` are removed too; files with names it does not recognise are listed and left alone.
+- The first line of its output is a JSON summary (counts kept and to delete); then up to 20 ids per kind (`--verbose`
+  for all).
+- Best run when nobody is playing an old save. It is safe to run again.
+
+### Deploy-time notes
+
+- `firebase deploy` ships the new Firestore and Storage rules and the moved triggers: `generateAsset` now listens on
+  `adventures/{adventureId}/assets/{assetId}` and `generateTheme` on `adventures/{adventureId}/themes/{themeId}`.
+  **Not verified:** whether the CLI updates the trigger path in place. If it refuses ("changing the trigger is not
+  allowed" or similar), delete the two functions and deploy again:
+  `firebase functions:delete generateAsset generateTheme --region northamerica-northeast1`, then `firebase deploy`.
+  Between the two steps no pictures or themes are drawn.
+- Deploy when nobody is playing: a global picture still `pending` at that moment is no longer drawn by any trigger (its
+  player can press retry, which copies it into the adventure).
+- No new indexes (`firestore.indexes.json` unchanged). No new callables; `retryAsset` now needs `adventureId` (a tab
+  opened before the deploy gets "invalid argument" on retry until it is reloaded).
+- The deploy changes no data. The cleanup script is a separate, manual step, whenever you like (or never).
+
+### New cost estimate
+
+- **No more cross-adventure cache hits.** Every adventure pays for its own pictures, voice clips and themes, even when
+  another adventure (or another player) had exactly the same one. Within an adventure nothing is paid twice.
+- Pictures per long adventure: about 80 (was about 72; the extra ~8 are the owed foes and the owed trader with its
+  wares, which used to be stock characters shared by every adventure) ≈ $2.75; a heavy one about 105 ≈ $3.60. The
+  daily cap (100) still fits one long adventure a day.
+- Voices: the same line in two adventures is now made twice (a typical line ≈ $0.0005–0.001). Themes: at most 8 per
+  adventure as before ($0.32), no longer shared between players.
+- The new storyteller call for an owed foe or trader: at most one per turn, about 7 in a long adventure (6 fights at most,
+  fewer when the story starts them itself, plus the trader), each ~2,000 tokens in and ~500–1,000 out on
+  `gemini-3.8-flash` ≈ $0.003–0.005, so ≈ $0.03 per adventure (double with retries, double from 2027).
+- Worst case per player per day is unchanged (the daily caps are the same).
+
+### Art styles (new-adventure screen)
+
+A dropdown under the player's name. **"Default (suits the setting)"** is first and selected: it sends nothing and the
+pictures are prompted exactly as before (a test pins the prompts byte for byte). The others (id → what the model is told):
+
+| Label | id | Prompt sentence |
+|---|---|---|
+| Painterly oil | `painterly-oil` | Painterly oil painting, thick visible brushstrokes, rich glazed colours, soft dramatic light |
+| Ink and watercolour | `ink-watercolour` | Loose ink line drawing with transparent watercolour washes, soft bleeding edges, light and airy colour |
+| Pixel art | `pixel-art` | Detailed retro pixel art, crisp square pixels, limited colour palette, no anti-aliasing, no blur |
+| Comic-book line art | `comic-line` | Bold comic-book line art, confident black ink outlines, flat bright colours, halftone dot shading |
+| Gouache storybook | `gouache-storybook` | Matte gouache storybook painting, opaque flat colour shapes, soft edges, gentle hand-painted texture |
+| Low-poly 3D | `low-poly` | Low-poly 3D render, faceted geometric shapes, flat-shaded polygons, soft ambient light, clean simple colours |
+| Charcoal noir | `charcoal-noir` | Smudged charcoal drawing, rough black and grey tones, deep shadows, strong contrast, grainy texture |
+| Cel-shaded, anime-inspired | `cel-shaded` | Cel-shaded anime-inspired illustration, clean outlines, flat colour with hard-edged shadows, bright expressive colours |
+| Woodcut print | `woodcut` | Woodcut relief print, bold carved lines, two or three ink colours, visible wood-grain texture |
+| Coloured pencil | `coloured-pencil` | Coloured pencil drawing, soft hatched strokes, gentle layered colour, light paper grain |
+
+The list is `shared/src/artStyles.ts` (add or change a style there; ids are stored on adventures, so do not rename an id
+that is in use). The server accepts only these ids. A chosen style replaces the setting's art line in every picture of
+that adventure (backgrounds, characters, item icons) and is added to its scar and look edits; the storybook shows the
+adventure's own pictures.
+
+### No stock enemies or traders
+
+- The engine's built-in foes (`ENGINE_FOES`) and traders (`ENGINE_TRADERS`, the "Wandering Pedlar" and friends) are
+  deleted. When a fight is overdue and nobody hostile is around, or the trader is overdue, the turn first makes **one
+  dedicated storyteller call** that writes that one character for this story and room (name, description, picture
+  prompt, personality, voice; a foe's numbers and why they attack; a trader's 2–4 wares with prices). The reply is
+  structured JSON, checked, retried once with the reason if unusable, and then the engine stages the character as before.
+- If the call fails or both replies are unusable, nothing is staged, the fight or trader stays owed and is tried again on
+  a later turn; the turn itself plays normally. The M13 safeguards are unchanged (no ambush below 75 % health, on the
+  last life, after turn 80 of the story, or where a hostile character a quest needs stands), and no call is made then.
+- The call has at most 25 s (both attempts), taken from the turn's existing 100 s model budget before the storyteller's
+  own rounds; the narrator's reserve is untouched.
+- The word "pedlar" no longer appears in anything the game writes itself. (The local demo storyteller's merchant is still
+  called Pedlar Quill: a storyteller wrote him.)
+
+### Decisions and deviations
+
+- **Foes are capped twice:** first to the act budget like any spawned character (as the spec says), then to the old
+  owed-fight size (act 1: 5 HP and 1d4; act 2: 8 HP; act 3: 10 HP, armour 1). Without the second cap an owed ambush
+  could be as strong as the act's boss budget and the "a fit player wins nearly always" guarantee from M13 would be
+  gone. A weaker proposal stays weaker. To drop the second cap, remove `capFoeStats` in `stageEncounter` (engine.ts).
+- **A trader's own numbers are fixed** (8 HP, a 1d3 hit, trust 10); the storyteller writes everything else. Its wares
+  are clamped to the act like any carried item.
+- The storyteller's character may not reuse a name already in the story (the reply is refused and retried).
+- **Old saves are recognised by a missing `mediaHome` field.** Only they read the global media; new saves never do.
+- Retrying an old save's unfinished global picture copies it into the adventure and charges one picture.
+- The cleanup script keeps a global picture if any document mentions its id, including a new adventure's own copy of
+  the same content (it errs on keeping).
+- `ttsClips` and `recipes` of an adventure are now readable by its owner (they were server-only / readable by any player
+  as global caches). They hold nothing but the owner's own data.
+- The Storage rules use a path pattern on the uid; the files are still shown through tokened download URLs (capability
+  URLs), so the rules protect listing and SDK reads, and the URLs stay private because only the owner's documents hold
+  them.
+- The art style id is stored as `artStyleId`; the sentence itself goes into the adventure's existing `artStyle` field,
+  which every picture prompt and picture id already used, so nothing else in the picture pipeline changed.
+- For M18 (bring your own key): every media document and file sits under an adventure, and the Storage path starts
+  with the owner's uid; jobs read the owner from the adventure. "Who pays" can be answered as "the adventure's owner".

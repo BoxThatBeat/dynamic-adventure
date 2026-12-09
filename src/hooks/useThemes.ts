@@ -1,10 +1,11 @@
-import { COLLECTIONS, ThemeDocSchema, type ThemeDoc } from '@adventure/shared'
-import { doc, onSnapshot } from 'firebase/firestore'
+import { ThemeDocSchema, type ThemeDoc } from '@adventure/shared'
 import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
-import { db } from '../firebase'
+import { listenMediaDoc } from './mediaDoc'
+import { useMediaScope } from './mediaScopeContext'
 
 /**
- * Theme docs (`themes/{id}`, M9) for characters whose theme is being generated. Listeners are
+ * Theme docs (M9; M17: `adventures/{adv}/themes/{id}` of the adventure in scope, an old save's
+ * may still be the global `themes/{id}`, see listenMediaDoc) for characters whose theme is being generated. Listeners are
  * shared like useAsset's: one per id however many components ask (M10: the scene gate waits for a
  * theme while the theme player waits for its URL), closed once the theme is ready (ready themes
  * never change) or when nobody asks any more. Characters whose stored `themeSongUrl` is already
@@ -48,12 +49,15 @@ function stop(e: Entry): void {
   unsub?.()
 }
 
-function subscribe(id: string, listener: () => void): () => void {
-  const e = entryFor(id)
+function subscribe(key: string, listener: () => void): () => void {
+  const e = entryFor(key)
   e.listeners.add(listener)
   if (!e.unsubscribe && e.view.status !== 'ready') {
-    e.unsubscribe = onSnapshot(
-      doc(db, COLLECTIONS.themes, id),
+    const [adventureId, id] = key.split('/') as [string, string]
+    e.unsubscribe = listenMediaDoc(
+      'themes',
+      adventureId,
+      id,
       (snap) => {
         const parsed = ThemeDocSchema.safeParse(snap.data())
         if (!parsed.success) return publish(e, MISSING)
@@ -76,24 +80,25 @@ function subscribe(id: string, listener: () => void): () => void {
 
 /** Live views of several theme docs, keyed by id (the object only changes when a view does). */
 export function useThemeViews(ids: readonly string[]): Record<string, ThemeView> {
-  const key = [...new Set(ids)].sort().join(',')
+  const scope = useMediaScope()
+  const key = scope ? [...new Set(ids)].sort().join(',') : ''
   const sub = useCallback(
     (listener: () => void) => {
-      const unsubs = key ? key.split(',').map((id) => subscribe(id, listener)) : []
+      const unsubs = key ? key.split(',').map((id) => subscribe(`${scope}/${id}`, listener)) : []
       return () => unsubs.forEach((u) => u())
     },
-    [key],
+    [key, scope],
   )
   const cache = useRef<Record<string, ThemeView>>({})
   const snapshot = useCallback(() => {
     const next: Record<string, ThemeView> = {}
-    for (const id of key ? key.split(',') : []) next[id] = entryFor(id).view
+    for (const id of key ? key.split(',') : []) next[id] = entryFor(`${scope}/${id}`).view
     const prev = cache.current
     const same = Object.keys(prev).length === Object.keys(next).length && Object.entries(next).every(([id, v]) => prev[id] === v)
     if (same) return prev
     cache.current = next
     return next
-  }, [key])
+  }, [key, scope])
   return useSyncExternalStore(sub, snapshot)
 }
 

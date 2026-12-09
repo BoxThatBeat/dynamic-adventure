@@ -26,17 +26,20 @@ import { effectiveRule, takeToken, waitPhrase } from './rateLimit'
 
 /**
  * Firestore load/save for adventures. Layout (see shared/src/firestore.ts):
- *   adventures/{id}                  AdventureDoc (engine Adventure + logSeq, lock, lastError)
+ *   adventures/{id}                  AdventureDoc (engine Adventure + logSeq, lock, lastError, deletingAtMs)
  *   adventures/{id}/rooms/{roomId}   Room
  *   adventures/{id}/characters/{id}  Character
  *   adventures/{id}/turns/{n}        TurnRecord (n = log sequence)
  *   adventures/{id}/storybook/book   StorybookDoc (M15, callables/storybook.ts)
+ *   adventures/{id}/assets/{hash}    AssetDoc: this adventure's pictures (M17; functions/src/images/)
+ *   adventures/{id}/themes/{hash}    ThemeDoc: this adventure's character themes (M17; functions/src/music/)
+ *   adventures/{id}/ttsClips/{hash}  voice clips (M17; functions/src/tts/clip.ts)
+ *   adventures/{id}/recipes/{key}    Recipe: this adventure's crafting results (M17; callables/crafting.ts)
  *   users/{uid}                      { quota: { day, turns, images: { day, count }, tts: { day, count }, music, storybooks: { day, count } }, rate: { <name>: { tokens, atMs } }, lastCreatedAtMs? }
  *   users/{uid}/private/settings     SettingsDoc (owner-readable; written by updateSettings)
- *   ttsClips/{hash}                  voice clip cache (M8, server-only: callables/speech.ts)
- *   themes/{hash}                    ThemeDoc (global character-theme cache, M9: functions/src/music/)
- *   assets/{hash}                    AssetDoc (global image cache, M3: functions/src/images/)
- *   recipes/{pairKey}                Recipe (global crafting cache, M5: callables/crafting.ts)
+ * Before M17 the media caches were global and shared (`assets/`, `themes/`, `ttsClips/`,
+ * `recipes/`). They are read-only now (`legacyRefs`): only adventures whose `mediaHome` is
+ * `global` (created before M17) still read them, and nothing is ever written there.
  */
 
 export const refs = {
@@ -48,14 +51,46 @@ export const refs = {
   turns: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.turns),
   /** M15: the adventure's storybook (one doc, written by the getStorybook callable). */
   storybook: (id: string) => refs.adventure(id).collection(ADVENTURE_SUBCOLLECTIONS.storybook).doc(STORYBOOK_DOC_ID),
-  assets: () => db().collection(COLLECTIONS.assets),
-  asset: (id: string) => db().collection(COLLECTIONS.assets).doc(id),
-  recipe: (pairKey: string) => db().collection(COLLECTIONS.recipes).doc(pairKey),
+  /** M17: the adventure's pictures. */
+  assets: (adventureId: string) => refs.adventure(adventureId).collection(ADVENTURE_SUBCOLLECTIONS.assets),
+  asset: (adventureId: string, id: string) => refs.assets(adventureId).doc(id),
+  /** M17: the adventure's crafting results. */
+  recipe: (adventureId: string, pairKey: string) => refs.adventure(adventureId).collection(ADVENTURE_SUBCOLLECTIONS.recipes).doc(pairKey),
+  /** M17: the adventure's character themes. */
+  theme: (adventureId: string, id: string) => refs.adventure(adventureId).collection(ADVENTURE_SUBCOLLECTIONS.themes).doc(id),
+  /** M17: the adventure's voice clips. */
+  ttsClip: (adventureId: string, hash: string) => refs.adventure(adventureId).collection(ADVENTURE_SUBCOLLECTIONS.ttsClips).doc(hash),
   settings: (uid: string) => refs.user(uid).collection(USER_PRIVATE.collection).doc(USER_PRIVATE.settings),
-  theme: (id: string) => db().collection(COLLECTIONS.themes).doc(id),
-  ttsClip: (hash: string) => db().collection(COLLECTIONS.ttsClips).doc(hash),
   /** Guest-list entry for an address (normalised with `allowlistId`). */
   allowlistEntry: (email: string) => db().collection(COLLECTIONS.allowlist).doc(allowlistId(email)),
+}
+
+/**
+ * The global media caches from before M17. READ-ONLY: never pass these to a write. Only
+ * adventures whose `mediaHome` is `global` (`readsLegacyMedia`) may read them.
+ */
+export const legacyRefs = {
+  asset: (id: string) => db().collection(COLLECTIONS.assets).doc(id),
+  theme: (id: string) => db().collection(COLLECTIONS.themes).doc(id),
+  ttsClip: (hash: string) => db().collection(COLLECTIONS.ttsClips).doc(hash),
+  recipe: (pairKey: string) => db().collection(COLLECTIONS.recipes).doc(pairKey),
+}
+
+/** An adventure from before M17: its existing media is in the global caches (read-only). */
+export function readsLegacyMedia(adventure: { mediaHome?: string | null } | null | undefined): boolean {
+  return (adventure?.mediaHome ?? 'global') === 'global'
+}
+
+/**
+ * The owner of an adventure that exists and is not being deleted, read in `tx` when given
+ * (background jobs pay with, and store under, the owner's uid). Null otherwise.
+ */
+export async function liveAdventureOwner(adventureId: string, tx?: Transaction): Promise<{ uid: string; mediaHome: string } | null> {
+  const snap = await reader(tx).doc(refs.adventure(adventureId))
+  if (!snap.exists || snap.get('deletingAtMs')) return null
+  const uid = snap.get(OWNER_FIELD)
+  if (typeof uid !== 'string' || !uid) return null
+  return { uid, mediaHome: String(snap.get('mediaHome') ?? 'global') }
 }
 
 /** Reads through a transaction when given one. */
@@ -77,6 +112,8 @@ export function assertOwner(snap: DocumentSnapshot, uid: string): Record<string,
 /** Parse an adventure snapshot and check the caller owns it. */
 export function ownedAdventure(snap: DocumentSnapshot, uid: string): AdventureDoc {
   const data = assertOwner(snap, uid)
+  // M17: a save being deleted is gone for every action (a turn in flight cannot write into it).
+  if (data.deletingAtMs) throw new HttpsError('not-found', 'That adventure was deleted.')
   const parsed = AdventureDocSchema.safeParse(data)
   if (!parsed.success) {
     console.error('adventure doc failed validation', snap.id, parsed.error.issues.slice(0, 5))
@@ -170,6 +207,7 @@ export function saveWorld(tx: Transaction, o: SaveOptions): void {
     lock: o.meta.lock,
     lastError: o.meta.lastError,
     thumbnailAssetId: thumbnailAssetId(o.after),
+    deletingAtMs: null,
   } satisfies AdventureDoc
   tx.set(refs.adventure(o.adventureId), adventure)
   if (o.record) tx.set(refs.turns(o.adventureId).doc(String(o.record.n)), o.record)

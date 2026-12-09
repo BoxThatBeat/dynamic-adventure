@@ -40,7 +40,8 @@ tests/rules/    Firestore and Storage security rules tests (emulator)
 ```
 
 **Clients never write to Firestore or Storage.** Every change goes through a callable function; the security rules only
-allow reads of your own adventures, shared assets/recipes and your own settings doc, and only for players on the
+allow reads of your own adventures (with their pictures, voices, themes and recipes), your own settings doc and the
+read-only media of saves from before M17, and only for players on the
 [guest list](#access-control-guest-list). A turn works like this:
 
 1. The client calls `takeTurn({ adventureId, expectedTurn, input })`. The server checks the guest list, then the
@@ -58,23 +59,25 @@ allow reads of your own adventures, shared assets/recipes and your own settings 
    story." Taps (hotspots, Examine) are never rejected.
 3. Everything is committed in one transaction: adventure state, rooms, characters, a new log entry `turns/{n}`. Failed
    model calls save nothing and refund the turn.
-4. New pictures are written as `assets/{hash}` docs with status `pending`; a Firestore trigger (`generateAsset`)
-   generates them, keys sprites out of a chroma background with sharp, and stores WebP files in Storage. Assets are
-   cached globally by a hash of their prompt, so the same picture is never paid twice.
-5. The client listens to the adventure, rooms, characters, assets and the log. When a log entry contains spoken lines,
-   the client asks `speakLine` for each one; the server reads the text from the stored log (never from the client),
-   synthesises it with the character's voice, stores a small MP3 in Storage (cached globally) and returns its URL.
+4. New pictures are written as `adventures/{id}/assets/{hash}` docs with status `pending`; a Firestore trigger
+   (`generateAsset`) generates them, keys sprites out of a chroma background with sharp, and stores WebP files in
+   Storage under `media/{ownerUid}/{adventureId}/images/`. Pictures are cached per adventure by a hash of their prompt,
+   so the same picture is never paid twice within an adventure (M17: adventures share nothing).
+5. The client listens to the adventure, rooms, characters, its assets and the log. When a log entry contains spoken
+   lines, the client asks `speakLine` for each one; the server reads the text from the stored log (never from the
+   client), synthesises it with the character's voice, stores a small MP3 under `media/{uid}/{adventureId}/voice/`
+   (cached in the adventure) and returns its URL.
 
 6. Character themes (M9): when the player first deals with a named, recurring character (talks to, examines, trades with,
-   fights; bosses as soon as they appear), the turn's transaction writes a `themes/{hash}` doc with status `pending`
+   fights; bosses as soon as they appear), the turn's transaction writes an `adventures/{id}/themes/{hash}` doc with status `pending`
    (rule in `shared/src/music.ts`, caps in `functions/src/music/prepare.ts`). The prompt is built around the character
    (M14, `functions/src/music/prompt.ts`): personality, role, mood and stance towards the player pick a feel, and a hash
    of the character picks the lead instrument, tempo, key feel and phrase shape from a wide palette; the preset only adds
    a faint colour. The `generateTheme` trigger asks Lyria for an instrumental clip (Lyria 3 Clip always returns 30 s),
    trims it server-side to a ~3 s sting from its first sound with a short fade-in and a clean fade-out, re-encodes it to a
-   64 kbit/s mono MP3 and stores only that at `assets/themes/{hash}.mp3`. The hash covers the prompt (never the name),
-   the preset's colour and the pipeline version (2 since M14), so themes are shared by everyone and old 30 s themes are
-   never reused. The client plays a character's sting **once**, never looped, when you meet them (again only at the next
+   64 kbit/s mono MP3 and stores only that at `media/{uid}/{adventureId}/themes/{hash}.mp3`. The hash covers the prompt
+   (never the name), the preset's colour and the pipeline version (2 since M14), so a theme is made once per adventure
+   and old 30 s themes are never reused. The client plays a character's sting **once**, never looped, when you meet them (again only at the next
    meeting; rules in `src/lib/audio/themePlayer.ts`).
 
 7. Loading (M10, M14): a new scene is shown only once its pictures are decoded and its theme and first voice clip are
@@ -101,6 +104,21 @@ allow reads of your own adventures, shared assets/recipes and your own settings 
    never generated for it: each chapter shows the place's newest ready background (its final scarred state) in the
    current orientation, else the other orientation's picture whole, else no picture. Daily cap
    `DAILY_STORYBOOK_LIMIT` (5 new books per player; cached reads are free).
+
+10. Media per adventure (M17): pictures, voice clips, themes and crafting recipes live under their adventure (Firestore
+   `adventures/{id}/assets|ttsClips|themes|recipes`, Storage `media/{ownerUid}/{adventureId}/images|sources|voice|themes/`)
+   and only its owner can read them. `deleteAdventure` deletes everything: it marks the save as being deleted, deletes
+   every document under it recursively, deletes every file under its Storage prefix page by page, then the save itself;
+   each step can be repeated, so a failed delete is finished by deleting again. Saves from before M17 (no `mediaHome`
+   field) still read their old global media (`assets/`, `themes/`, `ttsClips/`, `recipes/` and the `assets/…`,
+   `asset-sources/…` files), read-only; deleting them never deletes global media. `npm run legacy-media -- --project
+   <id> [--bucket <b>] [--apply]` (dry run by default) removes global media that no remaining save mentions.
+
+11. Art styles and owed characters (M17): the new-adventure screen offers an art style (`shared/src/artStyles.ts`;
+   "Default" sends nothing and keeps the preset's look byte for byte). When an owed fight or the owed trader is overdue
+   and someone new is needed, the turn first makes one dedicated storyteller call (`functions/src/game/cast.ts`,
+   structured JSON, one retry, at most 25 s) that writes that character; if it fails, nothing is staged and the debt
+   stays owed. The engine has no stock characters.
 
 Player settings (sound, display, play, optional pictures) live at `users/{uid}/private/settings`, are read by the client
 with a listener and written only through the `updateSettings` callable, which validates them with zod (unknown keys
@@ -189,12 +207,14 @@ caps (turns, pictures, voice, themes; see [Costs](#costs)) still apply to every 
 - The client asks the `getAccess` callable once after sign-in (and on "Check again"); it answers `{ allowed, email,
   reason }` without throwing. If any callable later answers `not_invited` (you removed someone while they were playing),
   the client switches to the same screen.
-- **Firestore rules**: every client read (own adventures and their subcollections, own settings, `assets`, `recipes`,
-  `themes`) also requires a guest-list entry (`player()` in `firestore.rules`: verified Google sign-in plus `exists()` of
+- **Firestore rules**: every client read (own adventures and their subcollections, which since M17 include their media;
+  own settings; the read-only global `assets`, `recipes`, `themes` of old saves) also requires a guest-list entry (`player()` in `firestore.rules`: verified Google sign-in plus `exists()` of
   the entry). That costs one extra document read per request (per query or listener start, not per document returned).
-  A signed-in user may `get` only their own entry; nobody can list the collection or write it from a client. Storage
-  files under `assets/` stay public-read (unguessable hashed names, immutable, as before).
-- Background triggers (`generateAsset` on `assets/{hash}`, `generateTheme` on `themes/{hash}`) need no check: those
+  A signed-in user may `get` only their own entry; nobody can list the collection or write it from a client. Storage:
+  `media/{uid}/{adventureId}/…` is readable only by `uid` (never `sources/`); the old files under `assets/` stay
+  public-read (unguessable hashed names, immutable, as before). Nobody writes Storage from a client.
+- Background triggers (`generateAsset` on `adventures/{adventureId}/assets/{hash}`, `generateTheme` on
+  `adventures/{adventureId}/themes/{hash}`) need no check: those
   documents are only ever created by the guarded callables through the Admin SDK; the rules deny every client write.
 
 ### Adding and removing people
@@ -244,7 +264,7 @@ tests test it directly.
 | `npm run lint` | oxlint, warnings fail | nothing |
 | `npm run build` | typecheck everything, Vite build, functions bundle | nothing |
 | `npm run test:rules` | Firestore and Storage security rules against the emulators | Java |
-| `npm run test:integration` | callables, triggers, quotas, caches, recovery, the guest list and `npm run allowlist` against the emulators | Java |
+| `npm run test:integration` | callables, triggers, quotas, per-adventure media and its deletion, recovery, the guest list, `npm run allowlist` and `npm run legacy-media` against the emulators | Java |
 | `npm run test:e2e` | Playwright browser tests of the whole app against the emulators (see below) | Java, Chromium |
 
 Integration tests run with `RATE_LIMITS=off` (set in `functions/vitest.integration.config.ts`) except the tests that check
@@ -336,7 +356,7 @@ All tunables are constants in code, each with a comment. Change them there and r
 | Image size cap | `models.ts` `MAX_IMAGE_SIZE` | `1K` (2K/4K never requested) |
 | Narrator voices per preset | `models.ts` `NARRATOR_VOICES` | fantasy Sadaltager, sci-fi Iapetus, noir Algenib, horror Enceladus |
 | Daily story turns per player | `functions/src/config/limits.ts` `DAILY_TURN_LIMIT` | 300 (UTC day; failed turns refunded; combat buttons and drops free) |
-| Daily image generations per player | `limits.ts` `DAILY_IMAGE_LIMIT` | 100 (cache misses only; one long adventure ≈ 72) |
+| Daily image generations per player | `limits.ts` `DAILY_IMAGE_LIMIT` | 100 (cache misses only; one long adventure ≈ 80) |
 | Daily voice units per player | `limits.ts` `DAILY_TTS_LIMIT`, `TTS_CHARS_PER_UNIT` | 300 units; a line is 1 unit, narration 1 per started 500 chars; cache hits free |
 | New storybooks per player per day (M15) | `limits.ts` `DAILY_STORYBOOK_LIMIT` | 5 (a stored book is free to reopen; a failed call is refunded) |
 | Storybook input budget and timing (M15) | `limits.ts` `STORYBOOK_*` | ~36,000 characters of log, 12,000 output tokens, 150 s claim, a second request waits up to 100 s |
@@ -405,20 +425,22 @@ List prices from https://aistudio.google.com/docs/pricing, checked 2026-12-06. N
 | Character theme (Lyria 3 Clip, one 30 s clip per request, trimmed to 3 s before storing) | $0.04; **no free tier** |
 | Storybook (M15, one `gemini-3.8-flash` call, ~10–15k input and ~3–5k output tokens incl. thinking, at $0.75 / $3.75 per 1M until 2026-12-31) | ~$0.02–0.03; ~$0.05 from 2027 ($1.50 / $7.50 per 1M); no pictures |
 | Reopening a storybook | free (stored) |
-| Cached picture, line or theme (anyone already made it) | free |
+| Cached picture, line or theme (already made **in this adventure**; M17: adventures share nothing) | free |
+| Owed foe or trader written by the storyteller (M17, one `gemini-3.8-flash` call, ~2k in / ~0.5–1k out tokens) | ~$0.003–0.005; ~7 per long adventure ≈ $0.03 |
 
 - A new adventure usually needs 3–6 pictures; each new room adds 1, each drawn scar or new look 1 (scars twice if you
   play the room in both orientations). Caps per adventure: 12 drawn scars, 16 drawn appearance changes.
-- **Per adventure (M13, estimated, not billed)**: a long adventure (50–80 turns, 12–16 places) makes about 72 new
-  pictures (≈ 16 backgrounds, 16 characters, 25 item icons, 3 scars, 12 looks) ≈ $2.45; a heavy one about 98 ≈ $3.33.
-  Before M13 it was about 36 ≈ $1.22. The engine's own foes and pedlars use one prompt per preset, so they are mostly cache hits.
+- **Per adventure (M13, M17; estimated, not billed)**: a long adventure (50–80 turns, 12–16 places) makes about 80 new
+  pictures (≈ 16 backgrounds, 20 characters, 28 item icons, 3 scars, 12 looks) ≈ $2.75; a heavy one about 105 ≈ $3.60.
+  Since M17 there are **no cross-adventure cache hits**: every adventure pays for all of its own pictures, voice clips
+  and themes, and the owed foes and trader are written for each story (before M17 they were stock characters, mostly
+  cache hits; then about 72 ≈ $2.45). Before M13 it was about 36 ≈ $1.22.
 - **Worst case per player per day**: pictures 100 × $0.034–0.035 ≈ $3.50; voices 300 units, worst unit ≈ 500 characters ≈ 30 s
   ≈ $0.0045, so ≈ $1.35 (≈ $2.70 from 2027), typically far less because most lines are short and repeated lines are cached;
   text turns 300 × the text model price (not estimated here; see the pricing page for `gemini-3.8-flash`); storybooks
   5 × ~$0.03 ≈ $0.15 (worst case with a retry ≈ $0.25; double from 2027).
-- **Themes**: at most 8 new themes per adventure ($0.32) and 10 per player per day ($0.40). A theme is shared by every
-  player whose character gets the same prompt, so popular characters (the demo's merchant, recurring boss types) are paid
-  once. Players who switch themes off cost nothing: the server then requests none.
+- **Themes**: at most 8 new themes per adventure ($0.32) and 10 per player per day ($0.40). Since M17 a theme is never
+  shared between adventures. Players who switch themes off cost nothing: the server then requests none.
 - Players can switch off wounded looks, room changes and character changes in Settings; those edits are then told in text
   and never drawn (the server enforces it), which only lowers the picture cost.
 - Text and TTS models have a free tier; image and music models do not.
@@ -483,6 +505,13 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    ```sh
    gcloud run services add-iam-policy-binding getstorybook --region northamerica-northeast1 --member=allUsers --role=roles/run.invoker
    ```
+   M17 moves the triggers: `generateAsset` now listens on `adventures/{adventureId}/assets/{assetId}` and
+   `generateTheme` on `adventures/{adventureId}/themes/{themeId}`, and the Firestore and Storage rules change (owner-only
+   media under the adventure and `media/{uid}/{adventureId}/`). Deploy while nobody is playing. If the deploy refuses to
+   change a trigger's path (not verified), run
+   `firebase functions:delete generateAsset generateTheme --region northamerica-northeast1` and deploy again. The deploy
+   changes no data; cleaning the old global media is a separate, optional step (`npm run legacy-media`, dry run first;
+   see `.planning/NOTES-FOR-USER.md` "M17").
 8. Optional, **App Check** (not built in): it would make it harder for scripts outside the web app to call the
    functions. To add it: register the web app with reCAPTCHA Enterprise in the console's App Check page, call
    `initializeAppCheck` in `src/firebase.ts`, and set `enforceAppCheck: true` on the callables (in
@@ -515,7 +544,7 @@ errors after each step.
 5. Talk to a named character (a merchant or anyone with a real name). Within ~30 s their theme should play once, a
    sting of about 3 s that starts at once and fades cleanly (M14). Walk away and come back: it plays again. Two
    different characters should sound clearly different. **Checks Lyria** (request
-   shape, MP3 decode and re-encode): look for `themes/{id}` turning `ready` in Firestore and `generateTheme` errors in the
+   shape, MP3 decode and re-encode): look for `adventures/{id}/themes/{themeId}` turning `ready` in Firestore and `generateTheme` errors in the
    logs. Listen: instrumental, no vocals, fits the preset?
 6. Pick up an item, use it on a hotspot, combine two items. Start a fight and finish it. Burn something (room scar).
    Then open Settings (gear on the saves screen, or the speaker menu > All settings), switch off "Room changes", burn
@@ -527,7 +556,7 @@ errors after each step.
    one chapter per place you visited, in order, each with its picture (the scarred one where you left a scar). Read the
    prose: in the story's voice, uses your name, no numbers or game terms? Go back and open it again from the saves list:
    it opens at once (stored; check `adventures/{id}/storybook/book` in Firestore, `source: "model"`).
-9. Check the Firestore console: `ttsClips`, `assets` and `themes` docs are `ready`; `users/{uid}` shows quota counts.
+9. Check the Firestore console: the adventure's `ttsClips`, `assets` and `themes` subcollection docs are `ready` (M17: under `adventures/{id}/`); deleting the test adventure leaves nothing under it or under `media/{uid}/{id}/` in Storage; `users/{uid}` shows quota counts.
    Check the bill in a day.
 
 ## Never verified against the real API

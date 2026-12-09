@@ -1,27 +1,45 @@
 import { randomUUID } from 'node:crypto'
+import { storagePaths } from '@adventure/shared'
 import { getStorage } from 'firebase-admin/storage'
 import { adminApp } from '../firebase'
 
 /**
- * Where generated images live:
- *   assets/{id}.webp          public (storage.rules), immutable, served to clients by URL
- *   assets/{id}-thumb.webp    public, small background preview
- *   asset-sources/{id}        private: the model's raw output, input for later edits
- *                             (scars, sprite variants) so edits never start from a keyed or
- *                             recompressed copy.
+ * Where generated files live (M17; shared/src/firestore.ts `storagePaths`), all under the
+ * adventure's own prefix `media/{ownerUid}/{adventureId}/`:
+ *   images/{id}.webp        owner-readable (storage.rules), immutable, served to the owner by URL
+ *   images/{id}-thumb.webp  small background preview
+ *   sources/{id}            server-only: the model's raw output, input for later edits (scars,
+ *                           sprite variants) so edits never start from a keyed or recompressed copy
+ * Before M17: `assets/{id}.webp`, `assets/{id}-thumb.webp` (public) and `asset-sources/{id}`
+ * (private), still read for old saves' edit chains, never written.
  */
 export interface AssetFileStore {
-  /** Upload and return a public download URL. */
+  /** Upload and return a download URL (a capability URL with its own token). */
   savePublic(path: string, data: Buffer, contentType: string): Promise<string>
   savePrivate(path: string, data: Buffer, contentType: string): Promise<void>
   load(path: string): Promise<Buffer>
+  /** Delete one file; a missing file is not an error. */
+  remove(path: string): Promise<void>
+  /** Delete every file under a prefix, page by page; returns how many were deleted. Safe to repeat. */
+  removePrefix(prefix: string): Promise<number>
+}
+
+/** Storage paths of one adventure's picture (the owner's uid is part of the path, M17). */
+export interface AssetLocation {
+  uid: string
+  adventureId: string
 }
 
 export const assetPaths = {
-  main: (id: string) => `assets/${id}.webp`,
-  thumb: (id: string) => `assets/${id}-thumb.webp`,
-  source: (id: string) => `asset-sources/${id}`,
+  main: (at: AssetLocation, id: string) => storagePaths.image(at.uid, at.adventureId, id),
+  thumb: (at: AssetLocation, id: string) => storagePaths.thumb(at.uid, at.adventureId, id),
+  source: (at: AssetLocation, id: string) => storagePaths.source(at.uid, at.adventureId, id),
+  /** A pre-M17 parent's raw output (read-only). */
+  legacySource: (id: string) => storagePaths.legacySource(id),
 }
+
+/** Files listed per page when deleting a prefix. */
+export const DELETE_PAGE_SIZE = 200
 
 /** Asset files never change once written (the id is a content hash). */
 export const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable'
@@ -68,6 +86,21 @@ export function firebaseAssetStore(): AssetFileStore {
       const [data] = await bucket.file(path).download()
       return data
     },
+    async remove(path) {
+      await bucket.file(path).delete({ ignoreNotFound: true })
+    },
+    async removePrefix(prefix) {
+      if (!prefix.endsWith('/') || prefix.split('/').filter(Boolean).length < 3) throw new Error(`refusing to delete the broad prefix "${prefix}"`)
+      // Always list the first page again after deleting one: files added meanwhile are caught too.
+      let deleted = 0
+      for (let page = 0; page < 100_000; page++) {
+        const [files] = await bucket.getFiles({ prefix, maxResults: DELETE_PAGE_SIZE, autoPaginate: false })
+        if (!files.length) return deleted
+        await Promise.all(files.map((f) => f.delete({ ignoreNotFound: true })))
+        deleted += files.length
+      }
+      throw new Error(`gave up deleting ${prefix}: too many files`)
+    },
   }
 }
 
@@ -87,6 +120,14 @@ export function memoryAssetStore(): AssetFileStore & { files: Map<string, { data
       const f = files.get(path)
       if (!f) throw new Error(`no such file: ${path}`)
       return f.data
+    },
+    async remove(path) {
+      files.delete(path)
+    },
+    async removePrefix(prefix) {
+      let n = 0
+      for (const path of [...files.keys()]) if (path.startsWith(prefix) && files.delete(path)) n++
+      return n
     },
   }
 }

@@ -62,6 +62,7 @@ import { SCENE_CUE_TEXT, sceneChange, sceneSignature, signatureKey, strongerCue,
 import { hrefFor } from '../lib/route'
 import { useNow } from '../lib/time'
 import { useSettings } from '../settings/settingsContext'
+import { MediaScope } from '../hooks/mediaScope'
 
 /** Room name chip under the header: hotspot labels go below hotspots that reach into it. */
 const ROOM_NAME_CHIP_PX = 40
@@ -96,7 +97,16 @@ const ACTION_LABELS: Partial<Record<ClientPlayerAction['kind'], string>> = {
 const HIT_FEEDBACK_MS = 1600
 type Failure = { error: CallError; retry: (() => void) | null } | null
 
+/** M17: everything on this screen shows this adventure's own pictures and themes. */
 export function GameScreen({ adventureId }: { adventureId: string }) {
+  return (
+    <MediaScope adventureId={adventureId}>
+      <GameScreenBody adventureId={adventureId} />
+    </MediaScope>
+  )
+}
+
+function GameScreenBody({ adventureId }: { adventureId: string }) {
   const live = useAdventureLive(adventureId)
   const orientation = useOrientation()
   const [text, setText] = useState('')

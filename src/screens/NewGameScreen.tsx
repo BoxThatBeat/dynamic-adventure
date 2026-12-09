@@ -1,4 +1,4 @@
-import { MAX_PREMISE_CHARS, PLAYER_NAME_MAX, PRESETS, PRESET_INFO, randomPlayerName, type Preset } from '@adventure/shared'
+import { ART_STYLES, MAX_PREMISE_CHARS, PLAYER_NAME_MAX, PRESETS, PRESET_INFO, artStyleById, randomPlayerName, type ArtStyleId, type Preset } from '@adventure/shared'
 import { useState, type FormEvent } from 'react'
 import { createAdventure } from '../api'
 import { AppHeader } from '../components/AppHeader'
@@ -37,6 +37,8 @@ export function NewGameScreen({ create = createAdventure }: Props) {
   const [premise, setPremise] = useState('')
   // The player character's name (M12). Empty means the server picks a random one.
   const [name, setName] = useState('')
+  // M17: the art style. '' is "Default" (the setting's own look; nothing is sent).
+  const [artStyle, setArtStyle] = useState<ArtStyleId | ''>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<CallError | null>(null)
 
@@ -52,6 +54,7 @@ export function NewGameScreen({ create = createAdventure }: Props) {
         orientation: currentOrientation(),
         ...(trimmed ? { premise: trimmed } : {}),
         ...(playerName ? { playerName } : {}),
+        ...(artStyle ? { artStyle } : {}),
       })
       rememberNewAdventure(adventureId)
       navigate({ name: 'play', adventureId })
@@ -140,6 +143,30 @@ export function NewGameScreen({ create = createAdventure }: Props) {
             </div>
             <span id="player-name-hint" className="text-xs text-slate-500">
               Letters, spaces, apostrophes and hyphens. The dice picks one that suits the setting.
+            </span>
+          </div>
+          <div className="flex flex-col gap-2">
+            <label htmlFor="art-style" className="text-sm font-medium text-slate-300">
+              Art style
+            </label>
+            <select
+              id="art-style"
+              data-testid="art-style"
+              className={`${input} min-h-11 w-full sm:max-w-sm`}
+              value={artStyle}
+              onChange={(e) => setArtStyle(e.target.value as ArtStyleId | '')}
+              aria-describedby="art-style-hint"
+              disabled={busy}
+            >
+              <option value="">Default (suits the setting)</option>
+              {ART_STYLES.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            <span id="art-style-hint" className="text-xs text-slate-500">
+              {artStyle ? artStyleById(artStyle)!.hint : 'The look each setting was made with.'} Every picture of this adventure is drawn in it.
             </span>
           </div>
           <div className="flex flex-col gap-2">

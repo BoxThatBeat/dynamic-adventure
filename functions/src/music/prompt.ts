@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { trustTier, type Character, type Preset } from '@adventure/shared'
+import { storagePaths, trustTier, type Character, type Preset } from '@adventure/shared'
 import { MUSIC_PIPELINE_VERSION } from '../config/limits'
 import { MODELS } from '../config/models'
 import { PRESET_STYLES } from '../game/prompts'
@@ -374,12 +374,12 @@ export function buildThemePrompt(c: ThemeSubject, preset: Preset): ThemePrompt {
 }
 
 /**
- * Theme id = `themes/{id}` doc id and Storage file name: hash of (pipeline version, model,
- * normalised prompt, normalised preset style). Never of who asked, so identical characters in
- * any adventure share one theme. The version (2 since M14) keeps every old 30-second loop out.
+ * Theme id = `adventures/{adventureId}/themes/{id}` doc id and Storage file name: hash of (pipeline
+ * version, model, normalised prompt, normalised preset style). Identical characters within one
+ * adventure share one theme (M17: nothing is shared between adventures). The version (2 since M14) keeps every old 30-second loop out.
  */
 export function themeIdFor(t: ThemePrompt, model: string = MODELS.music, version = MUSIC_PIPELINE_VERSION): string {
   return sha256('theme', JSON.stringify([version, model, normalisePrompt(t.prompt), normalisePrompt(t.style)])).slice(0, 40)
 }
 
-export const themePaths = { file: (id: string) => `assets/themes/${id}.mp3` }
+export const themePaths = { file: (uid: string, adventureId: string, id: string) => storagePaths.theme(uid, adventureId, id) }

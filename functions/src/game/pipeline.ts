@@ -30,14 +30,16 @@ import {
   type Recipe,
   type ResolvedEvent,
   type Resolution,
+  type StartedTurn,
   type TurnRecord,
   type TurnVia,
   type World,
 } from '@adventure/shared'
 import { z } from 'zod'
-import { MAX_NARRATION_CHARS, MAX_TOOL_CALLS_PER_TURN, MAX_TOOL_ROUNDS, NARRATOR_RESERVE_MS, STORY_MODEL_BUDGET_MS } from '../config/limits'
+import { CAST_CALL_TIMEOUT_MS, MAX_NARRATION_CHARS, MAX_TOOL_CALLS_PER_TURN, MAX_TOOL_ROUNDS, NARRATOR_RESERVE_MS, STORY_MODEL_BUDGET_MS } from '../config/limits'
 import { MODELS } from '../config/models'
 import type { GeminiProvider, Message, Part, TextRequest, TextResponse } from '../gemini'
+import { writeOwedCast } from './cast'
 import { buildNarratorContext, buildTurnContext, fallbackNarration, resolveVia, type ResolvedVia } from './context'
 import { memorySystemPrompt, memoryUserPrompt, narratorSystemPrompt, orchestratorSystemPrompt, setupSystemPrompt, setupUserPrompt } from './prompts'
 
@@ -51,7 +53,17 @@ import { memorySystemPrompt, memoryUserPrompt, narratorSystemPrompt, orchestrato
  */
 
 /** Mock routing tags (MockGemini and the demo storyteller look at `request.tag`). */
-export const TAGS = { setup: 'setup', orchestrate: 'orchestrate', narrate: 'narrate', memory: 'memory', craft: 'craft', storybook: 'storybook' } as const
+export const TAGS = {
+  setup: 'setup',
+  orchestrate: 'orchestrate',
+  narrate: 'narrate',
+  memory: 'memory',
+  craft: 'craft',
+  storybook: 'storybook',
+  /** M17: the dedicated calls that write an overdue fight's foe / the owed trader (cast.ts). */
+  castFoe: 'cast-foe',
+  castTrader: 'cast-trader',
+} as const
 
 /** The model call itself failed (network, quota, blocked, unusable output). Nothing was saved. */
 export class StorytellerError extends Error {
@@ -174,7 +186,16 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
   const opts = { orientation: turn.orientation, ...(turn.draw && { draw: turn.draw }) }
   const original = turn.world
   const preset = original.adventure.preset
-  const started = startTurn(original, opts)
+  const deadline = turn.deadlineMs ?? Date.now() + STORY_MODEL_BUDGET_MS
+  let started: Resolution = startTurn(original, opts)
+  // M17: an overdue fight or trader needs someone new, and the engine has no stock characters: a
+  // dedicated storyteller call writes them, then the turn starts again from the same world with
+  // them (startTurn is pure). No usable answer: nothing is staged and the debt stays owed.
+  const wanted = (started as StartedTurn).castWanted
+  if (wanted) {
+    const cast = await writeOwedCast(gemini, original, wanted, turn.recent, Math.min(CAST_CALL_TIMEOUT_MS, Math.max(0, deadline - Date.now() - NARRATOR_RESERVE_MS - MIN_CALL_MS)))
+    if (cast) started = startTurn(original, { ...opts, cast })
+  }
   let acc = started
   let current = started.world
   const via = resolveVia(current, turn.via)
@@ -186,7 +207,6 @@ export async function runStoryTurn(gemini: GeminiProvider, turn: StoryTurnInput)
   let rounds = 0
   let droppedCalls = 0
   const crafting = new CraftResolver(turn.recipes ?? null, turn.nowMs ?? Date.now())
-  const deadline = turn.deadlineMs ?? Date.now() + STORY_MODEL_BUDGET_MS
   // Later rounds stay on the model that answered round 1 (it may be the fallback).
   let model: string | undefined
 

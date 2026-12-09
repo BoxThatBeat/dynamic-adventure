@@ -27,16 +27,23 @@ import type { ResolvedVia } from '../game/context'
 import { actionNarration, runStoryTurn } from '../game/pipeline'
 import { planThemes } from '../music/prepare'
 import { storyteller } from '../game/provider'
-import { consumeQuotaTx, enforceRateLimit, loadOwnedWorld, loadRecentTurns, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
+import { consumeQuotaTx, enforceRateLimit, legacyRefs, loadOwnedWorld, loadRecentTurns, loadWorld, lockActive, ownedAdventure, readsLegacyMedia, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
 import { playerCallable } from './player'
 import { parseInput } from './util'
 
 const busyMessage = 'Your previous action is still being played. Wait a moment.'
 
-/** Recipe cache read for story turns (outside any transaction; see runStoryTurn's `recipes`). */
-async function lookupRecipe(pairKey: string) {
-  return usableRecipe((await refs.recipe(pairKey).get()).data())
+/**
+ * The adventure's recipe cache for story turns (outside any transaction; see runStoryTurn's
+ * `recipes`). M17: per adventure; an old save also finds its recipes in the global cache (read-only).
+ */
+function recipeLookup(adventureId: string, legacy: boolean) {
+  return async (pairKey: string) => {
+    const own = usableRecipe((await refs.recipe(adventureId, pairKey).get()).data())
+    if (own || !legacy) return own
+    return usableRecipe((await legacyRefs.recipe(pairKey).get()).data())
+  }
 }
 
 /**
@@ -88,7 +95,7 @@ export const takeTurn = playerCallable<TakeTurnResponse>(
         recent,
         orientation: input.orientation,
         via: input.via ?? null,
-        recipes: lookupRecipe,
+        recipes: recipeLookup(input.adventureId, readsLegacyMedia(world.adventure)),
         draw: drawOptionsOf(settings),
       })
       if (result.rejected) {
@@ -115,11 +122,11 @@ export const takeTurn = playerCallable<TakeTurnResponse>(
           throw fail('aborted', 'This turn was interrupted. Please try again.', ERROR_REASONS.turnInProgress)
         }
         // Recipes first made by this turn's craft_item calls: stored unless someone else's is there now.
-        const recipeSnaps = result.newRecipes.length ? await tx.getAll(...result.newRecipes.map((r) => refs.recipe(r.pairKey))) : []
+        const recipeSnaps = result.newRecipes.length ? await tx.getAll(...result.newRecipes.map((r) => refs.recipe(input.adventureId, r.pairKey))) : []
         // Character themes (M9): reads now, writes after the image seam (reads must come first).
         const direct = result.via?.kind === 'reply' ? { to: result.via.character.id } : result.via?.kind === 'examine' ? { examined: result.via.character.id } : {}
-        const themes = await planThemes(tx, final.world, final.events, { uid, settings, nowMs, direct })
-        const imaged = await prepareImageRequests(tx, final.world, imageRequestsOf(final.events))
+        const themes = await planThemes(tx, input.adventureId, final.world, final.events, { uid, settings, nowMs, direct })
+        const imaged = await prepareImageRequests(tx, input.adventureId, final.world, imageRequestsOf(final.events))
         const prepared = { ...imaged, world: themes.apply(imaged.world) }
         const record: TurnRecord = {
           n: doc.logSeq,
@@ -144,7 +151,7 @@ export const takeTurn = playerCallable<TakeTurnResponse>(
           record,
         })
         result.newRecipes.forEach((r, i) => {
-          if (!usableRecipe(recipeSnaps[i]?.data())) tx.set(refs.recipe(r.pairKey), r)
+          if (!usableRecipe(recipeSnaps[i]?.data())) tx.set(refs.recipe(input.adventureId, r.pairKey), r)
         })
         return doc.logSeq
       })
@@ -235,8 +242,8 @@ export const playerAction = playerCallable<PlayerActionResponse>(async (request,
     const outcome = res.outcomes[0]!
     const narration = actionNarration(res)
     if (outcome.status === 'rejected') return { n: null, status: 'rejected' as const, reason: outcome.reason, narration }
-    const themes = await planThemes(tx, res.world, res.events, { uid, settings, nowMs })
-    const imaged = await prepareImageRequests(tx, res.world, imageRequestsOf(res.events))
+    const themes = await planThemes(tx, input.adventureId, res.world, res.events, { uid, settings, nowMs })
+    const imaged = await prepareImageRequests(tx, input.adventureId, res.world, imageRequestsOf(res.events))
     const prepared = { ...imaged, world: themes.apply(imaged.world) }
     const record: TurnRecord = {
       n: doc.logSeq,
@@ -281,7 +288,7 @@ export const ensureOrientation = playerCallable<EnsureOrientationResponse>(async
     const next = ensured.world
     const requests = ensured.requests.length ? ensured.requests : missingImageRequests(next, input.orientation)
     if (!requests.length) return { changed: false }
-    const prepared = await prepareImageRequests(tx, next, requests)
+    const prepared = await prepareImageRequests(tx, input.adventureId, next, requests)
     saveWorld(tx, {
       adventureId: input.adventureId,
       before: world,

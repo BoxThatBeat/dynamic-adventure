@@ -55,6 +55,56 @@ beforeAll(async () => {
     await uploadString(ref(ctx.storage(), 'assets/tts/t1.mp3'), 'mp3')
     await uploadString(ref(ctx.storage(), 'assets/themes/th1.mp3'), 'mp3')
     await uploadString(ref(ctx.storage(), 'asset-sources/h1'), 'raw model output')
+    // M17: media under the adventure, and its files under media/{ownerUid}/{adventureId}/.
+    await setDoc(doc(db, 'adventures/a1/assets/h9'), { status: 'ready', file: { url: 'u' } })
+    await setDoc(doc(db, 'adventures/a1/themes/th9'), { status: 'ready' })
+    await setDoc(doc(db, 'adventures/a1/ttsClips/t9'), { status: 'ready', url: 'u' })
+    await setDoc(doc(db, 'adventures/a1/recipes/a+b'), { result: 'c' })
+    for (const path of ['images/h9.webp', 'images/h9-thumb.webp', 'voice/t9.mp3', 'themes/th9.mp3', 'sources/h9']) {
+      await uploadString(ref(ctx.storage(), `media/alice/a1/${path}`), 'x')
+    }
+  })
+})
+
+describe('per-adventure media (M17)', () => {
+  const MEDIA_DOCS = ['adventures/a1/assets/h9', 'adventures/a1/themes/th9', 'adventures/a1/ttsClips/t9', 'adventures/a1/recipes/a+b']
+  const FILES = ['images/h9.webp', 'images/h9-thumb.webp', 'voice/t9.mp3', 'themes/th9.mp3']
+
+  it('the owner reads the adventure\'s media docs and can list them; nobody writes them', async () => {
+    const alice = as('alice').firestore()
+    for (const path of MEDIA_DOCS) await assertSucceeds(getDoc(doc(alice, path)))
+    await assertSucceeds(getDocs(query(collection(alice, 'adventures/a1/assets'), where('status', '==', 'ready'))))
+    for (const path of MEDIA_DOCS) await assertFails(setDoc(doc(alice, path), { status: 'pending' }))
+    await assertFails(setDoc(doc(alice, 'adventures/a1/assets/new'), { status: 'pending' }))
+    await assertFails(deleteDoc(doc(alice, 'adventures/a1/assets/h9')))
+  })
+
+  it('another signed-in, invited player cannot read them, one by one or as a list', async () => {
+    const bob = as('bob').firestore()
+    for (const path of MEDIA_DOCS) await assertFails(getDoc(doc(bob, path)))
+    await assertFails(getDocs(collection(bob, 'adventures/a1/assets')))
+    await assertFails(setDoc(doc(bob, 'adventures/a1/assets/h9'), { status: 'pending' }))
+  })
+
+  it('signed-out callers cannot read them', async () => {
+    const anon = env.unauthenticatedContext().firestore()
+    for (const path of MEDIA_DOCS) await assertFails(getDoc(doc(anon, path)))
+  })
+
+  it('Storage: the owner reads their adventure\'s files (not the edit sources); others and signed-out callers read nothing', async () => {
+    const alice = as('alice').storage()
+    for (const path of FILES) await assertSucceeds(getBytes(ref(alice, `media/alice/a1/${path}`)))
+    await assertFails(getBytes(ref(alice, 'media/alice/a1/sources/h9')))
+    const bob = as('bob').storage()
+    for (const path of [...FILES, 'sources/h9']) await assertFails(getBytes(ref(bob, `media/alice/a1/${path}`)))
+    const anon = env.unauthenticatedContext().storage()
+    for (const path of [...FILES, 'sources/h9']) await assertFails(getBytes(ref(anon, `media/alice/a1/${path}`)))
+  })
+
+  it('Storage: nobody writes under media/, not even into their own prefix', async () => {
+    await assertFails(uploadString(ref(as('alice').storage(), 'media/alice/a1/images/evil.webp'), 'x'))
+    await assertFails(uploadString(ref(as('bob').storage(), 'media/bob/b1/images/mine.webp'), 'x'))
+    await assertFails(uploadString(ref(env.unauthenticatedContext().storage(), 'media/x/y/images/z.webp'), 'x'))
   })
 })
 
@@ -94,7 +144,7 @@ describe('firestore rules', () => {
     await assertFails(getDocs(collection(bob, 'adventures/a1/characters')))
   })
 
-  it('signed-in users read assets and recipes', async () => {
+  it('signed-in users read the legacy global assets and recipes (read-only since M17)', async () => {
     const db = as('bob').firestore()
     await assertSucceeds(getDoc(doc(db, 'assets/h1')))
     await assertSucceeds(getDoc(doc(db, 'recipes/a+b')))

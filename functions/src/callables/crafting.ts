@@ -24,7 +24,7 @@ import { proposeRecipe, type RecipeOutcome } from '../game/crafting'
 import { prepareImageRequests } from '../game/images'
 import { StorytellerError, actionNarration } from '../game/pipeline'
 import { storyteller } from '../game/provider'
-import { consumeQuotaTx, enforceRateLimit, loadWorld, lockActive, ownedAdventure, refs, refundQuotaFor, saveWorld } from '../game/store'
+import { consumeQuotaTx, enforceRateLimit, legacyRefs, loadWorld, lockActive, ownedAdventure, readsLegacyMedia, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
 import { playerCallable } from './player'
 import { parseInput } from './util'
@@ -35,12 +35,12 @@ const busyMessage = 'Your previous action is still being played. Wait a moment.'
  * Combine two hotbar items (M5).
  *
  *   1. claim  — transaction: owner, active, no turn in flight, both items in the hotbar, not in
- *               combat; read `recipes/{pairKey}`. A cached recipe (or refusal) is applied right
+ *               combat; read the adventure's `recipes/{pairKey}`. A cached recipe (or refusal) is applied right
  *               here in the same transaction: no model call, no turn quota. On a miss: count one
  *               LLM action against the daily quota and take the turn lock.
  *   2. model  — ask for the result (or a refusal); see game/crafting.ts.
- *   3. commit — transaction: lock still ours; re-read the recipe: if another player stored one
- *               for this pair meanwhile, theirs wins (so every player gets the same item);
+ *   3. commit — transaction: lock still ours; re-read the recipe: if one was stored for this
+ *               pair meanwhile, it wins (the same pair always makes the same item in an adventure);
  *               otherwise store ours. Apply the craft (engine clamps to the act budget), queue
  *               the icon through the asset cache, save, log, release the lock.
  * A model failure releases the lock and refunds the quota; nothing else was written, so both
@@ -71,14 +71,14 @@ export const craftItems = playerCallable<CraftItemsResponse>(
       const needed = [a, b].find((it) => guards.has(it.id))
       if (needed) return { done: rejected(`${needed.name} is needed for the quest "${guards.get(needed.id)!.title}"; it cannot be given up, used up or lost`) }
       const key = recipePairKey(a.name, b.name)
-      const recipe = usableRecipe((await tx.get(refs.recipe(key))).data())
+      const recipe = await readRecipe(tx, input.adventureId, key, readsLegacyMedia(world.adventure))
       if (recipe) return { done: await applyRecipe(tx, { ...base, doc, world, recipe, cached: true, store: false, nowMs: startedAtMs }) }
       const day = await consumeQuotaTx(tx, uid, startedAtMs)
       tx.update(advRef, { lock: { token, kind: 'action', input: combineText(a.name, b.name), startedAtMs } })
       return { day, key, a, b, preset: world.adventure.preset }
     })
     if ('done' in claim) {
-      if (claim.done.status === 'crafted') await countUse(claim.done.recipeKey)
+      if (claim.done.status === 'crafted') await countUse(input.adventureId, claim.done.recipeKey)
       return claim.done.response
     }
 
@@ -103,12 +103,12 @@ export const craftItems = playerCallable<CraftItemsResponse>(
         const doc = ownedAdventure(snap, uid)
         if (doc.lock?.token !== token) throw fail('aborted', 'This craft was interrupted. Please try again.', ERROR_REASONS.turnInProgress)
         const world = await loadWorld(input.adventureId, doc, tx)
-        // First stored recipe wins: if another player crafted this pair meanwhile, use theirs.
-        const existing = usableRecipe((await tx.get(refs.recipe(claim.key))).data())
+        // First stored recipe wins: if this pair was crafted meanwhile (another window), use that one.
+        const existing = await readRecipe(tx, input.adventureId, claim.key, readsLegacyMedia(world.adventure))
         const recipe = existing ?? newRecipe(claim.a.name, claim.b.name, outcome, 'llm', nowMs)
         return applyRecipe(tx, { ...base, doc, world, recipe, cached: !!existing, store: !existing, nowMs })
       })
-      if (result.status === 'crafted') await countUse(result.recipeKey)
+      if (result.status === 'crafted') await countUse(input.adventureId, result.recipeKey)
       return result.response
     } catch (err) {
       await releaseLock(input.adventureId, token)
@@ -153,7 +153,7 @@ async function applyRecipe(tx: Transaction, o: ApplyOptions): Promise<Applied> {
   const advRef = refs.adventure(o.adventureId)
   const a = hotbarItem(o.world, o.itemIdA)!
   const b = hotbarItem(o.world, o.itemIdB)!
-  const storeRecipe = () => o.store && tx.set(refs.recipe(o.recipe.pairKey), o.recipe)
+  const storeRecipe = () => o.store && tx.set(refs.recipe(o.adventureId, o.recipe.pairKey), o.recipe)
   const releaseIfHeld = () => o.doc.lock && tx.update(advRef, { lock: null })
   const unchanged = (status: 'refused' | 'rejected', reason: string, narration: string): Applied => {
     storeRecipe()
@@ -169,7 +169,7 @@ async function applyRecipe(tx: Transaction, o: ApplyOptions): Promise<Applied> {
   const outcome = res.outcomes[0]!
   if (outcome.status === 'rejected') return unchanged('rejected', outcome.reason ?? 'not allowed', actionNarration(res))
 
-  const prepared = await prepareImageRequests(tx, res.world, imageRequestsOf(res.events), { nowMs: o.nowMs })
+  const prepared = await prepareImageRequests(tx, o.adventureId, res.world, imageRequestsOf(res.events), { nowMs: o.nowMs })
   const crafted = res.events.find((e) => e.type === 'item_crafted')
   const narration = actionNarration(res)
   const record: TurnRecord = {
@@ -202,10 +202,21 @@ async function applyRecipe(tx: Transaction, o: ApplyOptions): Promise<Applied> {
   }
 }
 
-/** Best-effort popularity counter, outside the transaction (a hot recipe must not cause contention). */
-async function countUse(pairKey: string): Promise<void> {
+/**
+ * The adventure's recipe for a pair (M17: recipes belong to one adventure); an old save also finds
+ * one it made before M17 in the global cache (read-only).
+ */
+async function readRecipe(tx: Transaction, adventureId: string, key: string, legacy: boolean): Promise<Recipe | null> {
+  const own = usableRecipe((await tx.get(refs.recipe(adventureId, key))).data())
+  if (own || !legacy) return own
+  return usableRecipe((await tx.get(legacyRefs.recipe(key))).data())
+}
+
+/** Best-effort use counter on the adventure's own recipe, outside the transaction (a global one of an old save is never written). */
+async function countUse(adventureId: string, pairKey: string): Promise<void> {
   try {
-    await refs.recipe(pairKey).update({ uses: FieldValue.increment(1) })
+    const ref = refs.recipe(adventureId, pairKey)
+    if ((await ref.get()).exists) await ref.update({ uses: FieldValue.increment(1) })
   } catch (err) {
     console.warn('recipe use count failed', pairKey, err)
   }

@@ -1,3 +1,4 @@
+import type { CastRequest, OwedCast } from './debts'
 import type { DiceRoll } from './dice'
 import type { Clamp, RejectionCode, ResolvedEvent } from './events'
 import { Rng, type RngState } from './rng'
@@ -64,6 +65,10 @@ export class Ctx {
   readonly orientation: Orientation
   /** Paid picture edits allowed by the player's settings (M9). */
   readonly draw: DrawOptions
+  /** M17: characters the storyteller wrote for this turn's overdue fight or trader (startTurn only). */
+  cast: OwedCast | null = null
+  /** M17: the overdue fight or trader that needs a new character the storyteller has not written yet. */
+  castWanted: CastRequest | null = null
 
   constructor(world: World, orientation: Orientation, draw: DrawOptions = DRAW_ALL) {
     this.orientation = orientation

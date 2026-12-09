@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ArtStyleIdSchema } from './artStyles'
 import { PlayerActionSchema } from './game/engine'
 import { IdSchema, OrientationSchema, PresetSchema } from './game/state'
 import { SettingsDocSchema, SettingsPatchSchema } from './settings'
@@ -76,6 +77,11 @@ export const CreateAdventureRequestSchema = z
      * (sanitisePlayerName).
      */
     playerName: z.string().max(MAX_PLAYER_NAME_INPUT).optional(),
+    /**
+     * M17: an art style from the shared ART_STYLES list. Absent (the "Default" option) means no
+     * style is sent and the preset's own art line is used, exactly as before. Unknown ids are refused.
+     */
+    artStyle: ArtStyleIdSchema.optional(),
   })
   .strict()
 export type CreateAdventureRequest = z.infer<typeof CreateAdventureRequestSchema>
@@ -238,7 +244,7 @@ export const AssetIdSchema = z
   .regex(/^[a-f0-9]+$/, 'invalid asset id')
 
 /** Ask for a failed or deferred image (or the failed/deferred ancestor it waits on) to be generated again. */
-export const RetryAssetRequestSchema = z.object({ assetId: AssetIdSchema }).strict()
+export const RetryAssetRequestSchema = z.object({ adventureId: AdventureIdSchema, assetId: AssetIdSchema }).strict()
 export type RetryAssetRequest = z.infer<typeof RetryAssetRequestSchema>
 
 export const RetryAssetResponseSchema = z.object({

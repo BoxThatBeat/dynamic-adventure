@@ -1,5 +1,6 @@
-import type { AssetDoc } from '@adventure/shared'
+import { ART_STYLES, type AssetDoc } from '@adventure/shared'
 import { KEY_COLORS, type KeyColor } from './chroma'
+import { normalisePrompt } from './hash'
 
 /**
  * Prompts sent to the image model, built from the stored (normalised) asset doc. Changing any
@@ -68,19 +69,34 @@ export function iconPrompt(doc: Pick<AssetDoc, 'prompt' | 'artStyle'>, key: KeyC
   )
 }
 
-export function scarEditPrompt(doc: Pick<AssetDoc, 'prompt' | 'orientation' | 'aspectRatio'>): string {
+/**
+ * M17: an art style the player chose on the new-adventure screen (shared ART_STYLES) is named in
+ * edit prompts too, so scars and new looks stay in it. The stored asset `artStyle` is normalised;
+ * a preset's own art line (the "Default" option) matches no entry and adds nothing, so edits of
+ * default-style adventures are exactly what they were before M17.
+ */
+const CHOSEN_STYLES = new Map<string, string>(ART_STYLES.map((s) => [normalisePrompt(s.prompt), s.prompt]))
+
+export function chosenStyleLine(artStyle: string | undefined): string {
+  const chosen = artStyle ? CHOSEN_STYLES.get(normalisePrompt(artStyle)) : undefined
+  return chosen ? ` The art style is: ${sentence(chosen).trim()}` : ''
+}
+
+export function scarEditPrompt(doc: Pick<AssetDoc, 'prompt' | 'orientation' | 'aspectRatio'> & Partial<Pick<AssetDoc, 'artStyle'>>): string {
   return (
     `Edit this game background: ${sentence(doc.prompt)}` +
     'Keep the same scene, camera angle, composition, lighting, colours and art style; change only what the edit describes. ' +
-    `Do not add people, characters or text. Keep the ${doc.orientation ?? ''} ${doc.aspectRatio} framing.`.replace(/\s+/g, ' ')
+    `Do not add people, characters or text. Keep the ${doc.orientation ?? ''} ${doc.aspectRatio} framing.`.replace(/\s+/g, ' ') +
+    chosenStyleLine(doc.artStyle)
   )
 }
 
-export function variantEditPrompt(doc: Pick<AssetDoc, 'prompt'>, key: KeyColor): string {
+export function variantEditPrompt(doc: Pick<AssetDoc, 'prompt'> & Partial<Pick<AssetDoc, 'artStyle'>>, key: KeyColor): string {
   const { name, hex } = KEY_COLORS[key]
   return (
     `Edit this game character sprite: ${sentence(doc.prompt)}` +
     'Keep the same character, pose, framing, proportions and art style; change only what the edit describes. ' +
-    `Keep the background the same perfectly flat ${name} colour (${hex}) with no shadow, and do not use that colour on the character.`
+    `Keep the background the same perfectly flat ${name} colour (${hex}) with no shadow, and do not use that colour on the character.` +
+    chosenStyleLine(doc.artStyle)
   )
 }

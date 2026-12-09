@@ -1,13 +1,15 @@
-import { AssetDocSchema, COLLECTIONS, type AssetDoc } from '@adventure/shared'
-import { doc, onSnapshot } from 'firebase/firestore'
+import { AssetDocSchema, type AssetDoc } from '@adventure/shared'
 import { useCallback, useRef, useSyncExternalStore } from 'react'
-import { db } from '../firebase'
+import { listenMediaDoc } from './mediaDoc'
+import { useMediaScope } from './mediaScopeContext'
 
 /**
- * Live view of one `assets/{id}` doc. Listeners are shared: any number of components using the
- * same id open one Firestore listener. A `ready` asset never changes again (its files are
- * immutable), so its listener closes as soon as it is ready and the doc stays cached for the
- * session. Pending/failed assets stop listening when the last component unmounts.
+ * Live view of one picture of the adventure in scope (M17: `adventures/{adv}/assets/{id}`; an
+ * old save's pictures may still be the global `assets/{id}`, see listenMediaDoc). Listeners are
+ * shared: any number of components showing the same picture of the same adventure open one
+ * listener. A `ready` asset never changes again (its files are immutable), so its listener closes
+ * as soon as it is ready and the doc stays cached for the session. Pending/failed assets stop
+ * listening when the last component unmounts. Outside a MediaScope nothing is read ('none').
  */
 
 export type AssetView =
@@ -46,10 +48,16 @@ function publish(e: Entry, view: AssetView): void {
   for (const l of [...e.listeners]) l()
 }
 
-function startListening(id: string, e: Entry): void {
+/** Cache key: the adventure and the asset id (the same id in two adventures is two pictures). */
+const keyOf = (adventureId: string, id: string) => `${adventureId}/${id}`
+
+function startListening(key: string, e: Entry): void {
   if (e.unsubscribe || e.view.status === 'ready') return
-  e.unsubscribe = onSnapshot(
-    doc(db, COLLECTIONS.assets, id),
+  const [adventureId, id] = key.split('/') as [string, string]
+  e.unsubscribe = listenMediaDoc(
+    'assets',
+    adventureId,
+    id,
     (snap) => {
       if (!snap.exists()) return publish(e, MISSING)
       const parsed = AssetDocSchema.safeParse(snap.data())
@@ -71,10 +79,10 @@ function stopListening(e: Entry): void {
   unsub?.()
 }
 
-function subscribe(id: string, listener: () => void): () => void {
-  const e = entryFor(id)
+function subscribe(key: string, listener: () => void): () => void {
+  const e = entryFor(key)
   e.listeners.add(listener)
-  startListening(id, e)
+  startListening(key, e)
   return () => {
     e.listeners.delete(listener)
     if (e.listeners.size === 0) stopListening(e)
@@ -84,9 +92,11 @@ function subscribe(id: string, listener: () => void): () => void {
 const noopSubscribe = () => () => {}
 
 export function useAsset(id: string | null | undefined): AssetView {
-  // Stable per id, so re-renders never re-open the listener.
-  const sub = useCallback((listener: () => void) => (id ? subscribe(id, listener) : noopSubscribe()), [id])
-  const snapshot = useCallback(() => (id ? entryFor(id).view : NONE), [id])
+  const scope = useMediaScope()
+  const key = id && scope ? keyOf(scope, id) : null
+  // Stable per key, so re-renders never re-open the listener.
+  const sub = useCallback((listener: () => void) => (key ? subscribe(key, listener) : noopSubscribe()), [key])
+  const snapshot = useCallback(() => (key ? entryFor(key).view : NONE), [key])
   return useSyncExternalStore(sub, snapshot)
 }
 
@@ -95,7 +105,8 @@ export function useAsset(id: string | null | undefined): AssetView {
  * like useAsset. Returns views in the same order; the array identity only changes when a view does.
  */
 export function useAssets(ids: readonly (string | null | undefined)[]): AssetView[] {
-  const key = ids.map((id) => id ?? '').join('|')
+  const scope = useMediaScope()
+  const key = ids.map((id) => (id && scope ? keyOf(scope, id) : '')).join('|')
   const sub = useCallback(
     (listener: () => void) => {
       const unsubs = key

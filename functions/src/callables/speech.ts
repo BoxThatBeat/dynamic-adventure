@@ -12,7 +12,7 @@ import {
 import { TTS_CALLABLE_TIMEOUT_SECONDS } from '../config/limits'
 import { NARRATOR_VOICES } from '../config/models'
 import { GEMINI_SECRETS } from '../config/secrets'
-import { enforceRateLimit, ownedAdventure, refs } from '../game/store'
+import { enforceRateLimit, ownedAdventure, readsLegacyMedia, refs } from '../game/store'
 import { synthesiseClip, type ClipSpec } from '../tts/clip'
 import { toHttpsError } from './errors'
 import { playerCallable } from './player'
@@ -68,7 +68,7 @@ export const speakLine = playerCallable<SpeakLineResponse>({ secrets: GEMINI_SEC
       spec = { text: turn.data.narration, voice: narrator.voice, style: narrator.style }
     }
 
-    const result = await synthesiseClip(uid, spec)
+    const result = await synthesiseClip({ uid, adventureId: input.adventureId, legacy: readsLegacyMedia(adventure) }, spec)
     if (result.status === 'ready') return { status: 'ready', url: result.url, cached: result.cached, resetsAtMs: null }
     if (result.status === 'daily_limit') return { status: 'daily_limit', url: null, cached: false, resetsAtMs: result.resetsAtMs }
     return unavailable

@@ -9,6 +9,7 @@ import {
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { retryAsset } from '../../api'
 import { useAssets, type AssetView } from '../../hooks/useAsset'
+import { useMediaScope } from '../../hooks/mediaScopeContext'
 import { toCallError } from '../../lib/errors'
 import { MAX_SPRITE_CHAIN, firstReady, spriteChain } from '../../lib/combat'
 import { coverLayout, spriteBox } from '../../lib/sceneLayout'
@@ -124,6 +125,7 @@ export function Scene({
 
   const ids = [...chainIds(room, orientation), ...chainIds(room, other), ...occupied.flatMap(({ character }) => spriteChain(character))]
   const views = useAssets(ids)
+  const adventureId = useMediaScope()
   const primary = views.slice(0, MAX_CHAIN)
   const secondary = views.slice(MAX_CHAIN, 2 * MAX_CHAIN)
   const spriteViews = views.slice(2 * MAX_CHAIN)
@@ -151,7 +153,8 @@ export function Scene({
     if (!assetId) return
     setRetryNote(null)
     try {
-      const res = await retryAsset({ assetId })
+      if (!adventureId) return
+      const res = await retryAsset({ adventureId, assetId })
       if (res.result === 'daily_limit') setRetryNote('Daily picture limit reached. Pictures come back after midnight UTC.')
       else if (res.result === 'exhausted') setRetryNote('That picture failed several times. Try again in a few hours.')
     } catch (err) {

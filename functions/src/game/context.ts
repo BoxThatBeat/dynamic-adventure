@@ -1,6 +1,6 @@
 import {
   AUTO_TENSION_REASON,
-  ENCOUNTER_KINDS,
+  nextEncounterKind,
   MAX_ACTIVE_SECONDARIES,
   MAX_DEATHS,
   PLAYER_ID,
@@ -347,7 +347,7 @@ export function storyDebtLines(world: World): string[] {
     )
   }
   if (fight) {
-    const kind = ENCOUNTER_KINDS[(adv.encounters ?? []).length % ENCOUNTER_KINDS.length]
+    const kind = nextEncounterKind(adv)
     out.push(
       `- DEBT encounter (fight ${fight.index + 1} of ${fight.of} this act): danger the player must face or escape, sized to the act limits (spawn_character hostile, then attack). Vary them: ambush, guard, beast, rival (perhaps a ${kind} this time). Not someone a quest needs: ${when(fight)}`,
     )

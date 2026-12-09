@@ -633,6 +633,10 @@ export interface CreateAdventureOptions {
   preset: Preset
   premise: string
   artStyle: string
+  /** M17: the chosen ART_STYLES id (null/absent = the preset's own style); `artStyle` is already resolved. */
+  artStyleId?: string | null
+  /** M17: where the adventure's media lives; new adventures always 'adventure'. */
+  mediaHome?: 'global' | 'adventure'
   /** Server-chosen random seed. */
   seed: string
   nowMs: number
@@ -677,6 +681,8 @@ export function createAdventure(setup: AdventureSetup, opts: CreateAdventureOpti
     preset: opts.preset,
     premise: opts.premise.slice(0, 1000),
     artStyle: opts.artStyle.slice(0, 300),
+    artStyleId: opts.artStyleId ?? null,
+    mediaHome: opts.mediaHome ?? 'adventure',
     outline: { acts: setup.outline },
     act: 1,
     turn: 0,

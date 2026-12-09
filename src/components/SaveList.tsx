@@ -4,6 +4,7 @@ import { timeAgo } from '../lib/time'
 import type { SaveSummary } from '../hooks/useSaves'
 import { ConfirmDialog } from './ConfirmDialog'
 import { BookIcon } from './BookIcon'
+import { MediaScope } from '../hooks/mediaScope'
 import { AssetThumb } from './scene/AssetThumb'
 import { btn, input } from './ui'
 
@@ -123,7 +124,9 @@ function SaveCard({ save, now, renaming, onResume, onStorybook, onStartRename, o
       aria-label={a.title}
       data-status={a.status}
     >
-      <AssetThumb assetId={a.thumbnailAssetId} preset={a.preset} className="-mx-4 -mt-4 aspect-[16/7] sm:aspect-[16/8]" />
+      <MediaScope adventureId={save.id}>
+        <AssetThumb assetId={a.thumbnailAssetId} preset={a.preset} className="-mx-4 -mt-4 aspect-[16/7] sm:aspect-[16/8]" />
+      </MediaScope>
       {renaming ? (
         <RenameForm initial={a.title} onCancel={onCancelRename} onSave={onRename} />
       ) : (

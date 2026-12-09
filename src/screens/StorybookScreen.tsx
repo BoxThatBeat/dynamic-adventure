@@ -7,6 +7,7 @@ import { useOrientation } from '../lib/orientation'
 import { decodeState, requestDecode, useDecodeVersion } from '../lib/preload'
 import { navigate } from '../lib/route'
 import { STORYBOOK_FIRST_PICTURES, STORYBOOK_REVEAL_TIMEOUT_MS, bookReady, choosePicture, pictureCandidates, type PictureChoice } from '../lib/storybook'
+import { MediaScope } from '../hooks/mediaScope'
 
 /**
  * A finished adventure's storybook (M15, its own route and lazy chunk). One calm loading state
@@ -21,7 +22,12 @@ export function StorybookScreen({ adventureId, from }: { adventureId: string; fr
   const onBack = useCallback(() => navigate(from === 'ending' ? { name: 'play', adventureId } : { name: 'saves' }), [from, adventureId])
   if (state.status === 'loading') return <StorybookLoading />
   if (state.status === 'error') return <StorybookError error={state.error} onRetry={state.retry} onBack={onBack} backLabel={backLabel} />
-  return <ReadyBook book={state.book} backLabel={backLabel} onBack={onBack} fromEnding={from === 'ending'} />
+  // M17: the book shows this adventure's own pictures.
+  return (
+    <MediaScope adventureId={adventureId}>
+      <ReadyBook book={state.book} backLabel={backLabel} onBack={onBack} fromEnding={from === 'ending'} />
+    </MediaScope>
+  )
 }
 
 function ReadyBook({ book, backLabel, onBack, fromEnding }: { book: StorybookView; backLabel: string; onBack: () => void; fromEnding: boolean }) {

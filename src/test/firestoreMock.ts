@@ -10,6 +10,10 @@ type Listener = { path: string; next: (snap: unknown) => void; unsub: () => void
 
 const listeners: Listener[] = []
 
+const SHORT_MEDIA = /^(assets|themes)\/[^/]+$/
+const matches = (listenerPath: string, path: string) =>
+  listenerPath === path || (SHORT_MEDIA.test(path) && /^adventures\/[^/]+\//.test(listenerPath) && listenerPath.split('/').slice(2).join('/') === path)
+
 export const firestoreMock = {
   listeners,
   module: {
@@ -20,11 +24,25 @@ export const firestoreMock = {
       return l.unsub
     }),
   },
+  /**
+   * Push a snapshot to the listeners of `path`. A short media path (`assets/x`, `themes/x`) also
+   * reaches every adventure's own doc of that id (`adventures/{any}/assets/x`, M17), and listeners
+   * opened while delivering (the legacy fallback opened when an adventure has no doc of its own)
+   * get the same snapshot.
+   */
   emit(path: string, data: Record<string, unknown> | null) {
-    for (const l of listeners.filter((x) => x.path === path)) l.next({ exists: () => data !== null, data: () => data })
+    const done = new Set<Listener>()
+    for (;;) {
+      const next = listeners.filter((x) => !done.has(x) && matches(x.path, path))
+      if (!next.length) return
+      for (const l of next) {
+        done.add(l)
+        l.next({ exists: () => data !== null, data: () => data })
+      }
+    }
   },
   open(path: string): number {
-    return listeners.filter((l) => l.path === path).length
+    return listeners.filter((l) => matches(l.path, path)).length
   },
   reset() {
     listeners.length = 0

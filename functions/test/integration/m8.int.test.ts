@@ -43,7 +43,7 @@ const call = {
   speak: (uid: string, data: Record<string, unknown>) => speakLine.run(req(data, uid)),
   settings: (uid: string, patch: unknown) => updateSettings.run(req({ patch }, uid)),
   action: (uid: string, id: string, action: unknown) => playerAction.run(req({ adventureId: id, action, orientation: ORIENTATION }, uid)),
-  retry: (uid: string, assetId: string) => retryAsset.run(req({ assetId }, uid)),
+  retry: (uid: string, adventureId: string, assetId: string) => retryAsset.run(req({ adventureId, assetId }, uid)),
 }
 const userDoc = async (uid: string) => (await db().doc(`users/${uid}`).get()).data() ?? {}
 
@@ -93,7 +93,8 @@ describe('voices (TTS) and settings', () => {
     const { id, miraId } = await adventureWithSpeech('tts-a')
     const first = await call.speak('tts-a', { kind: 'line', adventureId: id, n: 1, characterId: miraId })
     expect(first).toMatchObject({ status: 'ready', cached: false })
-    expect(first.url).toMatch(/assets%2Ftts%2F[a-f0-9]{40}\.mp3/)
+    expect(first.url).toContain(encodeURIComponent(`media/tts-a/${id}/voice/`))
+    expect(first.url).toMatch(/voice%2F[a-f0-9]{40}\.mp3/)
     expect(mock.calls.tts).toHaveLength(1)
     const ttsReq = mock.calls.tts[0]!
     expect(ttsReq.text).toBe(LINE)
@@ -109,16 +110,22 @@ describe('voices (TTS) and settings', () => {
     expect(meta.cacheControl).toContain('immutable')
     expect((await userDoc('tts-a')).quota.tts).toEqual({ day: utcDay(Date.now()), count: 1 })
 
-    // Same line again (and from another player's identical adventure): no new model call, no units.
+    // Same line again in this adventure: no new model call, no units.
     const again = await call.speak('tts-a', { kind: 'line', adventureId: id, n: 1, characterId: miraId })
     expect(again).toMatchObject({ status: 'ready', cached: true, url: first.url })
-    const other = await adventureWithSpeech('tts-b')
-    const theirs = await call.speak('tts-b', { kind: 'line', adventureId: other.id, n: 1, characterId: other.miraId })
-    expect(theirs).toMatchObject({ status: 'ready', cached: true, url: first.url })
     expect(mock.calls.tts).toHaveLength(1)
     expect((await userDoc('tts-a')).quota.tts.count).toBe(1)
-    expect((await userDoc('tts-b')).quota?.tts).toBeUndefined()
-    expect(path).toBe(ttsPaths.clip(path.slice('assets/tts/'.length, -4)))
+    const clipId = path.slice(`media/tts-a/${id}/voice/`.length, -4)
+    expect(path).toBe(ttsPaths.clip('tts-a', id, clipId))
+    expect((await db().doc(`adventures/${id}/ttsClips/${clipId}`).get()).get('status')).toBe('ready')
+    expect((await db().doc(`ttsClips/${clipId}`).get()).exists).toBe(false) // nothing global (M17)
+    // M17: another player's identical adventure has its own clip, made and charged there.
+    const other = await adventureWithSpeech('tts-b')
+    const theirs = await call.speak('tts-b', { kind: 'line', adventureId: other.id, n: 1, characterId: other.miraId })
+    expect(theirs).toMatchObject({ status: 'ready', cached: false })
+    expect(theirs.url).toContain(encodeURIComponent(`media/tts-b/${other.id}/voice/${clipId}.mp3`))
+    expect(mock.calls.tts).toHaveLength(2)
+    expect((await userDoc('tts-b')).quota.tts.count).toBe(1)
   })
 
   it('narration needs its setting; settings persist, merge and reject unknown fields', async () => {
@@ -147,8 +154,10 @@ describe('voices (TTS) and settings', () => {
 
   it('over the daily voice cap the game goes on silently; a failed clip refunds its unit; strangers are refused', async () => {
     const { id, miraId } = await adventureWithSpeech('tts-cap')
+    expect(await call.speak('tts-cap', { kind: 'line', adventureId: id, n: 1, characterId: miraId })).toMatchObject({ status: 'ready', cached: false })
+    mock.reset()
     await db().doc('users/tts-cap').set({ quota: { tts: { day: utcDay(Date.now()), count: DAILY_TTS_LIMIT } } }, { merge: true })
-    // Mira's line is already in the global cache (first test): still free and playable over the cap.
+    // Mira's line is already in this adventure's clips: still free and playable over the cap.
     expect(await call.speak('tts-cap', { kind: 'line', adventureId: id, n: 1, characterId: miraId })).toMatchObject({ status: 'ready', cached: true })
     // Something nobody generated yet (this adventure's opening narration) is refused quietly.
     await call.settings('tts-cap', { voice: { narration: true } })
@@ -228,26 +237,29 @@ describe('stuck states', () => {
 
   it('images stuck after a crashed trigger can be re-queued: stale pending (free), stale generating, waiting on a failed parent', async () => {
     const uid = 'stuck-img'
+    const adv = await call.create(uid)
+    const docAt = (assetId: string) => db().doc(`adventures/${adv}/assets/${assetId}`)
     const now = Date.now()
     const old = now - ASSET_CLAIM_TTL_MS - 1000
-    await db().doc('assets/aaaaaaaaaaaaaaaaaaaa').set(sampleAssetDoc('background', { id: 'aaaaaaaaaaaaaaaaaaaa',  status: 'pending', updatedAtMs: old }))
-    await db().doc('assets/bbbbbbbbbbbbbbbbbbbb').set(sampleAssetDoc('background', { id: 'bbbbbbbbbbbbbbbbbbbb',  status: 'generating', claim: { token: 'dead', atMs: old }, updatedAtMs: old }))
-    await db().doc('assets/cccccccccccccccccccc').set(sampleAssetDoc('background', { id: 'cccccccccccccccccccc',  status: 'failed', attempts: 1, error: 'boom' }))
-    await db().doc('assets/dddddddddddddddddddd').set(sampleAssetDoc('background', { id: 'dddddddddddddddddddd',  status: 'waiting', parentId: 'cccccccccccccccccccc', kind: 'room_scar' }))
-    await db().doc('assets/eeeeeeeeeeeeeeeeeeee').set(sampleAssetDoc('background', { id: 'eeeeeeeeeeeeeeeeeeee',  status: 'pending', updatedAtMs: now }))
+    await docAt('aaaaaaaaaaaaaaaaaaaa').set(sampleAssetDoc('background', { id: 'aaaaaaaaaaaaaaaaaaaa',  status: 'pending', updatedAtMs: old }))
+    await docAt('bbbbbbbbbbbbbbbbbbbb').set(sampleAssetDoc('background', { id: 'bbbbbbbbbbbbbbbbbbbb',  status: 'generating', claim: { token: 'dead', atMs: old }, updatedAtMs: old }))
+    await docAt('cccccccccccccccccccc').set(sampleAssetDoc('background', { id: 'cccccccccccccccccccc',  status: 'failed', attempts: 1, error: 'boom' }))
+    await docAt('dddddddddddddddddddd').set(sampleAssetDoc('background', { id: 'dddddddddddddddddddd',  status: 'waiting', parentId: 'cccccccccccccccccccc', kind: 'room_scar' }))
+    await docAt('eeeeeeeeeeeeeeeeeeee').set(sampleAssetDoc('background', { id: 'eeeeeeeeeeeeeeeeeeee',  status: 'pending', updatedAtMs: now }))
+    const charged = (await userDoc(uid)).quota.images.count as number // the setup's pictures
 
-    expect(await call.retry(uid, 'eeeeeeeeeeeeeeeeeeee')).toEqual({ result: 'busy', assetId: null })
-    expect(await call.retry(uid, 'aaaaaaaaaaaaaaaaaaaa')).toEqual({ result: 'queued', assetId: 'aaaaaaaaaaaaaaaaaaaa' })
-    const a = (await db().doc('assets/aaaaaaaaaaaaaaaaaaaa').get()).data()!
+    expect(await call.retry(uid, adv, 'eeeeeeeeeeeeeeeeeeee')).toEqual({ result: 'busy', assetId: null })
+    expect(await call.retry(uid, adv, 'aaaaaaaaaaaaaaaaaaaa')).toEqual({ result: 'queued', assetId: 'aaaaaaaaaaaaaaaaaaaa' })
+    const a = (await docAt('aaaaaaaaaaaaaaaaaaaa').get()).data()!
     expect(a.status).toBe('pending')
     expect(a.updatedAtMs).toBeGreaterThan(old)
-    expect((await userDoc(uid)).quota?.images).toBeUndefined()
+    expect((await userDoc(uid)).quota.images.count).toBe(charged)
 
-    expect(await call.retry(uid, 'bbbbbbbbbbbbbbbbbbbb')).toEqual({ result: 'queued', assetId: 'bbbbbbbbbbbbbbbbbbbb' })
-    expect((await db().doc('assets/bbbbbbbbbbbbbbbbbbbb').get()).data()).toMatchObject({ status: 'pending', claim: null })
+    expect(await call.retry(uid, adv, 'bbbbbbbbbbbbbbbbbbbb')).toEqual({ result: 'queued', assetId: 'bbbbbbbbbbbbbbbbbbbb' })
+    expect((await docAt('bbbbbbbbbbbbbbbbbbbb').get()).data()).toMatchObject({ status: 'pending', claim: null })
 
-    expect(await call.retry(uid, 'dddddddddddddddddddd')).toEqual({ result: 'queued', assetId: 'cccccccccccccccccccc' })
-    expect((await db().doc('assets/cccccccccccccccccccc').get()).get('status')).toBe('pending')
-    expect((await userDoc(uid)).quota.images.count).toBe(2)
+    expect(await call.retry(uid, adv, 'dddddddddddddddddddd')).toEqual({ result: 'queued', assetId: 'cccccccccccccccccccc' })
+    expect((await docAt('cccccccccccccccccccc').get()).get('status')).toBe('pending')
+    expect((await userDoc(uid)).quota.images.count).toBe(charged + 2)
   })
 })

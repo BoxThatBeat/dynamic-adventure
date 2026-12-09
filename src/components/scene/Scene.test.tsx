@@ -1,5 +1,6 @@
 import { DEFAULT_SLOTS, SPRITE_HEIGHT, type Character, type Room } from '@adventure/shared'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render as rtlRender, screen } from '@testing-library/react'
+import type { ReactElement, ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { assetDoc } from '../../test/assetFixtures'
@@ -8,12 +9,15 @@ import { firestoreMock } from '../../test/firestoreMock'
 vi.mock('firebase/firestore', () => firestoreMock.module)
 vi.mock('../../firebase', () => ({ db: {} }))
 type RetryRes = { result: 'queued' | 'busy' | 'daily_limit' | 'exhausted'; assetId: string | null }
-const retryAsset = vi.fn<(req: { assetId: string }) => Promise<RetryRes>>(async () => ({ result: 'queued', assetId: 'x' }))
-vi.mock('../../api', () => ({ retryAsset: (req: { assetId: string }) => retryAsset(req) }))
+const retryAsset = vi.fn<(req: { adventureId: string; assetId: string }) => Promise<RetryRes>>(async () => ({ result: 'queued', assetId: 'x' }))
+vi.mock('../../api', () => ({ retryAsset: (req: { adventureId: string; assetId: string }) => retryAsset(req) }))
 
 const { Scene } = await import('./Scene')
 const { useSceneGeometry } = await import('./sceneGeometry')
 const { resetAssetCache } = await import('../../hooks/useAsset')
+const { MediaScope } = await import('../../hooks/mediaScope')
+/** M17: pictures are read for the adventure in scope. */
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: ({ children }: { children: ReactNode }) => <MediaScope adventureId="adv-1">{children}</MediaScope> })
 
 const W = 390
 const H = 844
@@ -142,7 +146,7 @@ describe('Scene', () => {
     act(() => firestoreMock.emit('assets/bg-portrait', assetDoc('bg-portrait', { status: 'failed', error: 'boom' })))
     expect(screen.getByText('Some pictures could not be drawn.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
-    expect(retryAsset).toHaveBeenCalledWith({ assetId: 'bg-portrait' })
+    expect(retryAsset).toHaveBeenCalledWith({ adventureId: 'adv-1', assetId: 'bg-portrait' })
 
     rerender(<Scene room={room({ portrait: { assetId: 'bg-deferred', scars: [] } })} characters={[]} orientation="portrait" preset="horror" />)
     act(() => firestoreMock.emit('assets/bg-deferred', assetDoc('bg-deferred', { status: 'deferred' })))

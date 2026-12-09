@@ -49,8 +49,9 @@ const turn = async (uid: string, adventureId: string, text: string, via?: unknow
 const adventure = async (id: string): Promise<AdventureDoc> => AdventureDocSchema.parse((await db().doc(`adventures/${id}`).get()).data())
 const items = async (id: string): Promise<Item[]> => (await adventure(id)).player.hotbar.filter((it): it is Item => !!it)
 const item = async (id: string, name: string): Promise<Item> => (await items(id)).find((it) => it.name === name)!
-const recipe = async (key: string) => {
-  const snap = await db().doc(`recipes/${key}`).get()
+/** M17: recipes belong to the adventure (adventures/{id}/recipes/{pairKey}). */
+const recipe = async (adventureId: string, key: string) => {
+  const snap = await db().doc(`adventures/${adventureId}/recipes/${key}`).get()
   return snap.exists ? RecipeSchema.parse(snap.data()) : null
 }
 const turnsUsed = async (uid: string) => (await db().doc(`users/${uid}`).get()).get('quota.turns') as number
@@ -80,7 +81,7 @@ beforeEach(() => {
 })
 
 describe('crafting (M5)', () => {
-  it('a miss asks the model and stores the recipe; another player\'s craft of the pair hits the cache and shares the icon asset', async () => {
+  it('a miss asks the model and stores the recipe in the adventure; another adventure never shares it (M17)', async () => {
     const a = await create('m5-ann')
     const hatchetA = await item(a, 'Old Hatchet')
     const tonicA = await item(a, 'Bitter Tonic')
@@ -96,7 +97,7 @@ describe('crafting (M5)', () => {
     expect(await turnsUsed('m5-ann')).toBe(quotaBefore + 1)
 
     const key = recipePairKey('Old Hatchet', 'Bitter Tonic')
-    const stored = await recipe(key)
+    const stored = await recipe(a, key)
     expect(stored).toMatchObject({ pairKey: key, source: 'llm', refusal: null, uses: 1, result: { name: 'Tonic Cudgel', attackBonus: 5 } })
 
     const advA = await adventure(a)
@@ -106,26 +107,29 @@ describe('crafting (M5)', () => {
     expect(barA.filter(Boolean).map((it) => it!.name)).toEqual(['Tonic Cudgel', 'Tinderbox'])
     const spriteA = barA[0]!.sprite.assetId
     expect(spriteA).toMatch(/^[a-f0-9]{40}$/)
-    expect((await db().doc(`assets/${spriteA}`).get()).get('kind')).toBe('item_icon')
+    expect((await db().doc(`adventures/${a}/assets/${spriteA}`).get()).get('kind')).toBe('item_icon')
+    expect((await db().collection('recipes').get()).size).toBe(0) // nothing global
     const logA = TurnRecordSchema.parse((await db().doc(`adventures/${a}/turns/1`).get()).data())
     expect(logA.input).toEqual({ kind: 'action', text: 'Combine Old Hatchet and Bitter Tonic', ref: 'craft', to: null, item: null })
     expect(logA.events.find((e) => e.type === 'item_crafted')).toMatchObject({ pairKey: key })
 
-    // Player B, another adventure: same pair in the other order → cache hit, no model call, no quota.
+    // Player B, another adventure: same pair in the other order → B's own model call, recipe and
+    // icon (M17: no sharing between adventures).
     const b = await create('m5-ben')
     const quotaB = await turnsUsed('m5-ben')
-    const callsBefore = mock.calls.text.length
+    mock.queueText(recipeReply('Tonic Cudgel'))
     const second = await craft('m5-ben', b, (await item(b, 'Bitter Tonic')).id, (await item(b, 'Old Hatchet')).id)
-    expect(second).toMatchObject({ status: 'crafted', cached: true, itemName: 'Tonic Cudgel' })
-    expect(mock.calls.text.length).toBe(callsBefore)
-    expect(await turnsUsed('m5-ben')).toBe(quotaB)
+    expect(second).toMatchObject({ status: 'crafted', cached: false, itemName: 'Tonic Cudgel' })
+    expect(mock.calls.text.filter((r) => r.tag === TAGS.craft)).toHaveLength(2)
+    expect(await turnsUsed('m5-ben')).toBe(quotaB + 1)
     const cudgelB = await item(b, 'Tonic Cudgel')
-    expect(cudgelB.sprite.assetId).toBe(spriteA) // one shared icon asset
-    expect((await db().collection('assets').where('kind', '==', 'item_icon').where('prompt', '==', 'tonic cudgel icon').get()).size).toBe(1)
-    expect((await recipe(key))!.uses).toBe(2)
+    expect(cudgelB.sprite.assetId).toBe(spriteA) // same content id …
+    expect((await db().doc(`adventures/${b}/assets/${spriteA}`).get()).get('status')).toBe('pending') // … but B's own picture
+    expect((await recipe(a, key))!.uses).toBe(1)
+    expect((await recipe(b, key))!.uses).toBe(1)
   })
 
-  it('concurrent crafts of the same pair by two players store one recipe and give both the same item', async () => {
+  it('two adventures crafting the same pair at once each ask the model and keep their own recipe (M17)', async () => {
     const [c, d] = await Promise.all([create('m5-cara'), create('m5-dev')])
     let n = 0
     mock.setTextHandler((r) => {
@@ -137,16 +141,13 @@ describe('crafting (M5)', () => {
       craft('m5-cara', c, (await item(c, 'Old Hatchet')).id, (await item(c, 'Tinderbox')).id),
       craft('m5-dev', d, (await item(d, 'Tinderbox')).id, (await item(d, 'Old Hatchet')).id),
     ])
-    expect(rc.status).toBe('crafted')
-    expect(rd.status).toBe('crafted')
-    const stored = await recipe(recipePairKey('Old Hatchet', 'Tinderbox'))
-    const winner = stored!.result!.name
-    expect(['Alpha Torchaxe', 'Beta Torchaxe']).toContain(winner)
-    expect(rc.itemName).toBe(winner)
-    expect(rd.itemName).toBe(winner)
-    expect((await item(c, winner)).sprite.assetId).toBe((await item(d, winner)).sprite.assetId)
-    expect((await db().collection('recipes').where('pairKey', '==', recipePairKey('Old Hatchet', 'Tinderbox')).get()).size).toBe(1)
-    expect([rc.cached, rd.cached].filter((x) => !x).length).toBeGreaterThanOrEqual(1) // at least the winner asked the model
+    expect([rc, rd].map((x) => [x.status, x.cached])).toEqual([['crafted', false], ['crafted', false]])
+    expect(n).toBe(2)
+    const key = recipePairKey('Old Hatchet', 'Tinderbox')
+    expect((await recipe(c, key))!.result!.name).toBe(rc.itemName)
+    expect((await recipe(d, key))!.result!.name).toBe(rd.itemName)
+    expect(new Set([rc.itemName, rd.itemName])).toEqual(new Set(['Alpha Torchaxe', 'Beta Torchaxe']))
+    expect((await db().collection('recipes').get()).size).toBe(0)
   })
 
   it('a refusal is cached: nothing changes and the model is not asked again', async () => {
@@ -156,7 +157,7 @@ describe('crafting (M5)', () => {
     mock.queueText(MockGemini.textReply(JSON.stringify({ combinable: false, reason: 'The tonic just makes the tinder soggy.' })))
     const first = await craft('m5-eve', e, tinder.id, tonic.id)
     expect(first).toMatchObject({ status: 'refused', cached: false, n: null, reason: 'The tonic just makes the tinder soggy.' })
-    expect(await recipe(recipePairKey('Tinderbox', 'Bitter Tonic'))).toMatchObject({ result: null, refusal: 'The tonic just makes the tinder soggy.' })
+    expect(await recipe(e, recipePairKey('Tinderbox', 'Bitter Tonic'))).toMatchObject({ result: null, refusal: 'The tonic just makes the tinder soggy.' })
     const second = await craft('m5-eve', e, tonic.id, tinder.id)
     expect(second).toMatchObject({ status: 'refused', cached: true })
     expect(mock.pending().text).toBe(0)
@@ -183,7 +184,7 @@ describe('crafting (M5)', () => {
     expect(after.lock).toBeNull()
     expect(after.lastError).toBeNull() // a craft never offers a story-turn retry
     expect(await turnsUsed('m5-fay')).toBe(quota)
-    expect(await recipe(recipePairKey('Old Hatchet', 'Iron Nail'))).toBeNull()
+    expect(await recipe(f, recipePairKey('Old Hatchet', 'Iron Nail'))).toBeNull()
 
     mock.queueText(recipeReply('Nail Hatchet'))
     expect(await craft('m5-fay', f, hatchet.id, nail.id)).toMatchObject({ status: 'crafted', itemName: 'Nail Hatchet' })
@@ -215,14 +216,18 @@ describe('crafting (M5)', () => {
     await expect(craft('m5-hal', h, hatchet.id, tonic.id)).rejects.toMatchObject({ code: 'aborted', details: { reason: 'turn_in_progress' } })
     await db().doc(`adventures/${h}`).update({ lock: null })
 
-    // Every pair of the starting items is cached by now (earlier tests); the rope makes a new one.
+    // The rope and the tinderbox are a pair this adventure has never crafted.
     const rope = (await db().collection(`adventures/${h}/rooms`).get()).docs[0]!.get('groundItems')[0] as Item
     expect(await action('m5-hal', h, { kind: 'pick_up', itemId: rope.id })).toMatchObject({ status: 'accepted' })
     await db().doc('users/m5-hal').set({ quota: { day: utcDay(Date.now()), turns: DAILY_TURN_LIMIT } }, { merge: true })
     await expect(craft('m5-hal', h, rope.id, (await item(h, 'Tinderbox')).id)).rejects.toMatchObject({ code: 'resource-exhausted' })
     expect((await adventure(h)).lock).toBeNull()
     expect(await items(h)).toHaveLength(4)
-    // A cached recipe needs no model call, so it still works over the turn quota.
+    // A cached recipe needs no model call, so it still works over the turn quota. (Recipes are kept
+    // per adventure since M17: store the pair as if this adventure had crafted it before.)
+    const key = recipePairKey('Old Hatchet', 'Bitter Tonic')
+    const known = (await db().collectionGroup('recipes').where('pairKey', '==', key).get()).docs.find((d) => d.get('result.name') === 'Tonic Cudgel')!
+    await db().doc(`adventures/${h}/recipes/${key}`).set(known.data())
     expect(await craft('m5-hal', h, hatchet.id, tonic.id)).toMatchObject({ status: 'crafted', cached: true, itemName: 'Tonic Cudgel' })
     expect(mock.pending().text).toBe(0)
   })
@@ -258,13 +263,15 @@ describe('item use and typed crafting through story turns (M5)', () => {
     expect(rec.events.find((e) => e.type === 'item_used')).toMatchObject({ itemId: hatchet.id, effect: 'check' })
   })
 
-  it('a craft_item proposed in a story turn becomes the shared recipe for that pair', async () => {
+  it('a craft_item proposed in a story turn becomes the adventure\'s recipe for that pair', async () => {
     const id = await create('m5-jo')
     const tinder = await item(id, 'Tinderbox')
     const tonic = await item(id, 'Bitter Tonic')
     const key = recipePairKey('Tinderbox', 'Bitter Tonic')
-    // The refusal cached earlier for this pair wins over the orchestrator's proposal.
-    expect((await recipe(key))?.result).toBeNull()
+    // A refusal stored earlier in this adventure for the pair wins over the orchestrator's proposal.
+    mock.queueText(MockGemini.textReply(JSON.stringify({ combinable: false, reason: 'Soggy.' })))
+    expect(await craft('m5-jo', id, tinder.id, tonic.id)).toMatchObject({ status: 'refused' })
+    expect((await recipe(id, key))?.result).toBeNull()
     mock.queueText(
       MockGemini.toolCalls([{ name: 'craft_item', args: { itemIdA: tinder.id, itemIdB: tonic.id, result: { name: 'Soggy Spark', description: '', class: 'tool', tags: [], spritePrompt: 'wet tinder' } } }]),
       MockGemini.textReply(''),
@@ -273,14 +280,16 @@ describe('item use and typed crafting through story turns (M5)', () => {
     await turn('m5-jo', id, 'mix the tonic into the tinderbox')
     expect((await items(id)).map((it) => it.name)).toEqual(['Old Hatchet', 'Tinderbox', 'Bitter Tonic'])
 
-    // A fresh pair proposed by the orchestrator is stored for everyone.
+    // A fresh pair proposed by the orchestrator is stored for this adventure (not for others: an
+    // earlier test's adventure has a different Tonic Cudgel recipe for this pair).
     mock.queueText(
-      MockGemini.toolCalls([{ name: 'craft_item', args: { itemIdA: (await item(id, 'Old Hatchet')).id, itemIdB: tonic.id, result: { name: 'Ignored', description: '', class: 'tool', tags: [], spritePrompt: 'x' } } }]),
+      MockGemini.toolCalls([{ name: 'craft_item', args: { itemIdA: (await item(id, 'Old Hatchet')).id, itemIdB: tonic.id, result: { name: 'Tonic Cudgel', description: 'Sticky.', class: 'weapon', tags: ['blunt'], spritePrompt: 'a sticky club' } } }]),
       MockGemini.textReply(''),
       MockGemini.textReply('Done.'),
     )
     await turn('m5-jo', id, 'coat the hatchet in tonic')
-    expect((await items(id)).map((it) => it.name)).toContain('Tonic Cudgel') // the established recipe, not "Ignored"
+    expect((await items(id)).map((it) => it.name)).toContain('Tonic Cudgel')
+    expect(await recipe(id, recipePairKey('Old Hatchet', 'Bitter Tonic'))).toMatchObject({ source: 'turn', result: { description: 'Sticky.' } })
 
     const fresh = (await items(id)).find((it) => it.name === 'Tinderbox')!
     const cudgel = (await items(id)).find((it) => it.name === 'Tonic Cudgel')!
@@ -290,7 +299,7 @@ describe('item use and typed crafting through story turns (M5)', () => {
       MockGemini.textReply('It catches.'),
     )
     await turn('m5-jo', id, 'set the cudgel alight with the tinderbox')
-    expect(await recipe(recipePairKey('Tinderbox', 'Tonic Cudgel'))).toMatchObject({ source: 'turn', result: { name: 'Burning Cudgel' } })
+    expect(await recipe(id, recipePairKey('Tinderbox', 'Tonic Cudgel'))).toMatchObject({ source: 'turn', result: { name: 'Burning Cudgel' } })
     expect((await items(id)).map((it) => it.name)).toContain('Burning Cudgel')
   })
 })

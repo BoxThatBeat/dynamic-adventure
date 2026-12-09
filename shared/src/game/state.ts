@@ -520,7 +520,19 @@ export const AdventureSchema = z.object({
   title: z.string().min(1).max(100),
   preset: PresetSchema,
   premise: z.string().max(1000),
+  /** The art line in every picture prompt: the preset's, or the chosen style's (M17, artStyles.ts). */
   artStyle: z.string().max(300),
+  /**
+   * M17: the art style picked on the new-adventure screen (shared ART_STYLES id), null for
+   * "Default" (the preset's own art line). Older saves: null, so they keep their style.
+   */
+  artStyleId: z.string().max(40).nullable().default(null),
+  /**
+   * M17: where this adventure's generated media lives (shared/src/firestore.ts MediaHome).
+   * `adventure` for every adventure created from M17 on; saves from before it parse as `global`
+   * (their existing media is read from the old global caches, read-only).
+   */
+  mediaHome: z.enum(['global', 'adventure']).default('global'),
   outline: z.object({ acts: z.array(ActOutlineSchema).length(3) }),
   act: ActSchema,
   /** Story turns taken (player text inputs). Direct actions and combat rounds don't count. */

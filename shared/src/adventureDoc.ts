@@ -36,6 +36,12 @@ export const AdventureDocSchema = AdventureSchema.extend({
    * saves from before M3 until their next step.
    */
   thumbnailAssetId: z.string().nullable().default(null),
+  /**
+   * M17: set when the owner asked to delete this save; deletion is then finished (media,
+   * subcollections, Storage files, the doc itself) by deleteAdventure, which is safe to repeat.
+   * Every callable treats a marked save as gone.
+   */
+  deletingAtMs: z.number().nullable().default(null),
 })
 export type AdventureDoc = z.infer<typeof AdventureDocSchema>
 

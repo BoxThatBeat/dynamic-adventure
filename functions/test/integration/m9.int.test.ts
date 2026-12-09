@@ -44,8 +44,9 @@ const call = {
 }
 const userDoc = async (uid: string) => (await db().doc(`users/${uid}`).get()).data() ?? {}
 const character = async (id: string, charId: string) => (await db().doc(`adventures/${id}/characters/${charId}`).get()).data()!
-const themeDocs = async () => (await db().collection('themes').get()).docs.map((d) => d.data() as ThemeDoc)
-const assetKinds = async () => (await db().collection('assets').get()).docs.map((d) => String(d.get('kind')))
+/** M17: every adventure's themes and pictures (collection groups; there is nothing global any more). */
+const themeDocs = async () => (await db().collectionGroup('themes').get()).docs.map((d) => d.data() as ThemeDoc)
+const assetKinds = async () => (await db().collectionGroup('assets').get()).docs.map((d) => String(d.get('kind')))
 const themeDeps = () => ({ gemini: mock, store: firebaseAssetStore(), now: Date.now })
 
 async function clearFirestore(): Promise<void> {
@@ -104,12 +105,14 @@ describe('character themes (M9)', () => {
     expect((await db().doc(`adventures/${a.id}`).get()).get('themesRequested')).toBe(1)
 
     // The trigger body generates it once; a duplicate delivery is skipped.
-    const results = await Promise.all([runThemeJob(mira.themeId, themeDeps()), runThemeJob(mira.themeId, themeDeps())])
+    const results = await Promise.all([runThemeJob(a.id, mira.themeId, themeDeps()), runThemeJob(a.id, mira.themeId, themeDeps())])
     expect(results.sort()).toEqual(['ready', 'skipped'])
     expect(mock.calls.music).toHaveLength(1)
-    const ready = (await db().doc(`themes/${mira.themeId}`).get()).data() as ThemeDoc
+    const ready = (await db().doc(`adventures/${a.id}/themes/${mira.themeId}`).get()).data() as ThemeDoc
     expect(ready).toMatchObject({ status: 'ready', attempts: 1, file: { mimeType: 'audio/mpeg' } })
-    expect(ready.file!.url).toContain(encodeURIComponent(`assets/themes/${mira.themeId}.mp3`))
+    expect(ready.file!.path).toBe(`media/mus-a/${a.id}/themes/${mira.themeId}.mp3`)
+    expect(ready.file!.url).toContain(encodeURIComponent(ready.file!.path))
+    expect((await db().doc(`themes/${mira.themeId}`).get()).exists).toBe(false) // nothing global (M17)
     const [meta] = await getStorage().bucket(assetBucketName()).file(ready.file!.path).getMetadata()
     expect(meta.contentType).toBe('audio/mpeg')
     expect(meta.cacheControl).toContain('immutable')
@@ -118,14 +121,15 @@ describe('character themes (M9)', () => {
     await call.turn('mus-a', a.id, 'look around')
     expect((await character(a.id, a.charId)).themeSongUrl).toBe(ready.file!.url)
 
-    // Another player, another adventure, the same character prompt: cache hit, URL at once, free.
+    // M17: another player's adventure with the same character prompt shares nothing: its own
+    // theme (same content id), requested and charged there.
     const b = await meet('mus-b', person('Mira'))
     const theirs = await character(b.id, b.charId)
-    expect(theirs).toMatchObject({ themeId: mira.themeId, themeSongUrl: ready.file!.url })
-    expect(mock.calls.music).toHaveLength(1)
-    expect((await userDoc('mus-b')).quota?.music).toBeUndefined()
-    expect((await db().doc(`adventures/${b.id}`).get()).get('themesRequested')).toBe(0)
-    expect(await themeDocs()).toHaveLength(1)
+    expect(theirs).toMatchObject({ themeId: mira.themeId, themeSongUrl: null })
+    expect((await db().doc(`adventures/${b.id}/themes/${mira.themeId}`).get()).get('status')).toBe('pending')
+    expect((await userDoc('mus-b')).quota.music.count).toBe(1)
+    expect((await db().doc(`adventures/${b.id}`).get()).get('themesRequested')).toBe(1)
+    expect(await themeDocs()).toHaveLength(2)
   })
 
   it('minor characters and characters nobody dealt with get no theme', async () => {
@@ -178,12 +182,12 @@ describe('character themes (M9)', () => {
     const { id, charId } = await meet('mus-fail', person('Orla', { description: 'A beekeeper in a veiled hat.' }))
     const themeId = (await character(id, charId)).themeId as string
     mock.queueMusic(new Error('model overloaded'))
-    expect(await runThemeJob(themeId, themeDeps())).toBe('failed')
-    expect((await db().doc(`themes/${themeId}`).get()).data()).toMatchObject({ status: 'failed', attempts: 1, error: expect.stringContaining('overloaded') })
+    expect(await runThemeJob(id, themeId, themeDeps())).toBe('failed')
+    expect((await db().doc(`adventures/${id}/themes/${themeId}`).get()).data()).toMatchObject({ status: 'failed', attempts: 1, error: expect.stringContaining('overloaded') })
     await call.turn('mus-fail', id, 'wait')
-    expect((await db().doc(`themes/${themeId}`).get()).get('status')).toBe('pending')
+    expect((await db().doc(`adventures/${id}/themes/${themeId}`).get()).get('status')).toBe('pending')
     expect((await userDoc('mus-fail')).quota.music.count).toBe(2)
-    expect(await runThemeJob(themeId, themeDeps())).toBe('ready')
+    expect(await runThemeJob(id, themeId, themeDeps())).toBe('ready')
   })
 })
 

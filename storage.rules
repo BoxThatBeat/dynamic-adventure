@@ -1,11 +1,23 @@
 rules_version = '2';
 
-// Generated images (assets/{id}.webp) and voice clips (assets/tts/{id}.mp3, M8) are uploaded by
-// Cloud Functions (Admin SDK) under assets/. File names are content hashes.
-// Anyone may read them; no client may write anywhere. The raw model outputs kept as edit
-// sources (asset-sources/) fall under the final deny-all rule: server-only.
+// Generated files are uploaded by Cloud Functions (Admin SDK); no client may write anywhere.
+//
+// M17: everything made for an adventure lives under media/{ownerUid}/{adventureId}/ (pictures in
+// images/, voice clips in voice/, character themes in themes/, the raw model outputs kept as edit
+// sources in sources/). Only the owner may read their files, and never sources/ (server-only).
+// The client shows files through the download URLs stored in owner-only Firestore docs; those
+// URLs carry their own unguessable token, so these rules guard SDK access (listing, getBytes,
+// getDownloadURL) rather than a URL already handed to the owner.
+//
+// Before M17 everything was global under assets/ (public read; old saves still use these files,
+// read-only) and asset-sources/ (server-only, falls under the final deny-all rule).
 service firebase.storage {
   match /b/{bucket}/o {
+    match /media/{uid}/{adventureId}/{kind}/{file} {
+      allow read: if request.auth != null && request.auth.uid == uid && kind != 'sources';
+      allow write: if false;
+    }
+
     match /assets/{allPaths=**} {
       allow read: if true;
       allow write: if false;

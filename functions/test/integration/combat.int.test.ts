@@ -23,9 +23,9 @@ import { installDemoStoryteller } from '../../src/game/demoStoryteller'
 import { TAGS } from '../../src/game/pipeline'
 import { utcDay } from '../../src/game/quota'
 import { MockGemini, setGeminiProvider } from '../../src/gemini'
-import { runAssetJob } from '../../src/images/job'
 import { firebaseAssetStore } from '../../src/images/storage'
 import { callableRequest } from '../request'
+import { drainAssets } from './media'
 
 /**
  * M6 through the real callables against the Firestore and Storage emulators, played with the
@@ -63,8 +63,8 @@ const characters = async (id: string): Promise<Character[]> =>
   (await db().collection(`adventures/${id}/characters`).get()).docs.map((d) => CharacterSchema.parse(d.data())).sort((a, b) => a.id.localeCompare(b.id))
 const log = async (id: string): Promise<TurnRecord[]> =>
   (await db().collection(`adventures/${id}/turns`).orderBy('n').get()).docs.map((d) => TurnRecordSchema.parse(d.data()))
-const asset = async (assetId: string): Promise<AssetDoc> => AssetDocSchema.parse((await db().doc(`assets/${assetId}`).get()).data())
-const assetCount = async () => (await db().collection('assets').count().get()).data().count
+const asset = async (id: string, assetId: string): Promise<AssetDoc> => AssetDocSchema.parse((await db().doc(`adventures/${id}/assets/${assetId}`).get()).data())
+const assetCount = async () => (await db().collectionGroup('assets').count().get()).data().count
 async function imageQuota(uid: string): Promise<number> {
   const images = (await db().doc(`users/${uid}`).get()).get('quota.images') as { day: string; count: number } | undefined
   return images?.day === utcDay(Date.now()) ? images.count : 0
@@ -72,12 +72,7 @@ async function imageQuota(uid: string): Promise<number> {
 
 /** Run the generation trigger body for every pending asset until none are left (fixed order). */
 async function drain(): Promise<void> {
-  for (let round = 0; round < 10; round++) {
-    const pending = (await db().collection('assets').where('status', '==', 'pending').get()).docs.map((d) => d.id).sort()
-    if (!pending.length) return
-    for (const id of pending) await runAssetJob(id, { gemini: mock, store: firebaseAssetStore(), now: Date.now })
-  }
-  throw new Error('drain did not settle')
+  await drainAssets(() => ({ gemini: mock, store: firebaseAssetStore(), now: Date.now }))
 }
 
 /** Repeat a combat button until the fight is over (bounded). Returns the log entries it wrote. */
@@ -210,28 +205,36 @@ describe('appearance variants (M6)', () => {
     const changed = (await characters(id))[0]!
     expect(changed.sprite.activeVariant).toBe('armoured')
     const variantId = changed.sprite.variants[0]!.assetId!
-    expect(await asset(variantId)).toMatchObject({ kind: 'sprite_variant', parentId: baseId, transparent: true, status: 'pending' })
+    expect(await asset(id, variantId)).toMatchObject({ kind: 'sprite_variant', parentId: baseId, transparent: true, status: 'pending' })
     await drain()
     expect(mock.calls.edit.filter((c) => /breastplate/.test(c.prompt))).toHaveLength(1)
-    expect((await asset(variantId)).status).toBe('ready')
+    expect((await asset(id, variantId)).status).toBe('ready')
 
-    // Another player making the same change to the same character art hits the cache: no new
-    // asset docs, no images charged.
-    const before = await assetCount()
+    // M17: another player's adventure never shares pictures: the same change there is its own
+    // copy (same content id), generated and charged there.
     const other = await create('m6-look-b', 'look-b')
+    await drain()
     await turn('m6-look-b', other, 'hello')
+    const charged = await imageQuota('m6-look-b')
     await turn('m6-look-b', other, 'give them some armour')
     const theirs = (await characters(other))[0]!
     expect(theirs.sprite.assetId).toBe(baseId)
     expect(theirs.sprite.variants[0]!.assetId).toBe(variantId)
-    expect(await assetCount()).toBe(before)
-    expect(await imageQuota('m6-look-b')).toBe(0)
+    expect((await asset(other, variantId)).status).toBe('pending')
+    expect(await imageQuota('m6-look-b')).toBe(charged + 1)
+    await drain()
 
-    // Switching back to the base look is free.
+    // Within one adventure the picture is reused: switching back to the base look and wearing the
+    // armour again are free.
+    const before = await assetCount()
     const edits = mock.calls.edit.length
     await turn('m6-look-b', other, 'unmask the traveller')
     expect((await characters(other))[0]!.sprite.activeVariant).toBeNull()
+    await turn('m6-look-b', other, 'give them some armour')
+    const again = (await characters(other))[0]!.sprite
+    expect(again.variants.find((v) => v.key === again.activeVariant)?.assetId).toBe(variantId) // the same picture
     expect(await assetCount()).toBe(before)
+    expect(await imageQuota('m6-look-b')).toBe(charged + 1)
     await drain()
     expect(mock.calls.edit.length).toBe(edits)
   })
@@ -249,7 +252,7 @@ describe('scarred world (M6)', () => {
     expect(scarred.background.scars.map((s) => s.description)).toEqual(['The walls are scorched black by fire', 'Part of the structure has collapsed into rubble'])
     const portrait = scarred.background.variants.portrait!
     const chain = [portrait.assetId!, ...portrait.scars.map((s) => s.assetId!)]
-    const docs = await Promise.all(chain.map(asset))
+    const docs = await Promise.all(chain.map((a) => asset(id, a)))
     expect(docs.map((d) => [d.kind, d.status])).toEqual([
       ['background', 'ready'],
       ['room_scar', 'ready'],
@@ -274,7 +277,7 @@ describe('scarred world (M6)', () => {
     expect(await orient(uid, id, 'landscape')).toEqual({ changed: true })
     const land = (await room(id)).background.variants.landscape!
     const landChain = [land.assetId!, ...land.scars.map((s) => s.assetId!)]
-    const landDocs = await Promise.all(landChain.map(asset))
+    const landDocs = await Promise.all(landChain.map((a) => asset(id, a)))
     expect(landDocs.map((d) => [d.kind, d.aspectRatio])).toEqual([
       ['background', '16:9'],
       ['room_scar', '16:9'],
@@ -284,7 +287,7 @@ describe('scarred world (M6)', () => {
     expect(landDocs[2]!.parentId).toBe(landDocs[1]!.id)
     await drain()
     expect(mock.calls.edit.map((c) => (/scorch/.test(c.prompt) ? 'fire' : /collapsed/.test(c.prompt) ? 'collapse' : '?'))).toEqual(['fire', 'collapse'])
-    expect((await Promise.all(landChain.map(asset))).every((d) => d.status === 'ready')).toBe(true)
+    expect((await Promise.all(landChain.map((a) => asset(id, a)))).every((d) => d.status === 'ready')).toBe(true)
   })
 
   it('past the per-room cap a scar is kept as text only: no edit, but the story sees it', async () => {

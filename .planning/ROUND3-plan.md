@@ -220,3 +220,99 @@ log end above).
 **Not verified (needs a real phone).** iOS keyboard with `visualViewport` (only simulated by shrinking the window), the
 pull-down gesture on a real touch screen (unit-tested with synthetic touch events), notch/home-bar insets, Android Back
 (simulated with `history.back()`), VoiceOver/TalkBack on the dialog, and how the 180 ms slide feels.
+
+### M17 handoff (2026-12-09)
+
+**A. Per-adventure media.** Everything generated for an adventure now lives under it, and nothing new is written
+globally. Ids are still content hashes (`functions/src/images/hash.ts` etc., unchanged), so the same prompt in one
+adventure is drawn once and edit chains keep their `parentId` links; the same id in two adventures is two documents
+and two files. Exact new paths (`shared/src/firestore.ts` `paths`, `storagePaths`, `MEDIA_SUBCOLLECTIONS`):
+
+| What | Firestore | Storage |
+|---|---|---|
+| Pictures (backgrounds, sprites, icons, scar and look edits) | `adventures/{adventureId}/assets/{assetId}` | `media/{ownerUid}/{adventureId}/images/{assetId}.webp`, `…/images/{assetId}-thumb.webp` (backgrounds) |
+| Raw model output kept as the source of later edits | (on the asset doc) | `media/{ownerUid}/{adventureId}/sources/{assetId}` (server-only) |
+| Voice clips | `adventures/{adventureId}/ttsClips/{clipId}` | `media/{ownerUid}/{adventureId}/voice/{clipId}.mp3` |
+| Character themes | `adventures/{adventureId}/themes/{themeId}` | `media/{ownerUid}/{adventureId}/themes/{themeId}.mp3` |
+| Crafting recipes | `adventures/{adventureId}/recipes/{pairKey}` | — |
+
+**Data map, before → after** (every place media is written, read, keyed or referenced):
+
+| Place | Before M17 | After M17 |
+|---|---|---|
+| `functions/src/images/prepare.ts` `prepareImageRequests` (called in the transactions of createAdventure, takeTurn, playerAction, ensureOrientation, craftItems) | read/created `assets/{id}`; a ready or pending global doc was a hit for every adventure | `(tx, adventureId, world, …)`: reads/creates `adventures/{adv}/assets/{id}`. Old saves (`mediaHome: 'global'`) also read `assets/{id}` for misses: a ready global doc is a hit (nothing written), otherwise a new per-adventure doc is created |
+| `functions/src/images/job.ts` `runAssetJob` (claim, generate, upload, complete; `requeueWaitingChildren`) | `assets/{id}`; files `assets/{id}.webp`, `-thumb.webp`, `asset-sources/{id}` | `runAssetJob(adventureId, assetId)`: claim checks the adventure is live and gets the owner uid for the paths; parent looked up in the adventure, then (old saves) globally with source `asset-sources/{id}`; completion re-checks the adventure and deletes its own uploads if the save was deleted meanwhile |
+| `functions/src/images/trigger.ts` `generateAsset` | `assets/{assetId}` | `adventures/{adventureId}/assets/{assetId}` |
+| `functions/src/images/storage.ts` `assetPaths`, `AssetFileStore` | global paths | `assetPaths.main/thumb/source({uid, adventureId}, id)`, `legacySource(id)`; new `remove`, `removePrefix` (paged, 200 per page, refuses prefixes shallower than 3 segments) |
+| `functions/src/callables/assets.ts` `retryAsset` | `{assetId}`; any player could re-queue any asset | `{adventureId, assetId}`; owner only; walks the waiting chain in the adventure; a non-ready global doc of an old save is copied into the adventure (charged one picture) and queued there |
+| `functions/src/tts/clip.ts` (`speakLine`) | `ttsClips/{hash}`, `assets/tts/{hash}.mp3` | `adventures/{adv}/ttsClips/{hash}`, `media/{uid}/{adv}/voice/{hash}.mp3`; old saves hit a ready global clip; a clip finished after the save was deleted is removed |
+| `functions/src/music/prepare.ts` `planThemes`, `job.ts` `runThemeJob`, `trigger.ts` `generateTheme`, `prompt.ts` `themePaths` | `themes/{id}`, `assets/themes/{id}.mp3`, trigger on `themes/{themeId}` | `adventures/{adv}/themes/{id}`, `media/{uid}/{adv}/themes/{id}.mp3`, trigger on `adventures/{adventureId}/themes/{themeId}`; old saves reuse a ready global theme |
+| `functions/src/callables/crafting.ts`, `turns.ts` (`recipeLookup`, craft_item in a turn) | `recipes/{pairKey}` shared by everyone | read and write `adventures/{adv}/recipes/{pairKey}`; old saves fall back to reading `recipes/{pairKey}`; `uses` counted only on the adventure's own copy |
+| `functions/src/callables/adventures.ts` `deleteAdventure` | deleted rooms/characters/turns/storybook, never media | `deleteAdventureFully`: (1) transaction marks `deletingAtMs` and clears the lock, (2) `recursiveDelete` of every known and every listed subcollection, (3) `removePrefix('media/{uid}/{adv}/')`, (4) delete the adventure doc. Each step idempotent; a failure leaves the save marked (closed for turns, retries, storybook, jobs) and calling delete again finishes it. Never touches global media |
+| `functions/src/game/store.ts` | `refs` for the global caches | `refs.asset/assets/theme/ttsClip/recipe(adventureId, …)`; `legacyRefs` (read-only); `readsLegacyMedia(adv)`; `liveAdventureOwner`; `ownedAdventure` refuses a save being deleted |
+| References inside game state (unchanged): `room.background.variants[o].assetId` and `.scars[].assetId`, `character.sprite.assetId` and `.variants[].assetId`, `item.sprite.assetId` (hotbar, ground, inventories), `adventure.thumbnailAssetId`, `character.themeId`/`themeSongUrl`, `AssetDoc.parentId`, the storybook's picture ids | ids pointing into the global collections | the same ids, resolved inside the adventure (old saves: inside the adventure, else globally) |
+| Client `src/hooks/useAsset.ts`, `useThemes.ts` | listened to `assets/{id}`, `themes/{id}` | listen to `adventures/{adv}/assets|themes/{id}` of the adventure in scope (`MediaScope`, provided by GameScreen, StorybookScreen and each save card); when that doc does not exist, also `assets|themes/{id}` (old saves), and the adventure's own doc wins once it exists (`src/hooks/mediaDoc.ts`). Caches keyed by adventure and id |
+| Client `Scene.tsx` retry | `retryAsset({assetId})` | `retryAsset({adventureId, assetId})` |
+| `firestore.rules` | `assets`, `recipes`, `themes` readable by any player; `ttsClips` server-only | adventure media readable by the owner only (the existing adventure-subcollection rule); the global collections stay readable by players, read-only (old saves) |
+| `storage.rules` | `assets/**` public read | `media/{uid}/{adventureId}/{kind}/{file}`: read only by `uid`, never `sources/`; no client writes anywhere; legacy `assets/**` stays public-read (old saves' download URLs) |
+
+`AdventureSchema` gained `mediaHome: 'global' | 'adventure'` (default `'global'`, so every save without the field is
+an old save; `createAdventure` writes `'adventure'`) and `artStyleId`. `AdventureDoc` gained `deletingAtMs`. The saves
+list hides a save that is being deleted. Who pays (for M18): every media document sits under an adventure whose
+`ownerUid` is also the first segment of its Storage path; jobs take the uid from the adventure, and `retryAsset` and
+`speakLine` are owner-only, so "who pays" is always "the adventure's owner".
+
+Cleanup of legacy global media: `scripts/legacy-media.mjs` (`npm run legacy-media -- --project <id> [--bucket <b>]
+[--apply]`), dry run by default, in the style of `scripts/allowlist.mjs`. Keeps every global picture any document under
+any adventure mentions (and its parent chain), every mentioned theme, and all global voice clips and recipes while any
+old save remains; deletes the rest and stray files under `assets/` and `asset-sources/`. Never run against live by the
+build agent; tested against the emulators only.
+
+**B. Art style.** `shared/src/artStyles.ts` `ART_STYLES` (10 styles, technique and look only), `ArtStyleIdSchema`,
+`adventureArtStyle(presetLine, id)`. `CreateAdventureRequest.artStyle` is optional and validated against the list
+(`invalid-argument` otherwise). `createAdventure` stores `artStyleId` and the style's prompt sentence as the adventure's
+`artStyle` (the field every picture prompt and key already uses), so it reaches backgrounds, sprites, icons and, through
+`chosenStyleLine` in `functions/src/images/prompts.ts`, the scar and look edit prompts; the storybook reuses the
+adventure's own pictures. "Default" sends nothing: `artStyleId: null`, the preset line, prompts byte-for-byte as before
+(pinned by `functions/src/images/artStyle.test.ts`: a SHA-256 over 40 prompts of the four presets computed on the M16
+code at 18158b7). Old saves keep their stored `artStyle`. UI: a native `<select>` on the new-adventure screen, "Default
+(suits the setting)" first, with a one-line hint.
+
+**C. No preset enemies or traders.** `ENGINE_FOES` and `ENGINE_TRADERS` are gone. `startTurn` now returns
+`castWanted` when an overdue fight needs someone new (nobody hostile here) or the trader is overdue; the pipeline
+(`runStoryTurn`) then makes one dedicated call (`functions/src/game/cast.ts` `writeOwedCast`; tags `cast-foe` /
+`cast-trader`; flat JSON schema; zod plus `normalizeToolArgs`, then `spawn_character` validation; a name already in the
+story is refused; one retry with the reason; at most `CAST_CALL_TIMEOUT_MS` = 25 s for both attempts, taken from the
+turn's model budget before the orchestrator) and re-runs `startTurn` on the same world with `EngineOptions.cast`. No
+usable answer: nothing is staged, the debt stays owed, the turn plays on. A foe is clamped to the act budget like any
+spawned character and then to the old owed-fight ceiling (`capFoeStats`, keeps "stays winnable"); a trader gets fixed
+modest stats and trust 10, its wares are clamped by `spawn_character` like any inventory. All M13 safeguards are
+unchanged and are checked before the call is asked for (no call while hurt, on the last life, past `softTurnLimit`, or
+where a quest-needed hostile stands). One call per turn at most (trader first, as before). The demo storyteller answers
+both tags (`demoFoe`, `demoTrader`: kind-based names, never reused, no "pedlar"); its own orchestrator merchant Pedlar
+Quill is unchanged (a storyteller wrote him).
+
+**Decisions / deviations:** see NOTES-FOR-USER "M17". In short: the old FOE_STATS ceiling still caps engine-staged foes
+after the act budget (the spec said "clamped like any spawned character"; this keeps M13's winnability guarantee);
+trader stats are fixed rather than proposed; the cleanup script keeps a global picture if any per-adventure document
+mentions the same content id (safe side); global voice clips and recipes cannot be matched to saves, so they are kept
+until no old save remains; new adventures never read the global media at all; retrying a never-finished global picture
+of an old save makes (and charges) a per-adventure copy.
+
+**Tests.** New: `functions/src/game/cast.test.ts` (7), `functions/src/images/artStyle.test.ts` (3),
+`functions/test/integration/mediaLifecycle.int.test.ts` (8: full delete, paged delete, delete retried after a failure,
+a picture finishing during the delete, old save reads and edits global pictures and deleting it keeps them, new adventure
+never reads global, the cleanup script dry-run/apply/repeat, its refusals), `tests/rules/rules.test.ts` "per-adventure
+media (M17)" (5), `useAsset.test.tsx` (+3), `NewGameScreen.test.tsx` (+1), art style in `adventure.int.test.ts` (+1).
+Updated for per-adventure media: images, combat, crafting, m8, m9, adventure integration tests (cross-adventure cache
+hits became "each adventure its own copy"), m13 engine tests (asked-for cast instead of stock characters),
+`prepare.test.ts`, `job.test.ts`, `sizeCap.test.ts`, `music.test.ts`, client tests (`MediaScope`, retry carries the
+adventure).
+
+**Counts (all run 2026-12-09 on this tree).** `npm run build` ok; `npm run lint` 0 warnings; `npm test`: client 497
+tests / 54 files (was 492 / 54), functions 274 / 30 (was 262 / 28); `test:rules` 26 (was 21); `test:integration`
+twice: 88 / 12 files both times (was 79 / 11); `test:e2e` twice: **69 passed, 5 skipped** both times (same as M16).
+
+**Not verified.** Whether `firebase deploy` changes the two triggers' document paths in place (fallback in NOTES);
+the cast call against the real model (prompt quality, JSON first time, its time); the cleanup script against a real
+project (emulators only, by design); the cost figures (estimates).

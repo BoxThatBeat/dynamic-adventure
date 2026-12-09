@@ -147,7 +147,7 @@ async function write(adventureId: string, uid: string, step: Extract<Claim, { ki
     const ref = refs.storybook(adventureId)
     const stored = await db().runTransaction(async (tx) => {
       const [advSnap, snap] = await Promise.all([tx.get(refs.adventure(adventureId)), tx.get(ref)])
-      if (!advSnap.exists) throw new HttpsError('not-found', 'That adventure does not exist.')
+      if (!advSnap.exists || advSnap.get('deletingAtMs')) throw new HttpsError('not-found', 'That adventure does not exist.')
       const current = snap.exists ? StorybookDocSchema.safeParse(snap.data()) : null
       // Someone who took over a stale claim finished first: theirs stands.
       if (current?.success && current.data.status === 'ready') return current.data

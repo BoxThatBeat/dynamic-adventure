@@ -27,7 +27,8 @@ function spawn(w: World, name: string, role: string, extra: Record<string, unkno
   return { world: r.world, id }
 }
 const spoke = (characterId: string): ResolvedEvent => ({ type: 'character_spoke', summary: 's', characterId, name: 'x', line: 'Hello!', emotion: null, to: 'player', toName: null }) as ResolvedEvent
-const themesOf = (docs: Map<string, Record<string, unknown>>) => [...docs.entries()].filter(([p]) => p.startsWith('themes/')).map(([, d]) => d as unknown as ThemeDoc)
+const ADV = 'adv-1'
+const themesOf = (docs: Map<string, Record<string, unknown>>) => [...docs.entries()].filter(([p]) => p.startsWith(`adventures/${ADV}/themes/`)).map(([, d]) => d as unknown as ThemeDoc)
 const settings = defaultSettings()
 
 describe('theme prompt (M14: a short sting built around the character)', () => {
@@ -206,7 +207,7 @@ describe('planThemes (M9 cache, caps and settings)', () => {
     const { world: w, id } = spawn(world(), 'Pedlar Quill', 'merchant')
     const { tx, writes } = fakeTx()
     const off = { ...settings, music: { ...settings.music, themes: false } }
-    const plan = await planThemes(tx, w, [spoke(id)], { uid: 'alice', settings: off, nowMs: NOW })
+    const plan = await planThemes(tx, ADV, w, [spoke(id)], { uid: 'alice', settings: off, nowMs: NOW })
     expect(plan.apply(w)).toBe(w)
     expect(writes).toEqual([])
   })
@@ -214,7 +215,7 @@ describe('planThemes (M9 cache, caps and settings)', () => {
   it('a qualifying character the player dealt with gets a pending theme, charged once', async () => {
     const { world: w, id } = spawn(world(), 'Pedlar Quill', 'merchant')
     const { tx, docs } = fakeTx()
-    const plan = await planThemes(tx, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })
+    const plan = await planThemes(tx, ADV, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })
     const next = plan.apply(w)
     const [theme] = themesOf(docs)
     expect(theme).toMatchObject({ status: 'pending', attempts: 0, style: PRESET_STYLES.fantasy.musicStyle })
@@ -230,11 +231,11 @@ describe('planThemes (M9 cache, caps and settings)', () => {
     const w: World = { ...base, characters: { ...base.characters, [id]: { ...base.characters[id]!, themeId: 'old-loop', themeSongUrl: 'https://x/old-30s.mp3' } } }
     // Present but not dealt with: nothing is read or paid for (the client simply never plays the old one).
     const quiet = fakeTx()
-    expect((await planThemes(quiet.tx, w, [], { uid: 'alice', settings, nowMs: NOW })).apply(w)).toBe(w)
+    expect((await planThemes(quiet.tx, ADV, w, [], { uid: 'alice', settings, nowMs: NOW })).apply(w)).toBe(w)
     expect(quiet.writes).toEqual([])
     // Dealt with: a new sting is requested and replaces the old reference.
     const { tx, docs } = fakeTx()
-    const next = (await planThemes(tx, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })).apply(w)
+    const next = (await planThemes(tx, ADV, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })).apply(w)
     const [theme] = themesOf(docs)
     expect(theme).toMatchObject({ status: 'pending', version: 2 })
     expect(next.characters[id]).toMatchObject({ themeId: theme!.id, themeSongUrl: null, themeVersion: 2 })
@@ -247,7 +248,7 @@ describe('planThemes (M9 cache, caps and settings)', () => {
     const quiet = spawn(w, 'Oswin', 'npc')
     w = quiet.world
     const { tx, writes } = fakeTx()
-    const plan = await planThemes(tx, w, [spoke(rat.id)], { uid: 'alice', settings, nowMs: NOW })
+    const plan = await planThemes(tx, ADV, w, [spoke(rat.id)], { uid: 'alice', settings, nowMs: NOW })
     expect(plan.apply(w)).toBe(w)
     expect(writes).toEqual([])
   })
@@ -256,19 +257,35 @@ describe('planThemes (M9 cache, caps and settings)', () => {
     const { world: w, id } = spawn(world(), 'Pedlar Quill', 'merchant')
     const themeId = themeIdFor(buildThemePrompt(w.characters[id]!, 'fantasy'))
     const ready = { id: themeId, status: 'ready', prompt: 'p', style: 's', model: 'm', version: 1, file: { path: 'assets/themes/x.mp3', url: 'https://x/t.mp3', bytes: 10, durationMs: 30000, mimeType: 'audio/mpeg' }, attempts: 1, error: null, claim: null, createdAtMs: 1, updatedAtMs: 1 }
-    const { tx, docs, writes } = fakeTx({ [`themes/${themeId}`]: ready })
-    const next = (await planThemes(tx, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })).apply(w)
+    const { tx, docs, writes } = fakeTx({ [`adventures/${ADV}/themes/${themeId}`]: ready })
+    const next = (await planThemes(tx, ADV, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })).apply(w)
     expect(next.characters[id]).toMatchObject({ themeId, themeSongUrl: 'https://x/t.mp3' })
     expect(next.adventure.themesRequested).toBe(0)
-    expect(writes.filter((x) => x.path.startsWith('themes/'))).toEqual([])
+    expect(writes.filter((x) => x.path.includes('themes/'))).toEqual([])
     expect(docs.get('users/alice')).toBeUndefined()
+  })
+
+  it('M17: a ready theme in the old global cache is used by an old save only (read-only); a new adventure makes its own', async () => {
+    const { world: base, id } = spawn(world(), 'Pedlar Quill', 'merchant')
+    const themeId = themeIdFor(buildThemePrompt(base.characters[id]!, 'fantasy'))
+    const ready = { id: themeId, status: 'ready', prompt: 'p', style: 's', model: 'm', version: 2, file: { path: `assets/themes/${themeId}.mp3`, url: 'https://x/old.mp3', bytes: 10, durationMs: 3000, mimeType: 'audio/mpeg' }, attempts: 1, error: null, claim: null, createdAtMs: 1, updatedAtMs: 1 }
+    const old: World = { ...base, adventure: { ...base.adventure, mediaHome: 'global' } }
+    const a = fakeTx({ [`themes/${themeId}`]: ready })
+    const next = (await planThemes(a.tx, ADV, old, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })).apply(old)
+    expect(next.characters[id]).toMatchObject({ themeId, themeSongUrl: 'https://x/old.mp3' })
+    expect(a.writes.filter((x) => x.path.includes('themes/'))).toEqual([])
+    const fresh: World = { ...base, adventure: { ...base.adventure, mediaHome: 'adventure' } }
+    const b = fakeTx({ [`themes/${themeId}`]: ready })
+    const made = (await planThemes(b.tx, ADV, fresh, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })).apply(fresh)
+    expect(made.characters[id]).toMatchObject({ themeId, themeSongUrl: null })
+    expect(b.docs.get(`adventures/${ADV}/themes/${themeId}`)).toMatchObject({ status: 'pending' })
   })
 
   it('per-adventure cap: past MAX_THEMES_PER_ADVENTURE new themes, nothing is requested', async () => {
     const { world: base, id } = spawn(world(), 'Pedlar Quill', 'merchant')
     const w = { ...base, adventure: { ...base.adventure, themesRequested: MAX_THEMES_PER_ADVENTURE } }
     const { tx, writes } = fakeTx()
-    const plan = await planThemes(tx, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })
+    const plan = await planThemes(tx, ADV, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })
     expect(plan.apply(w).characters[id]!.themeId).toBeNull()
     expect(plan.capped).toHaveLength(1)
     expect(writes).toEqual([])
@@ -277,7 +294,7 @@ describe('planThemes (M9 cache, caps and settings)', () => {
   it('per-player daily cap: past DAILY_MUSIC_LIMIT nothing is requested', async () => {
     const { world: w, id } = spawn(world(), 'Pedlar Quill', 'merchant')
     const { tx, writes } = fakeTx({ 'users/alice': { quota: { music: { day: utcDay(NOW), count: DAILY_MUSIC_LIMIT } } } })
-    const plan = await planThemes(tx, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })
+    const plan = await planThemes(tx, ADV, w, [spoke(id)], { uid: 'alice', settings, nowMs: NOW })
     expect(plan.apply(w).characters[id]!.themeId).toBeNull()
     expect(writes).toEqual([])
   })
@@ -286,13 +303,13 @@ describe('planThemes (M9 cache, caps and settings)', () => {
     const { world: base, id } = spawn(world(), 'Pedlar Quill', 'merchant')
     const w: World = { ...base, characters: { ...base.characters, [id]: { ...base.characters[id]!, themeId: 't-ready', themeVersion: 2 } } }
     const ready = { id: 't-ready', status: 'ready', prompt: 'p', style: 's', model: 'm', version: 1, file: { path: 'p', url: 'https://x/r.mp3', bytes: 1, durationMs: 1, mimeType: 'audio/mpeg' }, attempts: 1, error: null, claim: null, createdAtMs: 1, updatedAtMs: 1 }
-    const a = fakeTx({ 'themes/t-ready': ready })
-    expect((await planThemes(a.tx, w, [], { uid: 'alice', settings, nowMs: NOW })).apply(w).characters[id]!.themeSongUrl).toBe('https://x/r.mp3')
+    const a = fakeTx({ [`adventures/${ADV}/themes/t-ready`]: ready })
+    expect((await planThemes(a.tx, ADV, w, [], { uid: 'alice', settings, nowMs: NOW })).apply(w).characters[id]!.themeSongUrl).toBe('https://x/r.mp3')
 
     const failed = { ...ready, status: 'failed', file: null, attempts: 1, error: 'boom' }
-    const b = fakeTx({ 'themes/t-ready': failed })
-    await (await planThemes(b.tx, w, [], { uid: 'alice', settings, nowMs: NOW })).apply(w)
-    expect(b.docs.get('themes/t-ready')).toMatchObject({ status: 'pending', error: null })
+    const b = fakeTx({ [`adventures/${ADV}/themes/t-ready`]: failed })
+    await (await planThemes(b.tx, ADV, w, [], { uid: 'alice', settings, nowMs: NOW })).apply(w)
+    expect(b.docs.get(`adventures/${ADV}/themes/t-ready`)).toMatchObject({ status: 'pending', error: null })
     expect(b.docs.get('users/alice')).toMatchObject({ quota: { music: { count: 1 } } })
 
     const exhausted = { ...failed, attempts: MAX_THEME_ATTEMPTS, updatedAtMs: NOW - 1000 }

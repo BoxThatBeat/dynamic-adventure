@@ -1,5 +1,6 @@
 import { HOTBAR_SIZE, type ClientPlayerAction, type EventOf, type Item } from '@adventure/shared'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render as rtlRender, screen } from '@testing-library/react'
+import type { ReactElement, ReactNode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +18,9 @@ const { ItemIcon } = await import('./ItemIcon')
 const { DiceResults } = await import('../game/DiceResults')
 const { TurnInput } = await import('../game/TurnInput')
 const { resetAssetCache } = await import('../../hooks/useAsset')
+const { MediaScope } = await import('../../hooks/mediaScope')
+/** M17: pictures are read for the adventure in scope. */
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: ({ children }: { children: ReactNode }) => <MediaScope adventureId="adv-1">{children}</MediaScope> })
 
 function item(id: string, name: string, over: Partial<Item> = {}): Item {
   return {

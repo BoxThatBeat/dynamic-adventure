@@ -138,7 +138,8 @@ test.describe('settings', () => {
     // Room changes off: the scar is told in text and the room is not redrawn.
     const room = await game.backgroundSrc()
     const pictureRequests: string[] = []
-    page.on('request', (r) => /assets%2F(?!themes|tts)/.test(r.url()) && pictureRequests.push(r.url()))
+    // Picture files: media/{uid}/{adventure}/images/… (M17; before, assets/…).
+    page.on('request', (r) => /%2Fimages%2F|assets%2F(?!themes|tts)/.test(r.url()) && pictureRequests.push(r.url()))
     const burnt = await game.turn('burn the old notice board')
     await expect(burnt).toContainText(/scorched/i)
     // Character changes off: the traveller's armour is told, not drawn.

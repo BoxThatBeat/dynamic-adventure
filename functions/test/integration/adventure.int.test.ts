@@ -5,19 +5,24 @@ import {
   PLAYER_NAMES,
   RoomSchema,
   TurnRecordSchema,
+  artStyleById,
   type AdventureDoc,
   type Orientation,
 } from '@adventure/shared'
 import type { CallableRequest } from 'firebase-functions/v2/https'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createAdventure, deleteAdventure, renameAdventure } from '../../src/callables/adventures'
+import { PRESET_STYLES } from '../../src/game/prompts'
 import { ensureOrientation, playerAction, takeTurn } from '../../src/callables/turns'
 import { DAILY_TURN_LIMIT } from '../../src/config/limits'
 import { db } from '../../src/firebase'
 import { demoSetup, demoTextHandler } from '../../src/game/demoStoryteller'
 import { utcDay } from '../../src/game/quota'
 import { MockGemini, setGeminiProvider, type TextRequest } from '../../src/gemini'
+import { runAssetJob } from '../../src/images/job'
+import { memoryAssetStore } from '../../src/images/storage'
 import { callableRequest } from '../request'
+import { adventureAssets } from './media'
 
 /**
  * Plays adventures through the real callables (in-process) against the Firestore emulator,
@@ -262,8 +267,32 @@ describe('owner checks', () => {
   })
 })
 
+describe('art style (M17)', () => {
+  it('a chosen style is validated, stored on the adventure and drawn into every picture prompt; Default stores none', async () => {
+    mock.setTextHandler(demoTextHandler)
+    const styled = await call.create('arty', { artStyle: 'woodcut' })
+    const adv = await adventure(styled.adventureId)
+    expect(adv).toMatchObject({ artStyleId: 'woodcut', artStyle: artStyleById('woodcut')!.prompt, mediaHome: 'adventure' })
+    const styles = (await db().collection(`adventures/${styled.adventureId}/assets`).get()).docs.map((d) => String(d.get('artStyle')))
+    expect(styles.length).toBeGreaterThan(0)
+    expect(new Set(styles)).toEqual(new Set([artStyleById('woodcut')!.prompt.toLowerCase()])) // normalised, like every key part
+    const before = mock.calls.image.length
+    const store = memoryAssetStore()
+    for (const a of await adventureAssets(styled.adventureId)) await runAssetJob(styled.adventureId, a.id, { gemini: mock, store, now: Date.now })
+    const drawn = mock.calls.image.slice(before)
+    expect(drawn.length).toBe(styles.length)
+    for (const c of drawn) expect(c.prompt.toLowerCase()).toContain('woodcut relief print')
+
+    const plain = await call.create('arty')
+    expect(await adventure(plain.adventureId)).toMatchObject({ artStyleId: null, artStyle: PRESET_STYLES.fantasy.artStyle })
+
+    await expect(call.create('arty', { artStyle: 'by-a-famous-painter' })).rejects.toMatchObject({ code: 'invalid-argument' })
+    await expect(call.create('arty', { artStyle: 42 })).rejects.toMatchObject({ code: 'invalid-argument' })
+  })
+})
+
 describe('save slots', () => {
-  it(`rejects a ${MAX_SAVES + 1}th adventure; delete frees a slot and removes subcollections but keeps shared caches`, async () => {
+  it(`rejects a ${MAX_SAVES + 1}th adventure; delete frees a slot and removes subcollections but never the legacy global media`, async () => {
     mock.setTextHandler(demoTextHandler)
     const ids: string[] = []
     for (let i = 0; i < MAX_SAVES; i++) ids.push((await call.create('bob')).adventureId)
@@ -272,18 +301,23 @@ describe('save slots', () => {
     await expect(call.create('bob')).rejects.toMatchObject({ code: 'failed-precondition', details: { reason: 'saves_full' } })
     expect(mock.calls.text.length).toBe(llmCalls) // rejected before any LLM call
 
-    // Give one save some subcollection content, plus shared cache docs that must survive.
+    // Give one save some subcollection content, plus legacy global media docs that must survive.
     const victim = ids[0]!
     await call.turn('bob', victim, 'hello')
     expect(await sub(victim, 'characters')).toHaveLength(1)
+    expect((await db().collection(`adventures/${victim}/assets`).get()).size).toBeGreaterThan(0)
     await db().doc('assets/shared-hash').set({ status: 'ready' })
     await db().doc('recipes/a__b').set({ result: 'c' })
 
     await expect(call.remove('bob', victim)).resolves.toEqual({ ok: true })
     expect((await db().doc(`adventures/${victim}`).get()).exists).toBe(false)
-    for (const name of ['rooms', 'characters', 'turns'] as const) expect(await sub(victim, name)).toHaveLength(0)
+    for (const name of ['rooms', 'characters', 'turns', 'assets', 'themes', 'ttsClips', 'recipes', 'storybook'] as const) {
+      expect({ name, size: (await db().collection(`adventures/${victim}/${name}`).get()).size }).toEqual({ name, size: 0 })
+    }
     expect((await db().doc('assets/shared-hash').get()).exists).toBe(true)
     expect((await db().doc('recipes/a__b').get()).exists).toBe(true)
+    // Deleting again (a retried call) is fine.
+    await expect(call.remove('bob', victim)).resolves.toEqual({ ok: true })
     expect(await savesOf('bob')).toBe(MAX_SAVES - 1)
 
     // Two concurrent creates for the last slot: exactly one wins (transaction re-checks).

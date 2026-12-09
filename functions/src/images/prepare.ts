@@ -2,7 +2,7 @@ import { AssetDocSchema, assetIdAt, withAssetId, type AssetDoc, type ImageReques
 import type { DocumentSnapshot, Transaction } from 'firebase-admin/firestore'
 import { ASSET_PIPELINE_VERSION } from '../config/limits'
 import { allocateImages } from '../game/quota'
-import { refs } from '../game/store'
+import { legacyRefs, readsLegacyMedia, refs } from '../game/store'
 import { assetHash, assetKeyFor, type AssetKey } from './hash'
 import { retryDecision, revivePatch } from './lifecycle'
 
@@ -85,21 +85,26 @@ export function planImageRequests(world: World, requests: readonly ImageRequest[
 }
 
 /**
- * ================= M3: image requests → global asset cache =================
+ * ================= M3: image requests → the adventure's picture cache (M17) =================
  *
  * Called inside every persisting transaction (createAdventure, takeTurn, playerAction,
- * ensureOrientation, and later milestones) after the caller's reads and before any write.
+ * ensureOrientation, craftItems) after the caller's reads and before any write.
  * For each engine ImageRequest:
  *   1. hash (kind, normalised prompt, art style, aspect, transparency, parent asset id) and write
- *      the id into the world (`withAssetId`), so the client can listen to `assets/{id}` at once;
- *   2. read `assets/{id}`: an existing doc is a cache hit (no generation, no charge) unless it is
- *      `deferred`, or `failed`/abandoned and retryable, in which case it is re-queued;
- *   3. new docs are created `pending` (the onDocumentWritten trigger generates them) while the
- *      player's daily image limit allows, otherwise `deferred` (placeholder + message in the UI).
+ *      the id into the world (`withAssetId`), so the client can listen to
+ *      `adventures/{adventureId}/assets/{id}` at once;
+ *   2. read that doc: an existing one is a hit (no generation, no charge) unless it is `deferred`,
+ *      or `failed`/abandoned and retryable, in which case it is re-queued. Hits happen only within
+ *      this adventure (M17: nothing is shared between adventures any more). An adventure from
+ *      before M17 (`mediaHome: 'global'`) also counts a *ready* picture in the old global cache as
+ *      a hit: it is read, never written (the client falls back to it the same way);
+ *   3. new docs are created under the adventure, `pending` (the onDocumentWritten trigger
+ *      generates them) while the player's daily image limit allows, otherwise `deferred`.
  * Callers diff the returned world against the loaded one, so every touched doc gets written.
  */
 export async function prepareImageRequests(
   tx: Transaction,
+  adventureId: string,
   world: World,
   requests: readonly ImageRequest[],
   options: PrepareOptions = {},
@@ -112,7 +117,11 @@ export async function prepareImageRequests(
   const nowMs = options.nowMs ?? Date.now()
   const uid = options.uid ?? world.adventure.ownerUid
   // ---- reads (all before any write)
-  const snaps: DocumentSnapshot[] = await tx.getAll(...unique.map((p) => refs.asset(p.id)))
+  const snaps: DocumentSnapshot[] = await tx.getAll(...unique.map((p) => refs.asset(adventureId, p.id)))
+  const legacy = readsLegacyMedia(world.adventure)
+  const missing = unique.filter((_, i) => !snaps[i]!.exists)
+  const legacySnaps = legacy && missing.length ? await tx.getAll(...missing.map((p) => legacyRefs.asset(p.id))) : []
+  const legacyReady = new Set(missing.filter((_, i) => legacySnaps[i]?.exists && legacySnaps[i]!.get('status') === 'ready').map((p) => p.id))
   const user = await tx.get(refs.user(uid))
 
   // ---- decide
@@ -120,7 +129,10 @@ export async function prepareImageRequests(
   const misses: Miss[] = []
   unique.forEach((plan, i) => {
     const snap = snaps[i]!
-    if (!snap.exists) return misses.push({ plan, existing: null })
+    if (!snap.exists) {
+      if (legacyReady.has(plan.id)) return result.hits.push(plan.id)
+      return misses.push({ plan, existing: null })
+    }
     const parsed = AssetDocSchema.safeParse(snap.data())
     if (!parsed.success) {
       console.error('unreadable asset doc; leaving it alone', plan.id, parsed.error.issues.slice(0, 3))
@@ -135,7 +147,7 @@ export async function prepareImageRequests(
   // ---- writes
   misses.forEach(({ plan, existing }, i) => {
     const allowed = i < granted
-    const ref = refs.asset(plan.id)
+    const ref = refs.asset(adventureId, plan.id)
     if (allowed) {
       if (existing) tx.update(ref, revivePatch(existing, nowMs))
       else tx.set(ref, newAssetDoc(plan.id, plan, 'pending', nowMs))
@@ -149,4 +161,24 @@ export async function prepareImageRequests(
   })
   if (quota) tx.set(refs.user(uid), { quota: { images: quota } }, { merge: true })
   return result
+}
+
+/**
+ * M17: a picture of an old save that exists only in the global cache and is not ready there (it was
+ * pending, failed or deferred when the cache stopped being written) is "adopted": a fresh copy of
+ * its doc is made under the adventure, so it can be generated there. The client prefers the
+ * adventure's copy over the global one. Pure.
+ */
+export function adoptedAssetDoc(legacy: AssetDoc, status: 'pending' | 'deferred', nowMs: number): AssetDoc {
+  return AssetDocSchema.parse({
+    ...legacy,
+    status,
+    file: null,
+    thumb: null,
+    attempts: 0,
+    error: null,
+    claim: null,
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
+  } satisfies AssetDoc)
 }

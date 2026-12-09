@@ -37,8 +37,10 @@ export function useSaves(uid: string): SavesState {
         const saves: SaveSummary[] = []
         for (const d of snap.docs) {
           const parsed = AdventureDocSchema.safeParse(d.data())
-          if (parsed.success) saves.push({ id: d.id, adventure: parsed.data })
-          else console.warn('unreadable save', d.id, parsed.error.issues.slice(0, 3))
+          // M17: a save being deleted is already gone for the player.
+          if (parsed.success) {
+            if (!parsed.data.deletingAtMs) saves.push({ id: d.id, adventure: parsed.data })
+          } else console.warn('unreadable save', d.id, parsed.error.issues.slice(0, 3))
         }
         saves.sort((a, b) => b.adventure.updatedAtMs - a.adventure.updatedAtMs)
         setState({ saves, loading: false, error: null })

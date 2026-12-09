@@ -3,8 +3,6 @@ import {
   AdventureSchema,
   DEBT,
   ENCOUNTERS,
-  ENGINE_FOES,
-  ENGINE_TRADERS,
   ACT_BUDGETS,
   HOTSPOT_BANDS,
   HOTSPOT_GAP,
@@ -29,6 +27,7 @@ import {
   storyDebts,
   traderDebt,
   type Act,
+  type OwedCast,
   type Rect,
   type World,
 } from '../index'
@@ -45,6 +44,37 @@ const advance = { name: 'advance_act', args: { reason: 'onward' } }
 const fought = (w: World, n = ENCOUNTERS.dueTurns[w.adventure.act as Act].length) =>
   patch(w, (x) => void (x.adventure.encounters = Array.from({ length: n }, () => ({ turn: 1, act: x.adventure.act, by: 'story' as const }))))
 const MERCHANT = { name: 'Old Peddler', role: 'merchant', hostile: false, species: 'human', personality: 'shrewd', goal: 'sell' }
+/** M17: what the storyteller's dedicated call writes for an overdue fight / trader (already validated). */
+const FOE: NonNullable<OwedCast['foe']> = {
+  name: 'Mire Stalker',
+  description: 'A long-limbed thing of reeds and mud that rises from the ditch.',
+  spritePrompt: 'a long-limbed creature of reeds and mud, dripping, full figure',
+  role: 'enemy',
+  hostile: true,
+  species: 'bog spirit',
+  personality: 'patient, cruel',
+  goal: 'drag trespassers into the mire',
+  voiceStyle: 'wet gurgling whisper',
+  // Far beyond an owed fight: the engine caps it.
+  stats: { maxHp: 99, might: 9, agility: 9, wits: 9, armor: 9, damage: { count: 4, sides: 12, bonus: 5 } },
+}
+const TRADER_CAST: NonNullable<OwedCast['trader']> = {
+  name: 'Hesper the Ferrywife',
+  description: 'A ferrywoman who trades from the deck of her flat-bottomed boat.',
+  spritePrompt: 'a weathered ferrywoman with a long pole and a satchel of goods, full figure',
+  role: 'merchant',
+  hostile: false,
+  species: 'human',
+  personality: 'dry, fair',
+  goal: 'trade for a fair price',
+  voiceStyle: 'low steady woman',
+  stats: { maxHp: 30, might: 5, agility: 0, wits: 0, armor: 0, damage: { count: 3, sides: 12 } },
+  inventory: [
+    { name: 'Reed Salve', description: 'Cools burns and cuts.', class: 'consumable', tags: ['healing'], spritePrompt: 'a small pot of green reed salve', heal: 99, singleUse: true, value: 6 },
+    { name: 'River Lantern', description: 'Burns on fish oil.', class: 'tool', tags: ['light_source'], spritePrompt: 'a small tin lantern', value: 999 },
+    { name: 'Boathook', description: 'Long and barbed.', class: 'weapon', tags: ['sharp', 'metal'], spritePrompt: 'an iron boathook', damage: { count: 4, sides: 12 }, attackBonus: 9, value: 14 },
+  ],
+}
 
 describe('places per act gate advance_act', () => {
   it('needs ROOMS.minPerAct new places in acts 1 and 2, none in act 3', () => {
@@ -117,35 +147,58 @@ describe('fights are owed per act (encounter debts)', () => {
     expect(encounterDebt(r.world.adventure)).toMatchObject({ index: 1 })
   })
 
-  it('overdue: the engine stages an ambush with an act-sized foe, and records it', () => {
+  it('M17: overdue with nobody hostile here, the engine asks for a foe and stages nothing until the storyteller wrote one', () => {
     const due = ENCOUNTERS.dueTurns[1][0]! + DEBT.graceTurns
-    expect(startTurn(at(newWorld(), { turn: due - 2 }), OPTS).events.some((e) => e.type === 'story_placed')).toBe(false)
-    const r = startTurn(at(newWorld(), { turn: due - 1 }), OPTS)
-    const placed = eventOf(r.events, 'story_placed')
-    const foe = r.world.characters[placed.characterId!]!
-    expect(placed).toMatchObject({ what: 'encounter', summary: `${ENGINE_FOES.fantasy.ambush.name} attacks without warning!` })
-    expect(foe).toMatchObject({ name: ENGINE_FOES.fantasy.ambush.name, hostile: true, role: 'enemy', stats: { maxHp: encounterFoeStats(1).maxHp } })
-    expect(r.world.adventure.combat?.enemyIds).toEqual([foe.id])
-    expect(r.world.adventure.encounters).toEqual([{ turn: due, act: 1, by: 'engine' }])
-    // Bookkeeping, not the storyteller's call.
-    expect(r.outcomes[0]!.status).toBe('accepted')
+    expect(startTurn(at(newWorld(), { turn: due - 2 }), OPTS).castWanted).toBeNull()
+    const world = at(newWorld(), { turn: due - 1 })
+    const asked = startTurn(world, OPTS)
+    expect(asked.castWanted).toEqual({ kind: 'foe', encounter: 'ambush', act: 1, roomId: world.adventure.currentRoomId, index: 0, of: ENCOUNTERS.dueTurns[1].length })
+    expect(eventsOf(asked.events, 'story_placed')).toEqual([])
+    expect(eventsOf(asked.events, 'character_spawned')).toEqual([]) // never a stock foe
+    expect(asked.world.adventure.combat).toBeNull()
+    expect(encounterDebt(asked.world.adventure)).toMatchObject({ index: 0 }) // still owed
   })
 
-  it('a threat already present is the one who attacks', () => {
+  it('M17: with the storyteller\'s foe, the engine stages it, capped to the owed-fight size, and records the fight', () => {
+    const due = ENCOUNTERS.dueTurns[1][0]! + DEBT.graceTurns
+    const r = startTurn(at(newWorld(), { turn: due - 1 }), { ...OPTS, cast: { foe: FOE } })
+    expect(r.castWanted).toBeNull()
+    const placed = eventOf(r.events, 'story_placed')
+    const foe = r.world.characters[placed.characterId!]!
+    expect(placed).toMatchObject({ what: 'encounter', summary: 'Mire Stalker attacks without warning!' })
+    const cap = encounterFoeStats(1)
+    expect(foe).toMatchObject({ name: 'Mire Stalker', hostile: true, role: 'enemy', attributes: { goal: FOE.goal, species: 'bog spirit' } })
+    expect(foe.stats).toMatchObject({ maxHp: cap.maxHp, hp: cap.maxHp, might: cap.might, armor: cap.armor, damage: { count: 1, sides: 4, bonus: 0 } })
+    expect(r.world.adventure.combat?.enemyIds).toEqual([foe.id])
+    expect(r.world.adventure.encounters).toEqual([{ turn: due, act: 1, by: 'engine' }])
+    expect(eventsOf(r.events, 'image_requested').some((e) => e.request.kind === 'sprite' && e.request.prompt === FOE.spritePrompt)).toBe(true)
+    // Bookkeeping, not the storyteller's call.
+    expect(r.outcomes[0]!.status).toBe('accepted')
+    // A weaker proposal stays weaker.
+    const weak = startTurn(at(newWorld(), { turn: due - 1 }), { ...OPTS, cast: { foe: { ...FOE, stats: { maxHp: 2, might: -1, agility: 0, wits: 0, armor: 0, damage: { count: 1, sides: 2 } } } } })
+    expect(weak.world.characters[eventOf(weak.events, 'story_placed').characterId!]!.stats).toMatchObject({ maxHp: 2, might: -1, damage: { sides: 2 } })
+  })
+
+  it('a threat already present is the one who attacks (no storyteller call needed)', () => {
     const { world, id } = spawn(newWorld())
     const r = startTurn(at(world, { turn: ENCOUNTERS.dueTurns[1][0]! + DEBT.graceTurns - 1 }), OPTS)
     expect(eventOf(r.events, 'story_placed')).toMatchObject({ what: 'encounter', characterId: id })
     expect(eventsOf(r.events, 'character_spawned')).toEqual([])
+    expect(r.castWanted).toBeNull()
   })
 
   it('waits while the player is hurt or on their last life, or where a hostile character a quest needs stands', () => {
     const turn = ENCOUNTERS.dueTurns[1][0]! + DEBT.graceTurns - 1
     const hurt = patch(newWorld(), (x) => void (x.adventure.player.stats.hp = Math.floor(x.adventure.player.stats.maxHp / 2) - 1))
-    const r = startTurn(at(hurt, { turn }), OPTS)
+    const r = startTurn(at(hurt, { turn }), { ...OPTS, cast: { foe: FOE } })
     expect(r.world.adventure.combat).toBeNull()
+    expect(r.castWanted).toBeNull() // and no storyteller call is asked for
     expect(encounterDebt(r.world.adventure)).toMatchObject({ index: 0 })
     const lastLife = patch(newWorld(), (x) => void (x.adventure.player.deaths = MAX_DEATHS - 1))
-    expect(startTurn(at(lastLife, { turn }), OPTS).world.adventure.combat).toBeNull()
+    expect(startTurn(at(lastLife, { turn }), { ...OPTS, cast: { foe: FOE } }).world.adventure.combat).toBeNull()
+    expect(startTurn(at(lastLife, { turn }), OPTS).castWanted).toBeNull()
+    const late = at(newWorld(), { turn: PACING.softTurnLimit, actStartedTurn: PACING.softTurnLimit - turn })
+    expect(startTurn(late, OPTS).castWanted).toBeNull()
 
     // A side quest needs the (hostile) ferryman won over: no engine fight here, it would pull him in.
     const { world, id } = spawn(newWorld(), { name: 'Grim Ferryman' })
@@ -153,8 +206,9 @@ describe('fights are owed per act (encounter debts)', () => {
       name: 'propose_objective',
       args: { title: 'Win the ferryman over', description: 'Earn the ferryman’s trust.', steps: [{ type: 'trust_at_least', character: id, level: 'friendly' }] },
     }).world
-    const q = startTurn(at(quest, { turn }), OPTS)
+    const q = startTurn(at(quest, { turn }), { ...OPTS, cast: { foe: FOE } })
     expect(q.world.adventure.combat).toBeNull()
+    expect(q.castWanted).toBeNull()
     expect(q.world.characters[id]!.status).toBe('active')
   })
 
@@ -200,15 +254,26 @@ describe('a trader in every adventure (trader debt)', () => {
     expect(storyDebts(w).map((d) => d.kind)).toEqual(['trader', 'encounter'])
   })
 
-  it('overdue: the engine sets one up here, stock within the act, and trade shows the gold changes', () => {
+  it('M17: overdue, the engine asks for a trader; the storyteller\'s one is set up here, wares within the act, and trade shows the gold changes', () => {
     const due = TRADER.dueTurns[1]! + DEBT.graceTurns
-    const r = startTurn(fought(at(newWorld(), { turn: due - 1 })), OPTS)
+    const before = fought(at(newWorld(), { turn: due - 1 }))
+    const asked = startTurn(before, OPTS)
+    expect(asked.castWanted).toEqual({ kind: 'trader', act: 1, roomId: before.adventure.currentRoomId })
+    expect(eventsOf(asked.events, 'character_spawned')).toEqual([]) // never a stock trader
+    expect(traderDebt(asked.world)).not.toBeNull()
+
+    const r = startTurn(before, { ...OPTS, cast: { trader: TRADER_CAST } })
+    expect(r.castWanted).toBeNull()
     const placed = eventOf(r.events, 'story_placed')
-    expect(placed).toMatchObject({ what: 'trader', summary: `${ENGINE_TRADERS.fantasy.names[0]} has set out wares here, ready to buy and sell.` })
+    expect(placed).toMatchObject({ what: 'trader', summary: 'Hesper the Ferrywife has set out wares here, ready to buy and sell.' })
+    expect(placed.summary).not.toMatch(/pedlar/i)
     const trader = r.world.characters[placed.characterId!]!
-    expect(trader).toMatchObject({ role: 'merchant', hostile: false })
-    expect(trader.inventory.map((i) => i.name)).toEqual(ENGINE_TRADERS.fantasy.stock.map((i) => i.name))
-    for (const it of trader.inventory) expect(it.attributes.value).toBeLessThanOrEqual(ACT_BUDGETS[1].item.valueMax)
+    expect(trader).toMatchObject({ role: 'merchant', hostile: false, trust: 10, stats: { maxHp: 8 } })
+    expect(trader.inventory.map((i) => i.name)).toEqual(['Reed Salve', 'River Lantern', 'Boathook'])
+    const b = ACT_BUDGETS[1].item
+    for (const it of trader.inventory) expect(it.attributes.value).toBeLessThanOrEqual(b.valueMax)
+    expect(trader.inventory[0]!.attributes.heal).toBeLessThanOrEqual(b.healMax)
+    expect(trader.inventory[2]!.attributes.attackBonus).toBeLessThanOrEqual(b.attackBonusMax)
     expect(traderDebt(r.world)).toBeNull()
 
     // Buy the salve at its list price; sell the torch back. Both are announced (M12 notices).
@@ -226,8 +291,13 @@ describe('a trader in every adventure (trader debt)', () => {
   it('a fight and the trader are never both staged on one turn; quest things still come first', () => {
     // Both overdue at once: one now, the other next turn.
     const both = Math.max(TRADER.dueTurns[1]!, ENCOUNTERS.dueTurns[1][0]!) + DEBT.graceTurns
-    const r = startTurn(at(newWorld(), { turn: both - 1 }), OPTS)
+    const world = at(newWorld(), { turn: both - 1 })
+    // One storyteller call per turn: the trader is asked for first.
+    expect(startTurn(world, OPTS).castWanted).toMatchObject({ kind: 'trader' })
+    const r = startTurn(world, { ...OPTS, cast: { trader: TRADER_CAST } })
     expect(eventsOf(r.events, 'story_placed')).toHaveLength(1)
+    expect(r.castWanted).toBeNull()
+    expect(eventsOf(startTurn(world, { ...OPTS, cast: { trader: TRADER_CAST, foe: FOE } }).events, 'story_placed')).toHaveLength(1)
   })
 })
 

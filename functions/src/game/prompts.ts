@@ -25,8 +25,10 @@ import {
 export interface PresetStyle {
   label: string
   /**
-   * One fixed art-style line per preset. It is part of every image prompt and of the asset
-   * cache key, so keeping it identical across adventures maximises shared-cache hits.
+   * One fixed art-style line per preset: the "Default" art style of the new-adventure screen
+   * (M17). It is part of every image prompt and of the picture's cache key. An adventure with a
+   * chosen style (shared ART_STYLES) uses that style's line instead (`adventureArtStyle`).
+   * Do not change these lines casually: "Default" promises the pictures stay as they were.
    */
   artStyle: string
   /** Tone guidance for the storyteller. */

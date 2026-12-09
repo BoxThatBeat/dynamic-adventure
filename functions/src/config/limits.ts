@@ -38,6 +38,14 @@ export const STORY_MODEL_BUDGET_MS = 100_000
 /** Of that budget, kept for the narrator: later orchestrator rounds are skipped to leave it. */
 export const NARRATOR_RESERVE_MS = 20_000
 
+/**
+ * M17: the dedicated storyteller call that writes an overdue fight's foe or the owed trader (both
+ * attempts together). It runs before the orchestrator, inside STORY_MODEL_BUDGET_MS: at most this
+ * long, so the orchestrator's first round (and the narrator's reserve) always keep at least
+ * 100 − 25 − 20 = 55 s. A slow or failed call stages nothing; the debt stays owed for a later turn.
+ */
+export const CAST_CALL_TIMEOUT_MS = 25_000
+
 /** Hard cap on narration stored per turn. */
 export const MAX_NARRATION_CHARS = 4000
 

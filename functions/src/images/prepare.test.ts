@@ -35,15 +35,17 @@ function created(ownerUid: string): { world: World; requests: ImageRequest[] } {
   return { world, requests: imageRequestsOf(events) }
 }
 
-const assetDocs = (docs: Map<string, Record<string, unknown>>) =>
-  [...docs.entries()].filter(([p]) => p.startsWith('assets/')).map(([, d]) => d as unknown as AssetDoc)
+const ADV = 'adv-1'
+const at = (id: string, adventureId = ADV) => `adventures/${adventureId}/assets/${id}`
+const assetDocs = (docs: Map<string, Record<string, unknown>>, adventureId = ADV) =>
+  [...docs.entries()].filter(([p]) => p.startsWith(`adventures/${adventureId}/assets/`)).map(([, d]) => d as unknown as AssetDoc)
 
 describe('prepareImageRequests', () => {
   it('writes an asset id into every target and creates pending docs on a cache miss', async () => {
     const { world, requests } = created('alice')
     expect(requests.length).toBeGreaterThan(1)
     const { tx, docs } = fakeTx()
-    const res = await prepareImageRequests(tx, world, requests, { nowMs: NOW })
+    const res = await prepareImageRequests(tx, ADV, world, requests, { nowMs: NOW })
     for (const r of requests) expect(assetIdAt(res.world, r.target)).toMatch(/^[a-f0-9]{40}$/)
     expect(assetIdAt(world, requests[0]!.target)).toBeNull() // input world untouched
     const assets = assetDocs(docs)
@@ -55,23 +57,52 @@ describe('prepareImageRequests', () => {
     expect(res.hits).toEqual([])
   })
 
-  it('identical requests from another adventure are cache hits: no new docs, no charge', async () => {
+  it('M17: identical requests in the same adventure are hits; another adventure gets its own copy', async () => {
     const first = created('alice')
     const { tx, docs } = fakeTx()
-    const a = await prepareImageRequests(tx, first.world, first.requests, { nowMs: NOW })
-    const second = created('bob')
-    const tx2 = fakeTx(Object.fromEntries(docs))
-    const b = await prepareImageRequests(tx2.tx, second.world, second.requests, { nowMs: NOW })
+    const a = await prepareImageRequests(tx, ADV, first.world, first.requests, { nowMs: NOW })
+    // The same adventure asks again (e.g. the same item twice): nothing new, nothing charged.
+    const again = fakeTx(Object.fromEntries(docs))
+    const b = await prepareImageRequests(again.tx, ADV, first.world, first.requests, { nowMs: NOW })
     expect(b.queued).toEqual([])
     expect(b.hits.sort()).toEqual(a.queued.sort())
-    expect(tx2.writes).toEqual([])
-    expect(tx2.docs.get('users/bob')).toBeUndefined()
+    expect(again.writes).toEqual([])
+    // Another adventure (another player) with the very same prompts: drawn again, under its own path.
+    const second = created('bob')
+    const other = fakeTx(Object.fromEntries(docs))
+    const c = await prepareImageRequests(other.tx, 'adv-2', second.world, second.requests, { nowMs: NOW })
+    expect(c.hits).toEqual([])
+    expect(c.queued.sort()).toEqual(a.queued.sort())
+    expect(assetDocs(other.docs, 'adv-2')).toHaveLength(a.queued.length)
+    expect(other.writes.every((w) => w.path.startsWith('adventures/adv-2/') || w.path === 'users/bob')).toBe(true)
+    expect([...other.docs.keys()].some((k) => k.startsWith('assets/'))).toBe(false) // never the global cache
+  })
+
+  it('M17: an old save (mediaHome global) still counts a ready global picture as a hit, read-only', async () => {
+    const { world: fresh, requests } = created('alice')
+    const world = { ...fresh, adventure: { ...fresh.adventure, mediaHome: 'global' as const } }
+    const { planned } = planImageRequests(world, requests)
+    const [ready, failed] = planned
+    const { tx, docs, writes } = fakeTx({
+      [`assets/${ready!.id}`]: { ...newAssetDoc(ready!.id, ready!, 'pending', NOW - 1000), status: 'ready' },
+      [`assets/${failed!.id}`]: { ...newAssetDoc(failed!.id, failed!, 'pending', NOW - 1000), status: 'failed', attempts: 3 },
+    })
+    const res = await prepareImageRequests(tx, ADV, world, requests, { nowMs: NOW })
+    expect(res.hits).toEqual([ready!.id])
+    expect(res.queued).toContain(failed!.id) // not ready globally: made again under the adventure
+    expect(docs.get(at(failed!.id))).toMatchObject({ status: 'pending', attempts: 0 })
+    expect(docs.get(at(ready!.id))).toBeUndefined()
+    expect(writes.some((w) => w.path.startsWith('assets/'))).toBe(false)
+    // A new adventure never looks at the global cache.
+    const fresh2 = fakeTx({ [`assets/${ready!.id}`]: { ...newAssetDoc(ready!.id, ready!, 'pending', NOW - 1000), status: 'ready' } })
+    const res2 = await prepareImageRequests(fresh2.tx, ADV, fresh, requests, { nowMs: NOW })
+    expect(res2.hits).toEqual([])
   })
 
   it('charges once for duplicate requests in one batch', async () => {
     const { world, requests } = created('alice')
     const { tx, docs } = fakeTx()
-    const res = await prepareImageRequests(tx, world, [...requests, ...requests], { nowMs: NOW })
+    const res = await prepareImageRequests(tx, ADV, world, [...requests, ...requests], { nowMs: NOW })
     expect(res.queued.length).toBe(new Set(res.queued).size)
     expect((docs.get('users/alice')!.quota as { images: { count: number } }).images.count).toBe(res.queued.length)
   })
@@ -79,7 +110,7 @@ describe('prepareImageRequests', () => {
   it('over the daily limit: ids are still assigned, extra docs are deferred and not charged', async () => {
     const { world, requests } = created('alice')
     const { tx, docs } = fakeTx({ 'users/alice': { quota: { day: utcDay(NOW), turns: 4, images: { day: utcDay(NOW), count: DAILY_IMAGE_LIMIT - 1 } } } })
-    const res = await prepareImageRequests(tx, world, requests, { nowMs: NOW })
+    const res = await prepareImageRequests(tx, ADV, world, requests, { nowMs: NOW })
     expect(res.queued).toHaveLength(1)
     expect(res.deferred.length).toBe(requests.length - 1)
     expect(assetDocs(docs).filter((a) => a.status === 'deferred')).toHaveLength(requests.length - 1)
@@ -91,7 +122,7 @@ describe('prepareImageRequests', () => {
   it('the limit resets on a new UTC day', async () => {
     const { world, requests } = created('alice')
     const { tx } = fakeTx({ 'users/alice': { quota: { images: { day: '2026-12-05', count: DAILY_IMAGE_LIMIT } } } })
-    const res = await prepareImageRequests(tx, world, requests, { nowMs: NOW })
+    const res = await prepareImageRequests(tx, ADV, world, requests, { nowMs: NOW })
     expect(res.deferred).toEqual([])
   })
 
@@ -101,16 +132,16 @@ describe('prepareImageRequests', () => {
     const [deferred, failed, exhausted] = planned
     const seed = (p: (typeof planned)[number], over: Partial<AssetDoc>) => ({ ...newAssetDoc(p.id, p, 'pending', NOW - 1000), ...over })
     const { tx, docs } = fakeTx({
-      [`assets/${deferred!.id}`]: seed(deferred!, { status: 'deferred' }),
-      [`assets/${failed!.id}`]: seed(failed!, { status: 'failed', attempts: 1, error: 'boom' }),
-      [`assets/${exhausted!.id}`]: seed(exhausted!, { status: 'failed', attempts: MAX_ASSET_ATTEMPTS }),
+      [at(deferred!.id)]: seed(deferred!, { status: 'deferred' }),
+      [at(failed!.id)]: seed(failed!, { status: 'failed', attempts: 1, error: 'boom' }),
+      [at(exhausted!.id)]: seed(exhausted!, { status: 'failed', attempts: MAX_ASSET_ATTEMPTS }),
     })
-    const res = await prepareImageRequests(tx, world, requests, { nowMs: NOW })
+    const res = await prepareImageRequests(tx, ADV, world, requests, { nowMs: NOW })
     expect(res.queued).toEqual(expect.arrayContaining([deferred!.id, failed!.id]))
     expect(res.hits).toContain(exhausted!.id)
-    expect(docs.get(`assets/${deferred!.id}`)!.status).toBe('pending')
-    expect(docs.get(`assets/${failed!.id}`)).toMatchObject({ status: 'pending', attempts: 1, error: null })
-    expect(docs.get(`assets/${exhausted!.id}`)!.status).toBe('failed')
+    expect(docs.get(at(deferred!.id))!.status).toBe('pending')
+    expect(docs.get(at(failed!.id))).toMatchObject({ status: 'pending', attempts: 1, error: null })
+    expect(docs.get(at(exhausted!.id))!.status).toBe('failed')
     expect((docs.get('users/alice')!.quota as { images: { count: number } }).images.count).toBe(res.queued.length)
   })
 })

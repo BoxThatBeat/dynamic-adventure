@@ -3,6 +3,8 @@ import { sampleAssetDoc } from '../../test/assetFixtures'
 import { generationSpec } from './job'
 import { assetPaths } from './storage'
 
+const AT = { uid: 'u1', adventureId: 'adv-1' }
+
 describe('generationSpec (what the model is asked for)', () => {
   it('backgrounds: generated in the asset orientation, no key colour, no characters', () => {
     const spec = generationSpec(sampleAssetDoc('background', { orientation: 'portrait', aspectRatio: '9:16' }), null)
@@ -27,16 +29,16 @@ describe('generationSpec (what the model is asked for)', () => {
 
   it('scars edit the parent background source and keep everything else', () => {
     const parent = sampleAssetDoc('background', { id: 'parent00000000000000', status: 'ready' })
-    const spec = generationSpec(sampleAssetDoc('room_scar', { prompt: 'scorch the door' }), parent)
-    expect(spec).toMatchObject({ mode: 'edit', keyColor: null, sourcePath: assetPaths.source(parent.id) })
+    const spec = generationSpec(sampleAssetDoc('room_scar', { prompt: 'scorch the door' }), { doc: parent, sourcePath: assetPaths.source(AT, parent.id) })
+    expect(spec).toMatchObject({ mode: 'edit', keyColor: null, sourcePath: `media/u1/adv-1/sources/${parent.id}` })
     expect(spec.prompt).toMatch(/scorch the door/)
     expect(spec.prompt).toMatch(/Keep the same scene/)
   })
 
   it('sprite variants edit the parent sprite and keep its key colour', () => {
     const parent = sampleAssetDoc('sprite', { id: 'parent00000000000000', status: 'ready', keyColor: 'green' })
-    const spec = generationSpec(sampleAssetDoc('sprite_variant', { prompt: 'add a bandage' }), parent)
-    expect(spec).toMatchObject({ mode: 'edit', keyColor: 'green', sourcePath: assetPaths.source(parent.id) })
+    const spec = generationSpec(sampleAssetDoc('sprite_variant', { prompt: 'add a bandage' }), { doc: parent, sourcePath: assetPaths.legacySource(parent.id) })
+    expect(spec).toMatchObject({ mode: 'edit', keyColor: 'green', sourcePath: `asset-sources/${parent.id}` }) // an old save's global parent
     expect(spec.prompt).toMatch(/#00FF00/)
   })
 

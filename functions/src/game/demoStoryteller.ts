@@ -34,7 +34,9 @@ import { PRESET_STYLES } from './prompts'
  * "onward"). The final turn's narration is a deterministic epilogue. Defeat comes from dying three times
  * ("challenge" brings a foe strong enough). M13: before raising tension, "onward" works through what the
  * act still needs: the main quest's steps, then new places (it walks through an unexplored way), then an
- * owed trader (Pedlar Quill) and an owed fight (a Shadow Lurker); in a fight it attacks. New rooms get
+ * owed trader (Pedlar Quill) and an owed fight (a Shadow Lurker); in a fight it attacks. M17: the
+ * dedicated calls that write an overdue foe or trader (tags cast-foe / cast-trader) get a modest
+ * enemy of the asked kind (demoFoe) or a merchant with three wares (demoTrader), never a reused name. New rooms get
  * 3-5 hotspots and three ways out (every third one through a stair with its own hotspot).
  * Objectives (M11): the setup proposes a main quest (find the Old Map and reach the Mossy Passage; the
  * Silver Key and the Collapsed Hall; keep the map and reach the Watchtower; the Weary Traveller must
@@ -57,7 +59,76 @@ export function demoTextHandler(req: TextRequest): MockTextReply {
   if (req.tag === TAGS.memory) return MockGemini.textReply(demoMemory(firstUserText(req.messages)))
   if (req.tag === TAGS.craft) return MockGemini.textReply(JSON.stringify(demoRecipeFromPrompt(firstUserText(req.messages))))
   if (req.tag === TAGS.storybook) return MockGemini.textReply(JSON.stringify(demoStorybook(firstUserText(req.messages))))
+  if (req.tag === TAGS.castFoe) return MockGemini.textReply(JSON.stringify(demoFoe(firstUserText(req.messages))))
+  if (req.tag === TAGS.castTrader) return MockGemini.textReply(JSON.stringify(demoTrader(firstUserText(req.messages))))
   return MockGemini.textReply('[demo] ok')
+}
+
+// ---------------------------------------------------------------- owed foe / trader (M17)
+
+/** Names per kind of owed fight; the first not already in the story is used. */
+const DEMO_FOES: Record<string, readonly string[]> = {
+  ambush: ['Ditch Cutthroat', 'Hedge Knifeman', 'Masked Waylayer', 'Cellar Skulker'],
+  guard: ['Gatewarden Brask', 'Tollkeeper Hode', 'Sentry Morrow', 'Watchman Fell'],
+  beast: ['Thornback Boar', 'Marsh Hound', 'Ash Wolf', 'Cave Bat Swarm'],
+  rival: ['Rival Seeker Ilse', 'Rival Hunter Dace', 'Rival Scholar Wren', 'Rival Captain Orla'],
+}
+const DEMO_TRADERS = ['Merchant Tamsin', 'Trader Oskar Venn', 'Hawker Brin', 'Tinker Maud']
+
+function takenNames(text: string): Set<string> {
+  const line = /^Names already in the story \(do not reuse\): (.*)$/m.exec(text)?.[1] ?? ''
+  return new Set(line.split(',').map((n) => n.trim().toLowerCase()).filter(Boolean))
+}
+
+function freshName(options: readonly string[], text: string): string {
+  const taken = takenNames(text)
+  const free = options.find((n) => !taken.has(n.toLowerCase()))
+  if (free) return free
+  for (let i = 2; ; i++) {
+    const n = `${options[0]} ${i}`
+    if (!taken.has(n.toLowerCase())) return n
+  }
+}
+
+/** The dedicated foe call (cast.ts): a modest enemy of the asked kind, never a reused name. */
+export function demoFoe(text: string): Record<string, unknown> {
+  const kind = /Create the enemy \((\w+)\)/.exec(text)?.[1] ?? 'ambush'
+  const name = freshName(DEMO_FOES[kind] ?? DEMO_FOES.ambush!, text)
+  return {
+    name,
+    description: `${name} steps out of the gloom, blocking the way.`,
+    spritePrompt: `${name.toLowerCase()}, menacing, full figure`,
+    species: kind === 'beast' ? 'beast' : 'human',
+    personality: 'grim, determined',
+    why: kind === 'guard' ? 'nobody passes here' : 'wants what the player carries',
+    voiceStyle: 'low rough voice',
+    maxHp: 6,
+    might: 0,
+    agility: 0,
+    wits: 0,
+    armor: 0,
+    damageDice: 1,
+    damageSides: 4,
+  }
+}
+
+/** The dedicated trader call (cast.ts): a merchant with a salve, a light and a knife. */
+export function demoTrader(text: string): Record<string, unknown> {
+  const name = freshName(DEMO_TRADERS, text)
+  return {
+    name,
+    description: `${name} has spread a blanket of goods on the ground and waves you over.`,
+    spritePrompt: 'a travelling merchant with a laden pack and a friendly face, full figure',
+    species: 'human',
+    personality: 'cheerful, fair',
+    goal: 'make an honest profit',
+    voiceStyle: 'warm and quick',
+    wares: [
+      { name: 'Herbal Salve', description: 'A small tin of soothing salve.', class: 'consumable', tags: ['healing'], spritePrompt: 'a small tin of herbal salve', price: 5, heal: 3 },
+      { name: 'Hooded Lantern', description: 'A lantern that keeps its flame out of the wind.', class: 'tool', tags: ['light_source', 'metal'], spritePrompt: 'a small hooded lantern', price: 6 },
+      { name: 'Skinning Knife', description: 'Short, sharp and well kept.', class: 'weapon', tags: ['sharp', 'metal'], spritePrompt: 'a short skinning knife', price: 7, damageDice: 1, damageSides: 4 },
+    ],
+  }
 }
 
 /**

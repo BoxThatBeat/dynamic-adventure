@@ -57,7 +57,7 @@ describe('image size cap', () => {
     for (const kind of ASSET_KINDS_FOR_TEST) {
       const doc = sampleAssetDoc(kind)
       const parent = doc.parentId ? sampleAssetDoc(kind === 'room_scar' ? 'background' : 'sprite', { id: doc.parentId, status: 'ready' }) : null
-      const spec = generationSpec(doc, parent)
+      const spec = generationSpec(doc, parent && { doc: parent, sourcePath: `media/u/a/sources/${parent.id}` })
       expect(spec.imageSize).toBe(MAX_IMAGE_SIZE)
       const dims = IMAGE_DIMENSIONS_1K[spec.aspectRatio as keyof typeof IMAGE_DIMENSIONS_1K]
       expect(dims, `${kind} ${spec.aspectRatio}`).toBeDefined()
