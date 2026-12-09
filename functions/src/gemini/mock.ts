@@ -6,6 +6,8 @@ import type {
   ImageEditRequest,
   ImageGenerateRequest,
   ImageResponse,
+  ListModelsRequest,
+  ListModelsResponse,
   MusicRequest,
   MusicResponse,
   Part,
@@ -36,19 +38,21 @@ interface Kinds {
   edit: { req: ImageEditRequest; res: ImageResponse }
   tts: { req: TtsRequest; res: TtsResponse }
   music: { req: MusicRequest; res: MusicResponse }
+  list: { req: ListModelsRequest; res: ListModelsResponse }
 }
 type Kind = keyof Kinds
 
 export class MockGemini implements GeminiProvider {
   readonly kind = 'mock' as const
 
-  readonly calls: { [K in Kind]: Kinds[K]['req'][] } = { text: [], image: [], edit: [], tts: [], music: [] }
+  readonly calls: { [K in Kind]: Kinds[K]['req'][] } = { text: [], image: [], edit: [], tts: [], music: [], list: [] }
   private queues: { [K in Kind]: Entry<Kinds[K]['req'], Kinds[K]['res']>[] } = {
     text: [],
     image: [],
     edit: [],
     tts: [],
     music: [],
+    list: [],
   }
   private handlers: { [K in Kind]?: (req: Kinds[K]['req'], n: number) => Kinds[K]['res'] | Promise<Kinds[K]['res']> } =
     {}
@@ -87,6 +91,10 @@ export class MockGemini implements GeminiProvider {
     this.queues.music.push(...entries)
     return this
   }
+  queueListModels(...entries: Entry<ListModelsRequest, ListModelsResponse>[]): this {
+    this.queues.list.push(...entries)
+    return this
+  }
   setMusicHandler(fn: (req: MusicRequest, n: number) => MusicResponse | Promise<MusicResponse>): this {
     this.handlers.music = fn
     return this
@@ -115,6 +123,7 @@ export class MockGemini implements GeminiProvider {
       edit: this.queues.edit.length,
       tts: this.queues.tts.length,
       music: this.queues.music.length,
+      list: this.queues.list.length,
     }
   }
   reset(): this {
@@ -142,6 +151,9 @@ export class MockGemini implements GeminiProvider {
   }
   generateMusic(request: MusicRequest): Promise<MusicResponse> {
     return this.dispatch('music', request, defaultMusic)
+  }
+  listModels(request: ListModelsRequest = {}): Promise<ListModelsResponse> {
+    return this.dispatch('list', request, () => ({ models: ['models/mock-model'] }))
   }
 
   private async dispatch<K extends Kind>(

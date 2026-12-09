@@ -108,6 +108,12 @@ export const RATE_LIMITS = {
   allowances: { burst: 6, refillMs: 5_000 },
   /** getStorybook (M15; a stored book answers without a model call, a new one is also capped per day). */
   storybook: { burst: 4, refillMs: 10_000 },
+  /**
+   * M18 setGeminiKey: reachable by any signed-in Google account (that is how a stranger gets in),
+   * so kept tight: 3 at once, then one every 20 s. Stored in `byokAttempts/{uid}.rate` (not
+   * `users/{uid}`: someone not let in still gets no user document).
+   */
+  keySubmit: { burst: 3, refillMs: 20_000 },
 } as const satisfies Record<string, { burst: number; refillMs: number }>
 
 export type RateLimitName = keyof typeof RATE_LIMITS
@@ -215,3 +221,15 @@ export const STORYBOOK_WAIT_MS = 100_000
 
 /** How often that waiting request looks again. */
 export const STORYBOOK_POLL_MS = 750
+
+// ---------------------------------------------------------------- bring your own key (M18)
+
+/**
+ * Keys Google refused (or that failed the format check after a submit) one account may submit per
+ * UTC day (`byokAttempts/{uid}`). A key that could not be checked because of network trouble does
+ * not count. Removing a key does not reset the count.
+ */
+export const DAILY_KEY_FAILURES = 10
+
+/** Timeout of the key-submission callable (one list-models call of at most 10 s). */
+export const KEY_CALLABLE_TIMEOUT_SECONDS = 30

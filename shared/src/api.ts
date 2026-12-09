@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { ArtStyleIdSchema } from './artStyles'
+import { KeySummarySchema } from './byok'
 import { PlayerActionSchema } from './game/engine'
 import { IdSchema, OrientationSchema, PresetSchema } from './game/state'
 import { SettingsDocSchema, SettingsPatchSchema } from './settings'
@@ -25,6 +26,10 @@ export const CALLABLES = {
   getAccess: 'getAccess',
   /** M15: the finished adventure's storybook (written once by the model, then cached). */
   getStorybook: 'getStorybook',
+  /** M18: store (or replace) the caller's own Gemini API key; reachable without an invitation. */
+  setGeminiKey: 'setGeminiKey',
+  /** M18: delete the caller's own Gemini API key. */
+  removeGeminiKey: 'removeGeminiKey',
 } as const
 
 export type CallableName = (typeof CALLABLES)[keyof typeof CALLABLES]
@@ -300,8 +305,11 @@ export type GetAllowancesResponse = z.infer<typeof GetAllowancesResponseSchema>
 export const GetAccessRequestSchema = z.object({}).strict()
 export type GetAccessRequest = z.infer<typeof GetAccessRequestSchema>
 
-/** Why access was refused: not listed, or the sign-in cannot be matched to an address safely. */
-export const ACCESS_DENIALS = ['not_invited', 'no_email', 'email_unverified', 'wrong_provider'] as const
+/**
+ * Why access was refused: not listed (and no key of their own), the sign-in cannot be matched to
+ * an address safely, or (M18) the player's own key stopped working (Google refused it during play).
+ */
+export const ACCESS_DENIALS = ['not_invited', 'no_email', 'email_unverified', 'wrong_provider', 'key_invalid'] as const
 export type AccessDenial = (typeof ACCESS_DENIALS)[number]
 
 export const GetAccessResponseSchema = z.object({
@@ -309,6 +317,13 @@ export const GetAccessResponseSchema = z.object({
   /** The address the server matched (lower-cased), or null when the token carries none. */
   email: z.string().nullable(),
   reason: z.enum(ACCESS_DENIALS).nullable(),
+  /**
+   * M18: how the caller is let in: on the guest list (the owner's key pays), with their own key,
+   * or (emulator only) because the list is not enforced. Null when refused.
+   */
+  via: z.enum(['allowlist', 'key', 'bypass']).nullable().optional(),
+  /** M18: the caller's stored key, if any (never the key itself). */
+  key: KeySummarySchema.nullable().optional(),
 })
 export type GetAccessResponse = z.infer<typeof GetAccessResponseSchema>
 
@@ -332,5 +347,7 @@ export const ERROR_REASONS = {
   notEnded: 'adventure_not_ended',
   /** M15: another request is still writing this storybook (try again shortly). */
   storybookBusy: 'storybook_busy',
+  /** M18: a call on the player's own Gemini key failed (`details.problem`: KEY_PROBLEMS). */
+  geminiKey: 'gemini_key',
 } as const
 export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS]

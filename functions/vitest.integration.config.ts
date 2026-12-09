@@ -18,6 +18,13 @@ export default defineConfig({
     fileParallelism: false,
     testTimeout: 60000,
     hookTimeout: 30000,
-    env: { GEMINI_PROVIDER: 'mock', GCLOUD_PROJECT: 'demo-dynamic-adventure', RATE_LIMITS: 'off' },
+    // M18: obviously fake stand-ins (see vitest.config.ts).
+    env: {
+      GEMINI_PROVIDER: 'mock',
+      GCLOUD_PROJECT: 'demo-dynamic-adventure',
+      RATE_LIMITS: 'off',
+      GEMINI_API_KEY: 'OWNER-KEY-PLACEHOLDER-not-a-real-key',
+      BYOK_ENCRYPTION_KEY: 'dGVzdC1vbmx5LWJ5b2sta2V5LW5vdC1hLXNlY3JldCE=',
+    },
   },
 })

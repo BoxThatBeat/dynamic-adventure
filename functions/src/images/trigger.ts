@@ -1,6 +1,6 @@
 import { onDocumentWritten } from 'firebase-functions/v2/firestore'
 import { ASSET_TRIGGER_TIMEOUT_SECONDS } from '../config/limits'
-import { GEMINI_SECRETS } from '../config/secrets'
+import { MODEL_SECRETS } from '../gemini/resolve'
 import { runAssetJob } from './job'
 
 /**
@@ -15,7 +15,8 @@ import { runAssetJob } from './job'
 export const generateAsset = onDocumentWritten(
   {
     document: 'adventures/{adventureId}/assets/{assetId}',
-    secrets: GEMINI_SECRETS,
+    // M18: the owner's key or the adventure owner's own key (decided in the job, by ownerUid).
+    secrets: MODEL_SECRETS,
     timeoutSeconds: ASSET_TRIGGER_TIMEOUT_SECONDS,
     memory: '1GiB',
     retry: false,

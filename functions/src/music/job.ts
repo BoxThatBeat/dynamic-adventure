@@ -3,19 +3,21 @@ import { ThemeDocSchema, type ThemeDoc } from '@adventure/shared'
 import { MODELS } from '../config/models'
 import { db } from '../firebase'
 import { liveAdventureOwner, refs } from '../game/store'
-import { getGemini, type GeminiProvider } from '../gemini'
+import { geminiForOwner, keyProblemOf } from '../gemini/resolve'
+import { providerFrom, type GeminiSource } from '../gemini/source'
 import { firebaseAssetStore, type AssetFileStore } from '../images/storage'
 import { encodeTheme } from './encode'
 import { themePaths } from './prompt'
 
 export interface ThemeJobDeps {
-  gemini: GeminiProvider
+  /** M18: production resolves the adventure owner's payer (`geminiForOwner`); tests pass a provider. */
+  gemini: GeminiSource
   store: AssetFileStore
   now: () => number
 }
 
 export function defaultThemeJobDeps(): ThemeJobDeps {
-  return { gemini: getGemini(), store: firebaseAssetStore(), now: Date.now }
+  return { gemini: geminiForOwner, store: firebaseAssetStore(), now: Date.now }
 }
 
 export type ThemeJobResult = 'ready' | 'failed' | 'skipped'
@@ -47,7 +49,8 @@ export async function runThemeJob(adventureId: string, themeId: string, deps: Th
   if (!claimed) return 'skipped'
 
   try {
-    const res = await deps.gemini.generateMusic({ model: MODELS.music, prompt: claimed.doc.prompt, tag: `theme:${themeId.slice(0, 8)}` })
+    const gemini = await providerFrom(deps.gemini, claimed.uid)
+    const res = await gemini.generateMusic({ model: MODELS.music, prompt: claimed.doc.prompt, tag: `theme:${themeId.slice(0, 8)}` })
     const audio = await encodeTheme(res.audio, res.mimeType)
     const path = themePaths.file(claimed.uid, adventureId, themeId)
     const url = await deps.store.savePublic(path, audio.data, audio.mimeType)
@@ -71,7 +74,8 @@ export async function runThemeJob(adventureId: string, themeId: string, deps: Th
     }
     return done ? 'ready' : 'skipped'
   } catch (err) {
-    const message = (err instanceof Error ? err.message : String(err)).slice(0, 500)
+    const keyProblem = keyProblemOf(err)?.problem ?? null
+    const message = (keyProblem ? `the player’s own Gemini key: ${keyProblem}` : err instanceof Error ? err.message : String(err)).slice(0, 500)
     console.warn('theme generation failed', themeId, message)
     await db().runTransaction(async (tx) => {
       const current = parseTheme((await tx.get(ref)).data())

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { KEY_PROBLEMS } from './byok'
 import { ImageRequestSchema } from './game/events'
 import { OrientationSchema, type Orientation } from './game/state'
 
@@ -55,8 +56,10 @@ export const AssetDocSchema = z.object({
   thumb: AssetFileSchema.nullable(),
   /** Generation attempts so far (bounded; see MAX_ASSET_ATTEMPTS server-side). */
   attempts: z.int().min(0),
-  /** Last failure, for logs and the UI's failed state. */
+  /** Last failure, for logs and the UI's failed state (never holds a key: errors are redacted). */
   error: z.string().nullable(),
+  /** M18: the failure was a problem with the adventure owner's own Gemini key (absent on older docs). */
+  problem: z.enum(KEY_PROBLEMS).nullable().optional(),
   /** Set while one trigger invocation owns the generation (idempotency). */
   claim: z.object({ token: z.string(), atMs: z.number() }).nullable(),
   version: z.int(),

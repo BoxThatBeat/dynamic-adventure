@@ -11,9 +11,9 @@ import {
 } from '@adventure/shared'
 import { TTS_CALLABLE_TIMEOUT_SECONDS } from '../config/limits'
 import { NARRATOR_VOICES } from '../config/models'
-import { GEMINI_SECRETS } from '../config/secrets'
 import { enforceRateLimit, ownedAdventure, readsLegacyMedia, refs } from '../game/store'
-import { synthesiseClip, type ClipSpec } from '../tts/clip'
+import { MODEL_SECRETS, geminiForPlayer } from '../gemini/resolve'
+import { defaultClipDeps, synthesiseClip, type ClipSpec } from '../tts/clip'
 import { toHttpsError } from './errors'
 import { playerCallable } from './player'
 import { parseInput } from './util'
@@ -36,7 +36,7 @@ export function characterVoice(c: Pick<Character, 'name' | 'description' | 'voic
  * model trouble or the daily voice cap: those come back as a status and the game goes on
  * silently.
  */
-export const speakLine = playerCallable<SpeakLineResponse>({ secrets: GEMINI_SECRETS, timeoutSeconds: TTS_CALLABLE_TIMEOUT_SECONDS }, async (request, uid) => {
+export const speakLine = playerCallable<SpeakLineResponse>({ secrets: MODEL_SECRETS, timeoutSeconds: TTS_CALLABLE_TIMEOUT_SECONDS }, async (request, uid, player) => {
   const input = parseInput(SpeakLineRequestSchema, request.data)
   await enforceRateLimit(uid, 'tts')
   try {
@@ -68,7 +68,7 @@ export const speakLine = playerCallable<SpeakLineResponse>({ secrets: GEMINI_SEC
       spec = { text: turn.data.narration, voice: narrator.voice, style: narrator.style }
     }
 
-    const result = await synthesiseClip({ uid, adventureId: input.adventureId, legacy: readsLegacyMedia(adventure) }, spec)
+    const result = await synthesiseClip({ uid, adventureId: input.adventureId, legacy: readsLegacyMedia(adventure) }, spec, { ...defaultClipDeps(), gemini: () => geminiForPlayer(player) })
     if (result.status === 'ready') return { status: 'ready', url: result.url, cached: result.cached, resetsAtMs: null }
     if (result.status === 'daily_limit') return { status: 'daily_limit', url: null, cached: false, resetsAtMs: result.resetsAtMs }
     return unavailable

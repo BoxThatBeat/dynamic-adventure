@@ -1,5 +1,6 @@
 import type { Orientation, Preset } from '@adventure/shared'
-import { MockGemini, type MockTextReply, type Message, type TextRequest } from '../gemini'
+import { MockGemini, type MockTextReply } from '../gemini/mock'
+import type { Message, TextRequest } from '../gemini/types'
 import { TAGS, boundMemory } from './pipeline'
 import { HAPPENED_HEADER } from './context'
 import { inFictionAll } from './fiction'

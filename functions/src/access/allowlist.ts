@@ -1,5 +1,6 @@
-import { COLLECTIONS, ERROR_REASONS, allowlistId, type AccessDenial, type GetAccessResponse } from '@adventure/shared'
+import { COLLECTIONS, ERROR_REASONS, allowlistId, type AccessDenial, type GetAccessResponse, type KeySummary } from '@adventure/shared'
 import { HttpsError, type CallableRequest } from 'firebase-functions/v2/https'
+import { lookupKey } from '../byok/store'
 import { db } from '../firebase'
 import { requireAuth } from '../callables/util'
 
@@ -13,6 +14,12 @@ import { requireAuth } from '../callables/util'
  * declared with `playerCallable` (callables/player.ts), which runs it before the handler, so
  * the check happens before input parsing, rate-limit buckets or quota writes. A stranger costs
  * at most one Firestore read per call and never gets a per-user document.
+ *
+ * M18: someone who is not on the list but has stored their own Gemini key (and Google has not
+ * refused it since) is let in too, as a key player: their model calls use only their key (see
+ * gemini/resolve.ts). That costs a second read (`byokKeys/{uid}`, status only, never decrypted
+ * here) for callers who are not on the list. Key access is not cached: removing a key, or Google
+ * refusing it, locks the player out on the very next call on every instance.
  */
 
 /**
@@ -38,6 +45,17 @@ type Env = Record<string, string | undefined>
 export function allowlistMode(env: Env = process.env): AllowlistMode {
   if (env.FUNCTIONS_EMULATOR !== 'true') return 'enforce'
   return env.EMULATOR_ENFORCE_ALLOWLIST?.trim().toLowerCase() === 'true' ? 'enforce' : 'bypass'
+}
+
+/** How a caller was let in: the guest list (owner's key), their own key, or the emulator bypass. */
+export type AccessVia = 'allowlist' | 'key' | 'bypass'
+
+/** A caller the guard let in. Handlers pass it to `geminiForPlayer` to get the provider that pays. */
+export interface Player {
+  uid: string
+  /** Lower-cased verified address (null only in emulator bypass mode without one). */
+  email: string | null
+  via: AccessVia
 }
 
 export type Identity = { ok: true; email: string } | { ok: false; reason: AccessDenial; email: string | null }
@@ -96,7 +114,8 @@ export async function isListed(id: string, nowMs = Date.now(), env: Env = proces
 }
 
 const DENIAL_MESSAGES: Record<AccessDenial, (email: string | null) => string> = {
-  not_invited: (email) => `This game is invite-only, and ${email ?? 'this account'} is not on the guest list.`,
+  not_invited: (email) => `This game is invite-only, and ${email ?? 'this account'} is not on the guest list. You can play with your own Gemini API key instead.`,
+  key_invalid: () => 'Google no longer accepts the Gemini API key you added (it may have been deleted or restricted). Add a new key to keep playing; your adventures are safe.',
   no_email: () => 'This game is invite-only, and this sign-in has no email address to check against the guest list.',
   email_unverified: (email) => `This game is invite-only, and Google has not verified ${email ?? 'this address'}, so it cannot be checked against the guest list.`,
   wrong_provider: () => 'This game is invite-only and needs a Google sign-in to check the guest list.',
@@ -110,27 +129,45 @@ export function notInvitedError(denial: AccessDenial, email: string | null): Htt
 export interface GuardDeps {
   nowMs?: number
   env?: Env
+  /**
+   * Also report the caller's stored key when they are on the list (getAccess shows it in
+   * settings); the guard itself skips that read for listed players.
+   */
+  withKey?: boolean
 }
 
+export type Access = GetAccessResponse & { mode: AllowlistMode; via: AccessVia | null; key: KeySummary | null }
+
 /** The caller's access, without throwing for strangers (used by `getAccess` and the guard). */
-export async function accessOf(request: CallableRequest, deps: GuardDeps = {}): Promise<GetAccessResponse & { mode: AllowlistMode }> {
+export async function accessOf(request: CallableRequest, deps: GuardDeps = {}): Promise<Access> {
   const env = deps.env ?? process.env
   const mode = allowlistMode(env)
   const identity = identityOf(request.auth?.token)
-  if (mode === 'bypass') return { allowed: true, email: identity.email, reason: null, mode }
-  if (!identity.ok) return { allowed: false, email: identity.email, reason: identity.reason, mode }
-  const listed = await isListed(identity.email, deps.nowMs ?? Date.now(), env)
-  return { allowed: listed, email: identity.email, reason: listed ? null : 'not_invited', mode }
+  const uid = request.auth?.uid ?? null
+  if (mode === 'bypass') {
+    const key = uid && deps.withKey ? await lookupKey(uid) : null
+    return { allowed: true, email: identity.email, reason: null, via: 'bypass', key, mode }
+  }
+  // A key needs a verified Google sign-in too: the same identity rules as the list.
+  if (!identity.ok || !uid) return { allowed: false, email: identity.email, reason: identity.ok ? 'not_invited' : identity.reason, via: null, key: null, mode }
+  if (await isListed(identity.email, deps.nowMs ?? Date.now(), env)) {
+    const key = deps.withKey ? await lookupKey(uid) : null
+    return { allowed: true, email: identity.email, reason: null, via: 'allowlist', key, mode }
+  }
+  const key = await lookupKey(uid)
+  if (key?.status === 'valid') return { allowed: true, email: identity.email, reason: null, via: 'key', key, mode }
+  return { allowed: false, email: identity.email, reason: key ? 'key_invalid' : 'not_invited', via: null, key, mode }
 }
 
 /**
- * THE guard: returns the caller's uid, or throws `unauthenticated` (not signed in) or
- * `permission-denied` / `not_invited` (not on the guest list, or the token cannot be matched to
- * an address safely). Runs before anything else in every callable except `ping` and `getAccess`.
+ * THE guard: returns the caller as a Player (uid, address, how they got in), or throws
+ * `unauthenticated` (not signed in) or `permission-denied` / `not_invited` (not on the guest list
+ * and no valid key of their own, or the token cannot be matched to an address safely). Runs before
+ * anything else in every callable except `ping`, `getAccess` and the key callables.
  */
-export async function requirePlayer(request: CallableRequest, deps: GuardDeps = {}): Promise<string> {
+export async function requirePlayer(request: CallableRequest, deps: GuardDeps = {}): Promise<Player> {
   const uid = requireAuth(request)
   const access = await accessOf(request, deps)
-  if (!access.allowed) throw notInvitedError(access.reason ?? 'not_invited', access.email)
-  return uid
+  if (!access.allowed || !access.via) throw notInvitedError(access.reason ?? 'not_invited', access.email)
+  return { uid, email: access.email, via: access.via }
 }

@@ -5,7 +5,8 @@ import { refs } from '../game/store'
 import { parseInput, requireAuth } from './util'
 
 /**
- * Is the signed-in caller on the guest list? The client asks once after sign-in (and on "Check
+ * Is the signed-in caller on the guest list (or, M18, let in with their own Gemini key)? Also says
+ * how (`via`) and summarises their stored key (last 4 characters, dates, status; never the key). The client asks once after sign-in (and on "Check
  * again") and shows either the game or the "not on the guest list" screen. Never throws for a
  * stranger, has no rate-limit bucket and writes nothing in production: a stranger costs one
  * Firestore read per call (the same read the guard makes).
@@ -18,7 +19,7 @@ import { parseInput, requireAuth } from './util'
 export const getAccess = onCall<unknown, Promise<GetAccessResponse>>(async (request) => {
   requireAuth(request)
   parseInput(GetAccessRequestSchema, request.data ?? {})
-  const { mode, ...access } = await accessOf(request)
+  const { mode, ...access } = await accessOf(request, { withKey: true })
   if (mode === 'bypass' && access.email) {
     const ref = refs.allowlistEntry(access.email)
     if (!(await ref.get()).exists) await ref.set({ note: 'Added automatically by the Functions emulator (allowlist not enforced).', addedAtMs: Date.now() })

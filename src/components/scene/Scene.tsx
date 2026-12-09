@@ -6,7 +6,9 @@ import {
   type Preset,
   type Room,
 } from '@adventure/shared'
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import type { KeyProblem } from '@adventure/shared'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { KeyProblemLink } from '../../access/KeyProblemLink'
 import { retryAsset } from '../../api'
 import { useAssets, type AssetView } from '../../hooks/useAsset'
 import { useMediaScope } from '../../hooks/mediaScopeContext'
@@ -75,6 +77,28 @@ function latestReady(views: AssetView[], length: number): AssetView | null {
 
 type Problem = 'deferred' | 'failed' | null
 
+/**
+ * M18: pictures that failed because of the player's own Gemini key say why. The free-tier case
+ * gets its full explanation once per session (the first scene that shows it); later only the short
+ * line, so it does not nag. The story never waits for these (failed pictures settle the scene gate).
+ */
+const KEY_PICTURE_TEXT: Record<KeyProblem, { long: string; short: string }> = {
+  free_tier: {
+    long: 'Your Gemini key is on Google’s free tier, which can’t draw pictures (or music). The story goes on in words; turn on billing for the key’s project to get pictures.',
+    short: 'No pictures on your key’s free tier.',
+  },
+  billing: { long: 'Your Gemini key’s project needs billing turned on (or Prepay credit topped up) to draw pictures.', short: 'Pictures need billing on your key.' },
+  invalid: { long: 'Google no longer accepts your Gemini key, so no pictures can be drawn.', short: 'Google refused your key.' },
+  quota: { long: 'Your Gemini key reached a Google usage limit; pictures can be drawn again later.', short: 'Your key reached a Google limit.' },
+  denied: { long: 'Google refused to draw pictures for your key’s project.', short: 'Google refused pictures for your key.' },
+}
+let keyPictureExplained = false
+
+function keyProblemOf(views: AssetView[]): KeyProblem | null {
+  for (const v of views) if (v.status === 'failed' && v.doc?.problem) return v.doc.problem
+  return null
+}
+
 function problemOf(views: AssetView[]): Problem {
   if (views.some((v) => v.status === 'deferred')) return 'deferred'
   if (views.some((v) => v.status === 'failed' || v.status === 'missing')) return 'failed'
@@ -142,6 +166,11 @@ export function Scene({
   const upToDate = !!latest && latest.status === 'ready'
   const problem = problemOf([...primary.slice(0, primaryLength), ...spriteViews])
   const working = !upToDate && !problem
+  const keyProblem = problem === 'failed' ? keyProblemOf([...primary.slice(0, primaryLength), ...spriteViews]) : null
+  const [explainKey] = useState(() => !keyPictureExplained)
+  useEffect(() => {
+    if (keyProblem) keyPictureExplained = true
+  }, [keyProblem])
 
   const file = shown?.doc?.file ?? null
   const aspect = file ? file.width / file.height : BACKGROUND_ASPECT_VALUE[shownOrientation]
@@ -215,7 +244,14 @@ export function Scene({
         )}
         {problem && (
           <div role="status" className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-lg bg-slate-950/75 px-2.5 py-1.5 text-xs text-amber-100 backdrop-blur-sm">
-            <span>{problem === 'deferred' ? 'Daily picture limit reached — the story goes on without new pictures until tomorrow.' : 'Some pictures could not be drawn.'}</span>
+            <span data-testid={keyProblem ? 'key-picture-problem' : undefined}>
+              {problem === 'deferred'
+                ? 'Daily picture limit reached — the story goes on without new pictures until tomorrow.'
+                : keyProblem
+                  ? KEY_PICTURE_TEXT[keyProblem][explainKey ? 'long' : 'short']
+                  : 'Some pictures could not be drawn.'}
+            </span>
+            {keyProblem && <KeyProblemLink from={adventureId} />}
             {retryTarget && (
               <button type="button" className="rounded-full border border-amber-300/60 px-2.5 py-1 font-semibold hover:bg-amber-300/10" onClick={() => void retry(retryTarget)}>
                 Try again

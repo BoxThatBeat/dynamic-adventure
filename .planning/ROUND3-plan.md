@@ -1,7 +1,7 @@
-# Playtest round 3 — M16, M17 and M18
+# Playtest round 3 — M16 to M19
 
 Source: owner's message of 2026-12-09. Same branch as round 2 (`feature/playtest-round-2`);
-commit per milestone; **push the branch when all three are done; no merge to master, no deploy**.
+commit per milestone; **push the branch when all four are done; no merge to master, no deploy**.
 **Never call the real Gemini/Lyria APIs** (owner's standing rule) — MockGemini and emulators only.
 Standing principles as before: model proposes / code decides; in-fiction text; nothing half-loaded
 (M10/M14 scene gate); old saves load. Done when build, lint, `npm test`, `test:rules`,
@@ -150,6 +150,59 @@ owner accepts that Firebase costs (functions, database, storage) stay on the own
 - Privacy/abuse: this opens sign-up to anyone with a Google account. Keep App-Check-less abuse in
   mind: rate-limit key submissions, cap attempts, and make sure a user with no key and no
   allowlist entry can call nothing that costs money.
+
+---
+
+## M19 — Access requests and the admin page (owner's decision, 2026-12-09)
+
+"What can we do to ensure a random person can't use my firebase API and budget with their own api
+key? I don't want even my friends using my google api key since it's expensive." → chosen: an
+in-app admin page (no email).
+
+Three levels, the owner being the only gate:
+
+| Level | Who | Gemini key used | How |
+|---|---|---|---|
+| **Owner-funded** | the allowlist (after deploy: only the owner) | the owner's | `npm run allowlist` as today |
+| **Approved** | people the admin approves | **their own, always** | request → admin approves |
+| **Everyone else** | any Google account | none | may send one access request, nothing more |
+
+- M18 let *anyone* without an allowlist entry paste a key. Change it: pasting a key, and every
+  other callable, requires **approved** (or owner-funded). An unapproved signed-in user can call
+  only `getAccess` and `requestAccess`.
+- **Request**: the not-approved screen shows who they are signed in as, an optional short note
+  (length-capped, treated as untrusted text, rendered as plain text), and a "Request access"
+  button; then "Request sent — you'll get in once it's approved" (state survives reload; shows
+  declined if declined). One open request per account; re-request after a decline only after a
+  cool-off; a global daily cap on new requests and a cap on stored pending requests (constants
+  in `limits.ts`) so the list cannot be flooded. Stored server-side only: uid, email, display
+  name, note, timestamps, status.
+- **Admin**: a flag on the admin's allowlist entry (e.g. `admin: true`), set only by script
+  (`npm run allowlist -- admin <email>`), never from the client; checked server-side on every
+  admin callable; rules deny clients all access to requests/approvals (rules tests).
+- **Admin page** (route visible only to the admin; link in the user menu with a badge counting
+  pending requests): pending requests with Approve / Decline; approved users with whether they
+  have added a key (yes/no only — never key details), when approved, today's usage counters if
+  cheap, and Revoke; owner-funded users listed read-only. Approve/Decline/Revoke are callables
+  with confirmation on destructive ones; revoke takes effect within the access cache window and
+  locks the user out (their stored key is deleted on revoke; their adventures stay).
+- **Letting a friend play on the owner's key** (owner's follow-up): on the admin page each
+  approved user has a clear switch — "Plays on their own key" / "Plays on my key (I pay)" — that
+  the admin can flip either way at any time, with a confirmation naming the cost consequence
+  when switching *to* the owner's key. It is the same owner-funded state as the allowlist
+  (implement as one source of truth; the `npm run allowlist` script keeps working and shows up
+  on the page). Approving a request offers both choices, defaulting to own key. Switching a user
+  to the owner's key takes effect within the access cache window and leaves their stored key
+  untouched but unused; switching back resumes their own key (or asks for one). An optional
+  per-user daily cap override for owner-funded friends is welcome if cheap.
+- Someone on the allowlist is owner-funded even if also approved (the allowlist wins); everyone
+  else approved uses only their own key. The admin page shows which is which so the owner can
+  see who is spending their money. Document how to move someone from owner-funded to approved (remove from
+  allowlist, approve) — the deploy will do this for the two existing friends.
+- Firestore rules `player()` must admit approved users with a key (as M18) and nobody else new.
+- Tests: unapproved user reaches nothing that costs money (enumerate every callable); request
+  caps; approve → can add key → can play on own key; revoke → locked out and key deleted; admin
+  callables refuse non-admins; e2e for request, approve, revoke at phone and desktop sizes.
 
 ---
 
@@ -316,3 +369,103 @@ twice: 88 / 12 files both times (was 79 / 11); `test:e2e` twice: **69 passed, 5 
 **Not verified.** Whether `firebase deploy` changes the two triggers' document paths in place (fallback in NOTES);
 the cast call against the real model (prompt quality, JSON first time, its time); the cleanup script against a real
 project (emulators only, by design); the cost figures (estimates).
+
+### M18 handoff (2026-12-08)
+
+Built by the build agent; tested against MockGemini and the emulators only (no real Gemini call, no deploy, no real
+secret set).
+
+**What was built.** A stranger who signs in gets the key screen instead of the dead end; with a valid own key they play,
+and every model call for them uses their key only. Server: `shared/src/byok.ts` (summary and request schemas, the loose
+format check, `maskedKey`); `functions/src/byok/crypto.ts` (AES-256-GCM, random 12-byte IV, AAD `byok:v1:<uid>`, secret
+`BYOK_ENCRYPTION_KEY`, fixed public fallback only in the Functions emulator); `functions/src/byok/store.ts` (the
+server-only record `byokKeys/{uid}`: ciphertext + `keyId`, `last4`, `addedAtMs`, `lastValidatedAtMs`, `status`,
+`problem`; an undecryptable record is marked invalid); `functions/src/byok/problems.ts` (classifies Google errors:
+invalid / billing / free_tier / quota / denied / network / other; `redact` strips keys and key fragments from text);
+`functions/src/gemini/resolve.ts` (the one choke point; see below); `functions/src/gemini/mockKeys.ts` (`MockKeyView`:
+words in a fake key make the mock fail the way Google would, and its errors echo the key, to test redaction);
+`GeminiProvider.listModels` (Real: `models.list`, page size 5, 10 s; Mock: canned); callables `setGeminiKey` (format →
+attempts cap → rate limit → free list call → encrypt and store) and `removeGeminiKey`; `requirePlayer` admits the guest
+list or a valid key (key access not cached) and returns how (`via`); `getAccess` returns `via` and the key summary;
+`errors.ts` maps key problems to friendly `gemini_key` errors (or `not_invited` / `key_invalid` for a refused key).
+Rules: `player()` = verified Google and (listed or `get(byokKeys/uid).status == 'valid'`); `byokKeys` and
+`byokAttempts` deny all client access. Client: `KeyScreen` (two sentences, `KeyForm`, `KeyGuide`), `AccessGate` routes
+`not_invited` / `key_invalid` there and provides `AccessContext`; Settings `KeyGroup` ("Your key ••••abcd, added …",
+Replace, Remove with confirm); `KeyProblemLink` on turn / new-game errors with reason `gemini_key`; the scene names key
+problems on failed pictures (free tier explained once per session); `toCallError` reads `details.problem` (only quota
+stays retryable).
+
+**Every model call site and how it gets its key.** All go through `resolve.ts`; nothing else can reach a provider (a
+static test fails if any other non-test file mentions `GEMINI_API_KEY`, reads `process.env` for it, calls
+`defineSecret` outside `byok/crypto.ts`, builds `RealGemini`, or calls `getMockGemini`).
+- `createAdventure` → `generateSetup(await geminiForPlayer(player))`
+- `takeTurn` → `runStoryTurn(await geminiForPlayer(player))`: orchestrator, narrator, memory summaries, owed foe/trader
+  cast calls all use that provider
+- `craftItems` → `proposeRecipe(await geminiForPlayer(player))`
+- `speakLine` → `synthesiseClip(…, { gemini: () => geminiForPlayer(player) })` (resolved only on a cache miss)
+- `getStorybook` → `storybookFor(…, () => geminiForPlayer(player))`
+- `generateAsset` trigger → `runAssetJob` → `geminiForOwner(adventure owner uid)` (pictures and edits)
+- `generateTheme` trigger → `runThemeJob` → `geminiForOwner(adventure owner uid)`
+- `setGeminiKey` → `checkPlayerKey(key)`: `listModels` only, on the submitted key
+`geminiForPlayer`: listed → owner key; else valid stored key → that key; else (emulator bypass) → owner (mock); else
+refused. `geminiForOwner(uid)` does the same with the address from Firebase Auth (verified Google address on the list).
+Every provider is wrapped (`BoundGemini`): errors are redacted and lose their cause; on a player key they are
+classified, recorded on the record, and become `KeyProblemError`. No path retries on the owner's key.
+
+**How "never the owner's key" and "never leaked" were proven** (`functions/test/integration/byok.int.test.ts`, 13
+tests, guest list enforced with the real Firestore lookup). A recording transport builds every provider and logs each
+call with its credential. A key player's full mock adventure (setup, craft, turns, the owed-trader cast call, talking
+to the merchant for a theme, voice, pictures, theme job, storybook) must show tags setup / orchestrate / narrate /
+cast-trader / craft / storybook and methods text / image / tts / music, and **zero calls with anything but their key**.
+Positive controls: a listed player's calls are all on the owner placeholder; a listed player with a stored key never
+uses it; a replaced key is used from the next call on. The leak test plays with good, free-tier, revoked, invalid,
+network-failing and over-quota keys (whose mock errors contain the key), then greps every Firestore document (recursive),
+every Storage object name and metadata, every captured console line and every callable response for each key, the key
+minus its last 4, and every 12-character window: no hits (with a sanity check that the raw mock error does contain the
+key). The e2e spec repeats the Firestore grep after real browser play.
+
+**New callables and secret; deploy steps.** `setGeminiKey`, `removeGeminiKey` (Cloud Run `setgeminikey`,
+`removegeminikey`: need the public invoker binding). Secret `BYOK_ENCRYPTION_KEY`, set once before deploying:
+`openssl rand -base64 32 | tr -d '\n' | firebase functions:secrets:set BYOK_ENCRYPTION_KEY --data-file=-`. Mounted by
+the seven model-calling functions (with `GEMINI_API_KEY`) and by `setGeminiKey` (alone). Rules change (deploy together).
+
+**Limits.** `RATE_LIMITS.keySubmit` 3 at once, then 1 per 20 s; `DAILY_KEY_FAILURES` 10 refused keys per user per UTC
+day (network trouble not counted; at the cap Google is not asked). Daily caps and rate limits for play are unchanged
+and apply to key players; I recommend keeping them (Firebase cost, runaway-client protection); `DAILY_IMAGE_LIMIT` (100)
+is the one a key player might reasonably want raised.
+
+**Decisions / deviations:** see NOTES-FOR-USER "M18". In short: listed + key → owner key (default kept); one
+server-only record read by the rules with `get()`; key access never cached; loose format check (Google's newer
+`AQ.` auth keys); free tier is a recorded problem (text plays, media skipped 30 min after a refusal); emulator fallback
+encryption key; the attempts counter survives removal; the cost sentence adds "plus a little for text, voices and
+music" because the README figures cover pictures only.
+
+**Guide sources** (read 2026-12-08; `ai.google.dev` docs now redirect to `aistudio.google.com/docs`):
+aistudio.google.com/docs/api-key, /billing, /pricing, /rate-limits, /terms, /api-errors.md, /troubleshooting;
+docs.cloud.google.com/billing/docs/how-to/budgets, /budgets-spend-caps, /modify-project;
+docs.cloud.google.com/docs/authentication/api-keys; docs.cloud.google.com/resource-manager/docs/delete-restore-projects.
+Full list with what each supports in NOTES-FOR-USER "M18".
+
+**Tests.** New: `shared/src/byok.test.ts` (3), `functions/src/byok/byok.test.ts` (crypto, classification, redaction),
+`functions/src/gemini/resolve.test.ts` (static choke-point scan, routing, `checkPlayerKey` ok / invalid / network
+with only a list call, owner-path scrubbing), guard tests (key callables unguarded but signed-in only, `setGeminiKey` verified-Google only;
+which function mounts which secret), `allowlist.test.ts` (+M18 block), `tests/rules/rules.test.ts` "own Gemini key
+(M18)" (3), `functions/test/integration/byok.int.test.ts` (13), client `access.test.tsx` (+6: key screen field
+attributes, guide collapsed with the exact title and its topics, field emptied on submit and nothing in storage,
+refusals, key_invalid banner, Settings key group), `e2e/byok.spec.ts` (2 × 2 projects). Updated (legitimate contract
+changes): `getAccess` answers now include `via` and `key`; `requirePlayer` returns a `Player`; the not-invited heading
+became the key screen's in `access.test.tsx` and `e2e/access.spec.ts`; `toCallError` has `problem`; API mocks gained
+the key callables.
+
+**Counts (all run 2026-12-08 on this tree).** `npm run build` ok; `npm run lint` 0 warnings; `npm test`: client
+506 tests / 55 files (was 497 / 54), functions 307 / 32 (was 274 / 30); `test:rules` 29 (was 26);
+`test:integration` twice: 101 / 13 files both times (was 88 / 12); `test:e2e` twice: **73 passed, 5 skipped** both
+times (was 69 + 5; the 4 new are `byok.spec.ts` on desktop and phone). The harness test was flaky at first (the demo
+storyteller sometimes puts a quest item first in the hotbar, and crafting refuses quest items before any model call);
+it now crafts two items no quest needs, before any fight, and passed 10 of 10 repeated runs.
+
+**Not verified.** Anything against the real Gemini API: whether `models.list` is free and fast with a real key, the
+exact error texts Google returns for revoked / unbilled / free-tier keys (classification follows the documented error
+table plus the free-tier text seen live on 2026-12-06), and whether AQ.-style keys pass the format check (no official
+format). The deploy itself (secret mount, invoker bindings). The AI Studio UI labels in the guide are the docs' own;
+the UI was not clicked through.

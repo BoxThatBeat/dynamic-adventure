@@ -280,6 +280,68 @@ describe('firestore rules, guest list (allowlist)', () => {
   })
 })
 
+describe('firestore rules, own Gemini key (M18)', () => {
+  /** A key record as the server writes it (encrypted parts are opaque strings to the rules). */
+  const record = (status: 'valid' | 'invalid') => ({ v: 1, alg: 'aes-256-gcm', iv: 'aXY=', ct: 'Y3Q=', tag: 'dGFn', keyId: 'k1', last4: 'abcd', addedAtMs: 1, lastValidatedAtMs: 1, status, statusAtMs: 1, problem: null, problemAtMs: null })
+
+  it('nobody reads or writes key records or attempt counters from a client: not the owner, not another player, not signed out', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'byokKeys/dora'), record('valid'))
+      await setDoc(doc(ctx.firestore(), 'byokAttempts/dora'), { day: '2026-12-08', failures: 1 })
+      await setDoc(doc(ctx.firestore(), 'byokKeys/alice'), record('valid'))
+    })
+    const contexts = { owner: as('dora').firestore(), listedOwner: as('alice').firestore(), other: as('alice').firestore(), signedOut: env.unauthenticatedContext().firestore() }
+    for (const db of Object.values(contexts)) {
+      for (const path of ['byokKeys/dora', 'byokAttempts/dora', 'byokKeys/alice']) {
+        await assertFails(getDoc(doc(db, path)))
+        await assertFails(setDoc(doc(db, path), { status: 'valid' }))
+        await assertFails(deleteDoc(doc(db, path)))
+      }
+      await assertFails(getDocs(collection(db, 'byokKeys')))
+      await assertFails(getDocs(collection(db, 'byokAttempts')))
+    }
+    // Not even by creating one's own record (which would otherwise make the rules let them in).
+    const eve = as('eve').firestore()
+    await assertFails(setDoc(doc(eve, 'byokKeys/eve'), record('valid')))
+  })
+
+  it('a player with a valid key of their own reads their own games and settings, nothing of anyone else', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'byokKeys/dora'), record('valid'))
+      await setDoc(doc(ctx.firestore(), 'adventures/d1'), { ownerUid: 'dora' })
+      await setDoc(doc(ctx.firestore(), 'adventures/d1/turns/1'), { n: 1 })
+      await setDoc(doc(ctx.firestore(), 'adventures/d1/assets/x'), { status: 'ready' })
+      await setDoc(doc(ctx.firestore(), 'users/dora/private/settings'), { voice: {} })
+    })
+    const dora = as('dora').firestore()
+    await assertSucceeds(getDoc(doc(dora, 'adventures/d1')))
+    await assertSucceeds(getDocs(query(collection(dora, 'adventures'), where('ownerUid', '==', 'dora'))))
+    await assertSucceeds(getDoc(doc(dora, 'adventures/d1/turns/1')))
+    await assertSucceeds(getDoc(doc(dora, 'adventures/d1/assets/x')))
+    await assertSucceeds(getDoc(doc(dora, 'users/dora/private/settings')))
+    await assertFails(getDoc(doc(dora, 'adventures/a1')))
+    await assertFails(getDoc(doc(dora, 'adventures/a1/turns/1')))
+    await assertFails(getDoc(doc(dora, 'users/alice/private/settings')))
+    // The key does not stand in for a verified Google sign-in.
+    await assertFails(getDoc(doc(as('dora', { email_verified: false }).firestore(), 'adventures/d1')))
+  })
+
+  it('a key Google refused (status invalid), or a removed key, takes read access away at once', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'byokKeys/finn'), record('valid'))
+      await setDoc(doc(ctx.firestore(), 'adventures/f1'), { ownerUid: 'finn' })
+    })
+    const finn = as('finn').firestore()
+    await assertSucceeds(getDoc(doc(finn, 'adventures/f1')))
+    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'byokKeys/finn'), record('invalid')))
+    await assertFails(getDoc(doc(finn, 'adventures/f1')))
+    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'byokKeys/finn'), record('valid')))
+    await assertSucceeds(getDoc(doc(finn, 'adventures/f1')))
+    await env.withSecurityRulesDisabled((ctx) => deleteDoc(doc(ctx.firestore(), 'byokKeys/finn')))
+    await assertFails(getDoc(doc(finn, 'adventures/f1')))
+  })
+})
+
 describe('storage rules', () => {
   it('voice clips under assets/tts/ are public-read and not client-writable (M8)', async () => {
     await assertSucceeds(getBytes(ref(env.unauthenticatedContext().storage(), 'assets/tts/t1.mp3')))

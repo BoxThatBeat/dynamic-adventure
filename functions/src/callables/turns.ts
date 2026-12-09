@@ -20,13 +20,12 @@ import {
   type World,
 } from '@adventure/shared'
 import { LLM_CALLABLE_TIMEOUT_SECONDS, RECENT_TURNS_IN_CONTEXT, TURN_LOCK_TTL_MS } from '../config/limits'
-import { GEMINI_SECRETS } from '../config/secrets'
 import { db } from '../firebase'
 import { prepareImageRequests } from '../game/images'
 import type { ResolvedVia } from '../game/context'
 import { actionNarration, runStoryTurn } from '../game/pipeline'
 import { planThemes } from '../music/prepare'
-import { storyteller } from '../game/provider'
+import { MODEL_SECRETS, geminiForPlayer } from '../gemini/resolve'
 import { consumeQuotaTx, enforceRateLimit, legacyRefs, loadOwnedWorld, loadRecentTurns, loadWorld, lockActive, ownedAdventure, readsLegacyMedia, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
 import { playerCallable } from './player'
@@ -61,8 +60,8 @@ function recipeLookup(adventureId: string, legacy: boolean) {
  * (the turn counter and the log are unchanged, so the client's expectedTurn stays valid).
  */
 export const takeTurn = playerCallable<TakeTurnResponse>(
-  { secrets: GEMINI_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
-  async (request, uid) => {
+  { secrets: MODEL_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
+  async (request, uid, player) => {
     const input = parseInput(TakeTurnRequestSchema, request.data)
     await enforceRateLimit(uid, 'turn')
     const advRef = refs.adventure(input.adventureId)
@@ -89,7 +88,7 @@ export const takeTurn = playerCallable<TakeTurnResponse>(
       ])
       // The player's settings may switch optional generation off (M9): picture edits here, themes below.
       const settings = normaliseSettings(settingsSnap.data())
-      const result = await runStoryTurn(storyteller(), {
+      const result = await runStoryTurn(await geminiForPlayer(player), {
         world,
         input: input.text,
         recent,

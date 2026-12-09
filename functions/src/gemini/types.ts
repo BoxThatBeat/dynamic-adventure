@@ -153,6 +153,17 @@ export interface MusicResponse {
   text?: string
 }
 
+/** M18: the free metadata call used to check a player's own key (never a generation call). */
+export interface ListModelsRequest {
+  /** Give up after this long. */
+  timeoutMs?: number
+}
+
+export interface ListModelsResponse {
+  /** Model names on the first page (at most a handful). */
+  models: string[]
+}
+
 export interface GeminiProvider {
   readonly kind: 'real' | 'mock'
   generateText(request: TextRequest): Promise<TextResponse>
@@ -161,6 +172,8 @@ export interface GeminiProvider {
   textToSpeech(request: TtsRequest): Promise<TtsResponse>
   /** A short instrumental clip (character themes, M9). */
   generateMusic(request: MusicRequest): Promise<MusicResponse>
+  /** M18: list models (free, no tokens): proves an API key works without spending anything. */
+  listModels(request?: ListModelsRequest): Promise<ListModelsResponse>
 }
 
 export class GeminiError extends Error {

@@ -3,6 +3,8 @@ import './globalOptions'
 
 export { ping } from './callables/ping'
 export { getAccess } from './callables/access'
+// M18: how someone not on the guest list gets in with their own Gemini key (no requirePlayer).
+export { setGeminiKey, removeGeminiKey } from './callables/geminiKey'
 // Every other callable is declared with playerCallable (callables/player.ts): guest list first.
 export { createAdventure, renameAdventure, deleteAdventure } from './callables/adventures'
 export { takeTurn, playerAction, ensureOrientation } from './callables/turns'

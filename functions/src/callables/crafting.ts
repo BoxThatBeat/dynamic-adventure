@@ -18,12 +18,11 @@ import {
 } from '@adventure/shared'
 import { FieldValue, type Transaction } from 'firebase-admin/firestore'
 import { LLM_CALLABLE_TIMEOUT_SECONDS, TURN_LOCK_TTL_MS } from '../config/limits'
-import { GEMINI_SECRETS } from '../config/secrets'
 import { db } from '../firebase'
 import { proposeRecipe, type RecipeOutcome } from '../game/crafting'
 import { prepareImageRequests } from '../game/images'
 import { StorytellerError, actionNarration } from '../game/pipeline'
-import { storyteller } from '../game/provider'
+import { MODEL_SECRETS, geminiForPlayer, keyProblemOf } from '../gemini/resolve'
 import { consumeQuotaTx, enforceRateLimit, legacyRefs, loadWorld, lockActive, ownedAdventure, readsLegacyMedia, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { ERROR_REASONS, fail, toHttpsError } from './errors'
 import { playerCallable } from './player'
@@ -47,8 +46,8 @@ const busyMessage = 'Your previous action is still being played. Wait a moment.'
  * ingredients stay in the hotbar.
  */
 export const craftItems = playerCallable<CraftItemsResponse>(
-  { secrets: GEMINI_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
-  async (request, uid) => {
+  { secrets: MODEL_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
+  async (request, uid, player) => {
     const input = parseInput(CraftItemsRequestSchema, request.data)
     await enforceRateLimit(uid, 'craft')
     const advRef = refs.adventure(input.adventureId)
@@ -84,11 +83,11 @@ export const craftItems = playerCallable<CraftItemsResponse>(
 
     let outcome: RecipeOutcome
     try {
-      outcome = await proposeRecipe(storyteller(), claim.preset, claim.a, claim.b)
+      outcome = await proposeRecipe(await geminiForPlayer(player), claim.preset, claim.a, claim.b)
     } catch (err) {
       await releaseLock(input.adventureId, token)
       await refundQuotaFor(uid, claim.day)
-      if (err instanceof StorytellerError) {
+      if (err instanceof StorytellerError && !keyProblemOf(err)) {
         console.warn(err.message, err.cause)
         throw fail('unavailable', 'Crafting is unavailable right now. Your items are untouched — try again in a moment.', ERROR_REASONS.storyteller)
       }

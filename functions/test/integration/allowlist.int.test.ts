@@ -23,7 +23,7 @@ if (!host) throw new Error('FIRESTORE_EMULATOR_HOST is not set: run `npm run tes
 
 const mock = new MockGemini()
 const PLAYER = 'player@example.com'
-const UNGUARDED = new Set<string>([CALLABLES.ping, CALLABLES.getAccess])
+const UNGUARDED = new Set<string>([CALLABLES.ping, CALLABLES.getAccess, CALLABLES.setGeminiKey, CALLABLES.removeGeminiKey])
 
 type Callable = { run: (req: CallableRequest) => Promise<unknown>; __endpoint?: { callableTrigger?: unknown } }
 const guarded = Object.entries(exported as Record<string, unknown>).filter(
@@ -98,7 +98,7 @@ describe('guest list, enforced', () => {
       const err = await fn.run(asStranger(VALID_INPUT[name])).then(() => null, (e: unknown) => e)
       expect({ name, err }).toMatchObject({ name, err: { code: 'permission-denied', details: { reason: 'not_invited' } } })
     }
-    await expect(getAccess.run(asStranger({}))).resolves.toEqual({ allowed: false, email: 'stranger@example.com', reason: 'not_invited' })
+    await expect(getAccess.run(asStranger({}))).resolves.toEqual({ allowed: false, email: 'stranger@example.com', reason: 'not_invited', via: null, key: null })
     expect(await allPaths()).toEqual(before)
     expect(mock.calls.text).toHaveLength(0)
   })
@@ -110,7 +110,7 @@ describe('guest list, enforced', () => {
   })
 
   it('lets a listed player in (address case does not matter) and the game works', async () => {
-    await expect(getAccess.run(asPlayer({}))).resolves.toEqual({ allowed: true, email: PLAYER, reason: null })
+    await expect(getAccess.run(asPlayer({}))).resolves.toEqual({ allowed: true, email: PLAYER, reason: null, via: 'allowlist', key: null })
     mock.queueText(MockGemini.textReply(JSON.stringify(demoSetup('fantasy'))))
     const { adventureId } = await exported.createAdventure.run(asPlayer(VALID_INPUT.createAdventure))
     await expect(exported.renameAdventure.run(asPlayer({ adventureId, title: 'Invited' }))).resolves.toEqual({ ok: true })
@@ -159,7 +159,7 @@ describe('getAccess inside the Functions emulator', () => {
   it('bypass (default): lets anyone in and adds them to the list, so the gated rules let them read (zero-setup local play)', async () => {
     process.env.FUNCTIONS_EMULATOR = 'true'
     delete process.env.EMULATOR_ENFORCE_ALLOWLIST
-    await expect(getAccess.run(asStranger({}))).resolves.toEqual({ allowed: true, email: 'stranger@example.com', reason: null })
+    await expect(getAccess.run(asStranger({}))).resolves.toEqual({ allowed: true, email: 'stranger@example.com', reason: null, via: 'bypass', key: null })
     expect((await db().doc('allowlist/stranger@example.com').get()).get('note')).toMatch(/Functions emulator/)
     await expect(exported.getAllowances.run(asStranger({}))).resolves.toMatchObject({ turns: { used: 0 } })
   })

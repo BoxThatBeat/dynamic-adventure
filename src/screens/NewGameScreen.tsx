@@ -6,6 +6,7 @@ import { LoadingScreen } from '../components/LoadingScreen'
 import { NEW_GAME_WRITTEN, rememberNewAdventure } from '../lib/newGame'
 import { Spinner } from '../components/Spinner'
 import { btn, input } from '../components/ui'
+import { KeyProblemLink } from '../access/KeyProblemLink'
 import { toCallError, type CallError } from '../lib/errors'
 import { currentOrientation } from '../lib/orientation'
 import { navigate } from '../lib/route'
@@ -194,6 +195,7 @@ export function NewGameScreen({ create = createAdventure }: Props) {
                   Go to your saves
                 </a>
               )}
+              {error.reason === 'gemini_key' && <KeyProblemLink />}
             </div>
           )}
           <button type="submit" className={`${btn.primary} sm:self-start`} disabled={busy}>

@@ -13,6 +13,10 @@ import {
   GetAllowancesResponseSchema,
   GetAccessResponseSchema,
   GetStorybookResponseSchema,
+  RemoveGeminiKeyResponseSchema,
+  SetGeminiKeyResponseSchema,
+  type RemoveGeminiKeyResponse,
+  type SetGeminiKeyResponse,
   type GetStorybookRequest,
   type GetStorybookResponse,
   type GetAccessResponse,
@@ -103,6 +107,15 @@ export const getAllowances = (): Promise<GetAllowancesResponse> => invoke(CALLAB
 
 /** Is the signed-in account on the guest list? Never throws for strangers (`allowed: false`). */
 export const getAccess = (): Promise<GetAccessResponse> => invoke(CALLABLES.getAccess, GetAccessResponseSchema, {})
+
+/**
+ * M18: store (or replace) the player's own Gemini key. The key goes only into this one request
+ * body (HTTPS); callers must not keep it anywhere afterwards. The answer never contains it.
+ */
+export const setGeminiKey = (key: string): Promise<SetGeminiKeyResponse> => invoke(CALLABLES.setGeminiKey, SetGeminiKeyResponseSchema, { key })
+
+/** M18: delete the player's own Gemini key (they are then locked out unless on the guest list). */
+export const removeGeminiKey = (): Promise<RemoveGeminiKeyResponse> => invoke(CALLABLES.removeGeminiKey, RemoveGeminiKeyResponseSchema, {})
 
 /**
  * The finished adventure's storybook (M15). The first request has it written by the model (up to

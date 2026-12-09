@@ -8,7 +8,8 @@ import { SettingsContext } from '../settings/settingsContext'
 import { testUser } from '../test/renderWithAuth'
 
 const getAllowances = vi.fn<() => Promise<GetAllowancesResponse>>()
-vi.mock('../api', () => ({ getAllowances: () => getAllowances() }))
+const removeGeminiKey = vi.fn<() => Promise<{ ok: true; removed: boolean }>>(async () => ({ ok: true as const, removed: true }))
+vi.mock('../api', () => ({ getAllowances: () => getAllowances(), removeGeminiKey: () => removeGeminiKey(), setGeminiKey: vi.fn<() => Promise<never>>() }))
 const { SettingsScreen } = await import('./SettingsScreen')
 
 const allowances: GetAllowancesResponse = {

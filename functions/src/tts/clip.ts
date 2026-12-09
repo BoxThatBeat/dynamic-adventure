@@ -6,7 +6,8 @@ import { db } from '../firebase'
 import { storagePaths } from '@adventure/shared'
 import { legacyRefs, liveAdventureOwner, nextUtcMidnight, refs } from '../game/store'
 import { allocateTts, refundTts } from '../game/quota'
-import { getGemini, type GeminiProvider } from '../gemini'
+import { geminiForOwner, keyProblemOf } from '../gemini/resolve'
+import { providerFrom, type GeminiSource } from '../gemini/source'
 import { sha256 } from '../gemini/media'
 import { firebaseAssetStore, type AssetFileStore } from '../images/storage'
 import { wavToMp3 } from './encode'
@@ -72,14 +73,18 @@ export type ClipResult =
   | { status: 'unavailable'; reason: string }
 
 export interface ClipDeps {
-  gemini: GeminiProvider
+  /**
+   * M18: the speakLine callable passes `() => geminiForPlayer(player)` (resolved only on a miss);
+   * the default (owner's uid → payer) is the same rule for callers without a Player.
+   */
+  gemini: GeminiSource
   store: AssetFileStore
   now: () => number
   sleep: (ms: number) => Promise<void>
 }
 
 export function defaultClipDeps(): ClipDeps {
-  return { gemini: getGemini(), store: firebaseAssetStore(), now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }
+  return { gemini: geminiForOwner, store: firebaseAssetStore(), now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }
 }
 
 function parseClip(data: unknown): TtsClipDoc | null {
@@ -145,7 +150,8 @@ export async function synthesiseClip(owner: ClipOwner, spec: ClipSpec, deps: Cli
   if (claim.kind === 'wait') return waitForClip(adventureId, id, deps)
 
   try {
-    const speech = await deps.gemini.textToSpeech({ model: MODELS.tts, text, voice: spec.voice, style: spec.style, tag: 'tts' })
+    const gemini = await providerFrom(deps.gemini, uid)
+    const speech = await gemini.textToSpeech({ model: MODELS.tts, text, voice: spec.voice, style: spec.style, tag: 'tts' })
     const mp3 = wavToMp3(speech.audio)
     const path = ttsPaths.clip(uid, adventureId, id)
     const url = await deps.store.savePublic(path, mp3.data, mp3.mimeType)
@@ -163,7 +169,7 @@ export async function synthesiseClip(owner: ClipOwner, spec: ClipSpec, deps: Cli
     }
     return { status: 'ready', url: done, cached: false }
   } catch (err) {
-    console.warn('voice clip failed', id, err)
+    console.warn('voice clip failed', id, keyProblemOf(err) ? `the player’s Gemini key: ${keyProblemOf(err)!.problem}` : err)
     await failClip(adventureId, id, token, err, deps.now())
     await refundUnits(uid, claim.day, units)
     return { status: 'unavailable', reason: 'the voice model failed' }

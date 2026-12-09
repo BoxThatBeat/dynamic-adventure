@@ -15,9 +15,9 @@ import {
 } from '@adventure/shared'
 import { HttpsError } from 'firebase-functions/v2/https'
 import { LLM_CALLABLE_TIMEOUT_SECONDS, STORYBOOK_CLAIM_TTL_MS, STORYBOOK_POLL_MS, STORYBOOK_WAIT_MS } from '../config/limits'
-import { GEMINI_SECRETS } from '../config/secrets'
 import { db } from '../firebase'
-import { storyteller } from '../game/provider'
+import { MODEL_SECRETS, geminiForPlayer } from '../gemini/resolve'
+import type { GeminiProvider } from '../gemini/types'
 import { allocateStorybook, refundStorybook } from '../game/quota'
 import { enforceRateLimit, nextUtcMidnight, ownedAdventure, refs, resetPhrase } from '../game/store'
 import { buildStorybookInput, generateStorybook } from '../storybook/storybook'
@@ -37,11 +37,11 @@ import { parseInput } from './util'
  * over). If the model call fails the claim is removed and the daily count refunded, so the player
  * can simply try again. Unfinished adventures get no book: it would freeze half a story.
  */
-export const getStorybook = playerCallable<GetStorybookResponse>({ secrets: GEMINI_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS }, async (request, uid) => {
+export const getStorybook = playerCallable<GetStorybookResponse>({ secrets: MODEL_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS }, async (request, uid, player) => {
   const input = parseInput(GetStorybookRequestSchema, request.data)
   await enforceRateLimit(uid, 'storybook')
   try {
-    return await storybookFor(input.adventureId, uid)
+    return await storybookFor(input.adventureId, uid, () => geminiForPlayer(player))
   } catch (err) {
     throw toHttpsError(err)
   }
@@ -54,12 +54,13 @@ type Claim =
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-export async function storybookFor(adventureId: string, uid: string): Promise<GetStorybookResponse> {
+/** `gemini`: the provider that pays, resolved only if a book has to be written (M18). */
+export async function storybookFor(adventureId: string, uid: string, gemini: () => Promise<GeminiProvider>): Promise<GetStorybookResponse> {
   const waitUntil = Date.now() + STORYBOOK_WAIT_MS
   for (;;) {
     const step = await claim(adventureId, uid, Date.now())
     if (step.kind === 'ready') return respond(adventureId, step.adventure, step.book, true)
-    if (step.kind === 'claimed') return write(adventureId, uid, step)
+    if (step.kind === 'claimed') return write(adventureId, uid, step, gemini)
     // Someone else is writing it (a double tap, another device): wait for theirs.
     const book = await waitForBook(adventureId, waitUntil)
     if (book) return respond(adventureId, null, book, true, uid)
@@ -138,12 +139,12 @@ async function parseRooms(docs: { data(): unknown }[]): Promise<Record<string, R
   return rooms
 }
 
-async function write(adventureId: string, uid: string, step: Extract<Claim, { kind: 'claimed' }>): Promise<GetStorybookResponse> {
+async function write(adventureId: string, uid: string, step: Extract<Claim, { kind: 'claimed' }>, gemini: () => Promise<GeminiProvider>): Promise<GetStorybookResponse> {
   try {
     const { turns, rooms } = await loadStory(adventureId)
     const input = buildStorybookInput(step.adventure, turns, rooms)
     if (!input.chapters.length) throw new HttpsError('internal', 'This adventure has no places to tell of.')
-    const result = await generateStorybook(storyteller(), input, { actTitles: step.adventure.outline.acts.map((a) => a.title) })
+    const result = await generateStorybook(await gemini(), input, { actTitles: step.adventure.outline.acts.map((a) => a.title) })
     const ref = refs.storybook(adventureId)
     const stored = await db().runTransaction(async (tx) => {
       const [advSnap, snap] = await Promise.all([tx.get(refs.adventure(adventureId)), tx.get(ref)])

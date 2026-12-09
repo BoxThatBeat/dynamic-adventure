@@ -144,7 +144,8 @@ button opens the Auth emulator's fake Google account picker.
 Inside the Functions emulator all Gemini calls go to `MockGemini` (deterministic placeholder art, a beeping "voice" with
 one tone per word, a 4–5 s pentatonic tune per theme prompt instead of Lyria, and the demo storyteller below). To try the real API locally, put `GEMINI_API_KEY=...` in
 `functions/.secret.local` (gitignored) and start the emulators with `GEMINI_PROVIDER=real npm run emulators`. That costs
-money. Without a real key, create `functions/.secret.local` with `GEMINI_API_KEY=unused` to silence a harmless secret warning.
+money. Without a real key, create `functions/.secret.local` with `GEMINI_API_KEY=unused` to silence a harmless secret warning
+(M18: `BYOK_ENCRYPTION_KEY` may stay unset there; the Functions emulator then uses a fixed emulator-only key).
 
 For a client build against the real project, copy `.env.example` to `.env.local` and fill it from Firebase console >
 Project settings > Your apps > Web app. `npm run dev` then talks to the real project.
@@ -178,14 +179,17 @@ plays once; walk away and back to hear it again.
 
 ## Access control (guest list)
 
-The game is **invite-only**. Only Google accounts whose email address is on the guest list (the allowlist) can play; anyone
-else who signs in sees a "You're not on the guest list" screen showing the account they used, with **Check again**,
-**Sign in with a different account** and **Sign out**, and nothing else (no game screens, no Firestore listeners, no other
-calls).
+The game is **invite-only, or bring your own key** (M18). Google accounts whose email address is on the guest list (the
+allowlist) play on the owner's Gemini key. Anyone else who signs in sees the **key screen** ("Play with your own Gemini
+key", showing the account they used): they can paste their own Gemini API key and then play with **only their key**
+(billed to their Google account; the owner still pays for Firebase), or use **Check again**, **Sign in with a different
+account** and **Sign out**. Until then they get nothing else (no game screens, no Firestore listeners, no calls but
+`getAccess` and the key callables). See [Own Gemini keys](#own-gemini-keys-m18).
 
-**This is the only protection against strangers.** There is no global budget and no invite code. The per-player daily
-caps (turns, pictures, voice, themes; see [Costs](#costs)) still apply to every invited player, so the worst case is
-"number of invited players × the per-player daily worst case". Keep the list to people you trust with that.
+**The guest list is the only protection of the owner's key.** There is no global budget and no invite code. The
+per-player daily caps (turns, pictures, voice, themes; see [Costs](#costs)) still apply to every invited player, so the
+worst case on the owner's key is "number of invited players × the per-player daily worst case". Keep the list to people
+you trust with that. Key players never touch the owner's key (they cost the owner only Firebase usage).
 
 ### How it works
 
@@ -199,17 +203,21 @@ caps (turns, pictures, voice, themes; see [Costs](#costs)) still apply to every 
   (`functions/src/callables/player.ts`), which runs the one guard, `requirePlayer` (`functions/src/access/allowlist.ts`),
   before anything else: before input parsing, rate-limit buckets or quota counters. The guard takes the email from the
   verified ID token and requires `email_verified === true` and a Google sign-in (`firebase.sign_in_provider ==
-  'google.com'`); then `allowlist/{lower-cased email}` must exist. Otherwise the call fails with `permission-denied` and
-  `details.reason = 'not_invited'` (plus `details.denial`: `not_invited`, `email_unverified`, `wrong_provider` or
-  `no_email`). A stranger therefore costs one Firestore read per call and never gets a `users/{uid}` document.
+  'google.com'`); then `allowlist/{lower-cased email}` must exist, **or** (M18) `byokKeys/{uid}` must hold a key with
+  status `valid`. Otherwise the call fails with `permission-denied` and `details.reason = 'not_invited'` (plus
+  `details.denial`: `not_invited`, `key_invalid`, `email_unverified`, `wrong_provider` or `no_email`). A stranger therefore
+  costs two Firestore reads per call and never gets a `users/{uid}` document. The key callables are not guarded (they are how a
+  stranger gets in): `setGeminiKey` needs a verified Google sign-in, `removeGeminiKey` only a sign-in (it deletes the
+  caller's own record and nothing else).
   `functions/src/callables/guard.test.ts` calls every exported callable as a stranger and fails if one gets through, so a
   new callable cannot forget the check.
 - The client asks the `getAccess` callable once after sign-in (and on "Check again"); it answers `{ allowed, email,
-  reason }` without throwing. If any callable later answers `not_invited` (you removed someone while they were playing),
+  reason, via, key }` without throwing (`via`: `allowlist`, `key` or `bypass`; `key`: last 4, dates, status, never the key). If any callable later answers `not_invited` (you removed someone while they were playing),
   the client switches to the same screen.
 - **Firestore rules**: every client read (own adventures and their subcollections, which since M17 include their media;
-  own settings; the read-only global `assets`, `recipes`, `themes` of old saves) also requires a guest-list entry (`player()` in `firestore.rules`: verified Google sign-in plus `exists()` of
-  the entry). That costs one extra document read per request (per query or listener start, not per document returned).
+  own settings; the read-only global `assets`, `recipes`, `themes` of old saves) also requires a guest-list entry or a
+  valid own key (`player()` in `firestore.rules`: verified Google sign-in plus `exists()` of the entry, or `get()` of
+  `byokKeys/{uid}` with status `valid`; the rules can read that record, clients cannot). That costs one extra document read per request (per query or listener start, not per document returned).
   A signed-in user may `get` only their own entry; nobody can list the collection or write it from a client. Storage:
   `media/{uid}/{adventureId}/…` is readable only by `uid` (never `sources/`); the old files under `assets/` stay
   public-read (unguessable hashed names, immutable, as before). Nobody writes Storage from a client.
@@ -242,6 +250,35 @@ each warm Functions instance caches a "yes" for 60 s (`ALLOWLIST_CACHE_TTL_MS` i
 Listeners a removed player already has open may keep delivering updates until they reconnect; their next callable
 switches them to the guest-list screen, which closes everything.
 
+### Own Gemini keys (M18)
+
+- **Who uses which key.** Every model call (story, cast, crafting, voice, pictures, themes, storybook) gets its provider
+  from one resolver, `functions/src/gemini/resolve.ts` (`geminiForPlayer` in callables, `geminiForOwner(ownerUid)` in the
+  picture and theme triggers). On the guest list: the owner's key. Otherwise a valid stored key: that key, and only it;
+  a failure on it is never retried on the owner's key. **On the list and with a stored key: the owner's key** (the stored
+  key is kept but unused; Settings says so). The owner key's secret is private to that file; a unit test fails if any
+  other source file reads `GEMINI_API_KEY` or builds a `RealGemini`.
+- **Storage.** `byokKeys/{uid}` (server-only; rules deny every client read and write): AES-256-GCM ciphertext, random
+  12-byte IV, auth tag, the uid as associated data (a record copied to another uid does not decrypt), encrypted with the
+  secret `BYOK_ENCRYPTION_KEY` (32 random bytes, base64); plus `last4`, `addedAtMs`, `lastValidatedAtMs`, `status`
+  (`valid` / `invalid`) and `problem` (`free_tier`, `billing`, `quota`, `denied` or none). The plaintext is stored
+  nowhere and never logged, returned or written into another document; errors from a player's key are redacted before
+  they are logged or stored. `byokAttempts/{uid}` counts refused submissions per UTC day (server-only too).
+- **Adding a key** (`setGeminiKey`): format check, then one free `models.list` call with the key (never a generation
+  call). A refused key ("invalid") and network trouble are told apart; refused keys and malformed input count towards
+  `DAILY_KEY_FAILURES` (10 per day), and submissions are rate-limited (`RATE_LIMITS.keySubmit`: 3 at once, then one per
+  20 s). Both in `functions/src/config/limits.ts`.
+- **Removing it** (`removeGeminiKey`, Settings > Your Gemini key > Remove): deletes the record. Key access is never
+  cached, so the next callable and the next rules check refuse them; the client shows the key screen. Their adventures
+  stay stored (they are back if they add a key again).
+- **When the key fails during play**: refused / deleted → the key is marked `invalid` and the player is sent to the key
+  screen ("Google no longer accepts the key you added (••••abcd)"); billing, quota or permission trouble → a specific
+  message with a link to the key settings (the turn or daily action is refunded as for any failed call); **free tier**
+  (pictures and music answer `429 … limit: 0`) → the story goes on in words, the pictures fail with `problem: free_tier`
+  and the scene explains it once per session; further pictures are skipped without asking Google for 30 minutes.
+- **Daily caps and rate limits** apply to key players exactly as to invited players (they protect Firebase usage and
+  keep a runaway client from spending a player's money).
+
 ### On the emulators
 
 Zero setup by default: inside the Functions emulator (`FUNCTIONS_EMULATOR=true`) the guard is **bypassed**, and
@@ -255,6 +292,13 @@ Emulator UI (http://localhost:4000/firestore). In enforce mode the emulator read
 removals show at once. Entries auto-added during an earlier bypass session still count: delete them, or restart the
 emulators (data is not persisted). `npm run test:e2e` always runs with enforcement on, and the integration and rules
 tests test it directly.
+
+Own keys on the emulators: the mock model checks nothing, so any obviously fake key of the right shape works (e.g.
+`AIzaFAKE-local-test-NOTREAL-0000`). Words in the key steer the mock (`functions/src/gemini/mockKeys.ts`): `invalid` is
+refused, `netfail` looks like network trouble, `revoked` passes the check and then fails, `freetier` cannot draw
+pictures or music, `nobilling` needs billing, `overquota` has spent its quota. Without `BYOK_ENCRYPTION_KEY` in
+`functions/.secret.local` the Functions emulator encrypts with a fixed, public, emulator-only key (deployed functions
+refuse to run without the real secret).
 
 ## Tests
 
@@ -444,6 +488,9 @@ List prices from https://aistudio.google.com/docs/pricing, checked 2026-12-06. N
 - Players can switch off wounded looks, room changes and character changes in Settings; those edits are then told in text
   and never drawn (the server enforces it), which only lowers the picture cost.
 - Text and TTS models have a free tier; image and music models do not.
+- Players with their **own Gemini key** (M18) pay these model costs on their Google account; the owner pays only their
+  Firebase usage. The key screen quotes roughly $2.75–$3.60 per long adventure (the pictures) plus a little for text,
+  voices and themes.
 - These are **per invited player**. There is no global budget: the [guest list](#access-control-guest-list) is what keeps
   strangers out, so the daily worst case is the number of people on it times the figures above.
 
@@ -468,6 +515,12 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    firebase login
    firebase use dynamic-adventure
    firebase functions:secrets:set GEMINI_API_KEY      # paste the key; it never goes into the repo or the client
+   ```
+   **M18, required**: the encryption key for players' own Gemini keys (32 random bytes, base64; never printed, never in the
+   repo). Set it once and keep it: changing it makes every stored player key undecryptable (those players are asked
+   for their key again).
+   ```sh
+   openssl rand -base64 32 | tr -d '\n' | firebase functions:secrets:set BYOK_ENCRYPTION_KEY --data-file=-
    ```
 4. Storage CORS: **no longer required** since M15 removed the postcard (the only code that drew pictures onto a canvas;
    the storybook uses plain `<img>`, audio uses plain media elements). `cors.json` is kept and is harmless; it was
@@ -512,6 +565,13 @@ Do these in order. Nothing in this list has been run by the build agent; it only
    `firebase functions:delete generateAsset generateTheme --region northamerica-northeast1` and deploy again. The deploy
    changes no data; cleaning the old global media is a separate, optional step (`npm run legacy-media`, dry run first;
    see `.planning/NOTES-FOR-USER.md` "M17").
+   M18 adds the callables `setGeminiKey` and `removeGeminiKey` (Cloud Run services `setgeminikey` and
+   `removegeminikey`), gives the model-calling functions the secret `BYOK_ENCRYPTION_KEY`, and changes the Firestore
+   rules (`byokKeys`, `byokAttempts`, and `player()` admitting key players). Set the secret first (step 3), then deploy.
+   If the key screen's "Use my key" fails with an HTML 403, add the public invoker binding:
+   ```sh
+   for s in setgeminikey removegeminikey; do gcloud run services add-iam-policy-binding $s --region northamerica-northeast1 --member=allUsers --role=roles/run.invoker; done
+   ```
 8. Optional, **App Check** (not built in): it would make it harder for scripts outside the web app to call the
    functions. To add it: register the web app with reCAPTCHA Enterprise in the console's App Check page, call
    `initializeAppCheck` in `src/firebase.ts`, and set `enforceAppCheck: true` on the callables (in

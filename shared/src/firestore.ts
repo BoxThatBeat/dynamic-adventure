@@ -24,6 +24,19 @@ export const COLLECTIONS = {
    * client-writable. A signed-in player may `get` only their own entry.
    */
   allowlist: 'allowlist',
+  /**
+   * M18, server-only (rules deny every client read and write): `byokKeys/{uid}`, a player's own
+   * Gemini API key, encrypted with AES-256-GCM (functions/src/byok/crypto.ts), plus last 4
+   * characters, added / last-validated times and status. The Firestore rules read its `status`
+   * (via get(), which does not make it client-readable) to let a key player read their games.
+   */
+  byokKeys: 'byokKeys',
+  /**
+   * M18, server-only: `byokAttempts/{uid}`, the key-submission rate bucket and today's count of
+   * refused keys. Kept apart from `byokKeys` so removing a key does not reset the count, and from
+   * `users/{uid}` so someone who is not let in still gets no user document.
+   */
+  byokAttempts: 'byokAttempts',
 } as const
 
 /** Per-player private docs under `users/{uid}/private/{doc}` (owner may read; no client writes). */

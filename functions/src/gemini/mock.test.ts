@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { getGemini, getMockGemini, MockGemini, resolveProviderKind, setGeminiProvider } from './index'
+import { geminiForPlayer, getMockGemini, MockGemini, resolveProviderKind, setGeminiProvider } from './index'
+
+/** A guest-list player: the owner's key (here the shared mock). */
+const listed = { uid: 'p', email: 'p@example.com', via: 'allowlist' as const }
 
 const userMsg = (text: string) => ({ role: 'user' as const, parts: [{ text }] })
 
 describe('provider selection', () => {
   afterEach(() => setGeminiProvider(null))
 
-  it('uses the mock in tests (GEMINI_PROVIDER=mock from vitest.config.ts)', () => {
+  it('uses the mock in tests (GEMINI_PROVIDER=mock from vitest.config.ts)', async () => {
     expect(process.env.GEMINI_PROVIDER).toBe('mock')
-    expect(getGemini()).toBe(getMockGemini())
-    expect(getGemini().kind).toBe('mock')
+    const gemini = await geminiForPlayer(listed)
+    expect(gemini.kind).toBe('mock')
+    getMockGemini().queueText(MockGemini.textReply('from the shared mock'))
+    expect((await gemini.generateText({ messages: [] })).text).toBe('from the shared mock')
+    getMockGemini().reset()
   })
 
   it('resolves the kind from env', () => {
@@ -20,10 +26,12 @@ describe('provider selection', () => {
     expect(() => resolveProviderKind({ GEMINI_PROVIDER: 'openai' })).toThrow(/GEMINI_PROVIDER/)
   })
 
-  it('allows an explicit override', () => {
+  it('allows an explicit override', async () => {
     const custom = new MockGemini()
     setGeminiProvider(custom)
-    expect(getGemini()).toBe(custom)
+    custom.queueText(MockGemini.textReply('custom'))
+    expect((await (await geminiForPlayer(listed)).generateText({ messages: [] })).text).toBe('custom')
+    expect(custom.calls.text).toHaveLength(1)
   })
 })
 
@@ -79,10 +87,10 @@ describe('MockGemini', () => {
     const mock = getMockGemini()
     const fake = { image: { mimeType: 'image/png', data: Buffer.from('x') } }
     mock.queueImage(fake)
-    expect(await getGemini().generateImage({ prompt: 'p' })).toBe(fake)
+    expect(await (await geminiForPlayer(listed)).generateImage({ prompt: 'p' })).toBe(fake)
     mock.reset()
     expect(mock.calls.image).toHaveLength(0)
-    expect(mock.pending()).toEqual({ text: 0, image: 0, edit: 0, tts: 0, music: 0 })
+    expect(mock.pending()).toEqual({ text: 0, image: 0, edit: 0, tts: 0, music: 0, list: 0 })
   })
 })
 

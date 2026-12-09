@@ -1313,3 +1313,156 @@ adventure's own pictures.
   which every picture prompt and picture id already used, so nothing else in the picture pipeline changed.
 - For M18 (bring your own key): every media document and file sits under an adventure, and the Storage path starts
   with the owner's uid; jobs read the owner from the adventure. "Who pays" can be answered as "the adventure's owner".
+
+## M18 — Bring your own Gemini key
+
+Someone who is not on the guest list now sees **"Play with your own Gemini key"** instead of the dead end. They paste
+their own key, and from then on everything they play is made with **their key only** and billed to their Google account.
+The owner still pays for Firebase (functions, Firestore, Storage) for them.
+
+### What you must do at deploy (once)
+
+1. Set the new secret **before** deploying (32 random bytes, base64; it is never printed and never goes in the repo):
+   ```sh
+   openssl rand -base64 32 | tr -d '\n' | firebase functions:secrets:set BYOK_ENCRYPTION_KEY --data-file=-
+   ```
+   Keep it. If it is ever changed or lost, every stored player key becomes unreadable: those players are simply asked
+   for their key again (the server treats an unreadable record as no key). The functions declare the secret, so a deploy
+   without it should fail at the secret check (not verified: nothing was deployed); if it were empty at run time, key
+   players' calls fail with `ByokConfigError` while listed players are unaffected. Only the Functions emulator falls back
+   to a fixed public test key.
+2. `firebase deploy` (rules, functions, hosting). New callables: **`setGeminiKey`** and **`removeGeminiKey`** (Cloud Run
+   services `setgeminikey`, `removegeminikey`). They need the **public invoker** binding like every callable; if "Use
+   my key" fails with an HTML 403:
+   ```sh
+   for s in setgeminikey removegeminikey; do gcloud run services add-iam-policy-binding $s --region northamerica-northeast1 --member=allUsers --role=roles/run.invoker; done
+   ```
+   The functions that make model calls (`createAdventure`, `takeTurn`, `craftItems`, `speakLine`, `getStorybook`,
+   `generateAsset`, `generateTheme`) now also mount `BYOK_ENCRYPTION_KEY`; `setGeminiKey` mounts only
+   `BYOK_ENCRYPTION_KEY`, never `GEMINI_API_KEY` (pinned by `functions/src/callables/guard.test.ts`).
+3. Nothing else changes for the guest list: listed people play on your key exactly as before.
+
+### Data model
+
+- **`byokKeys/{uid}`** (server-only: the rules deny every client read and write; the rules themselves `get()` it to see
+  `status`): `v: 1`, `alg: 'aes-256-gcm'`, `iv` (12 random bytes per record, base64), `ct` (ciphertext), `tag` (GCM auth
+  tag), `keyId` (random id of this key, so a late failure of a replaced key cannot mark the new one), `last4`,
+  `addedAtMs`, `lastValidatedAtMs`, `status` (`valid` | `invalid`), `statusAtMs`, `problem` (`free_tier` | `billing` |
+  `quota` | `denied` | null), `problemAtMs`. Associated data is `byok:v1:<uid>`: a record copied to another user's id does
+  not decrypt. The plaintext key is stored nowhere else.
+- **`byokAttempts/{uid}`** (server-only): `day`, `failures` (refused submissions today), and the submission rate-limit
+  bucket. Kept separate so removing a key does not reset the failure count, and so a stranger never gets a `users` doc.
+- `AssetDoc.problem` (pictures and themes): which key problem made it fail, for the scene's explanation.
+- `getAccess` returns `via` (`allowlist` | `key` | `bypass`) and `key` (last 4, added / validated dates, status,
+  problem). Settings reads these; the key itself never leaves the server.
+
+### How the key is used (one choke point)
+
+`functions/src/gemini/resolve.ts` is the only place a model provider is made. The owner's `GEMINI_API_KEY` is a
+module-private secret there. Callables call `geminiForPlayer(player)` (the guard's answer); the picture and theme
+triggers and the voice job call `geminiForOwner(adventureOwnerUid)`, which looks the owner up in Firebase Auth and
+applies the same rule. The rule: **on the guest list → your key; else a valid stored key → their key; else refused.** A
+unit test scans the source and fails if any other file reads `GEMINI_API_KEY`, calls `defineSecret` (except the BYOK
+crypto module), builds a `RealGemini`, or reaches the mock directly. Every provider is wrapped: errors from a player's
+key are classified (invalid / billing / free tier / quota / denied / network), recorded on the record, and turned into
+a friendly error; the original error (which may echo the key) is dropped and its message redacted before anything logs
+or stores it. Nothing ever retries on your key.
+
+Call sites: setup (`createAdventure`), the story turn with its orchestrator, narrator, memory summaries and owed-cast
+calls (`takeTurn` → `runStoryTurn`), crafting (`craftItems`), voice (`speakLine` → `synthesiseClip`), the storybook
+(`getStorybook`), pictures and edits (`generateAsset` → `runAssetJob`), themes (`generateTheme` → `runThemeJob`), and the
+key check itself (`setGeminiKey` → `checkPlayerKey`, a `models.list` call only).
+
+### What players see
+
+- **Key screen**: two sentences (what a key is; play is billed to their Google account, roughly $2.75–$3.60 per long
+  adventure for the pictures plus a little for text, voices and themes), the password-type field (no autocomplete,
+  spellcheck, autocorrect or capitalisation; password managers asked to ignore it; emptied on submit; never kept in
+  React state or any storage), "Checking with Google…", the specific refusal, and a `<details>` titled **"How to create
+  a key"**, closed by default. Plus Check again / Sign in with a different account / Sign out.
+- **Settings > Your Gemini key** (only if they have one): "Your key ••••abcd, added 8 Dec 2026", Replace (inline form)
+  and Remove (asks first). A listed player with a stored key is told the game's own key is used, not theirs.
+- **After Remove**: the record is deleted; key access is never cached, so the very next call and the next Firestore
+  read are refused, and the app shows the key screen. Their adventures stay stored; adding a key again brings them back.
+- **Key refused mid-play** (deleted / restricted at Google): the key is marked invalid; the call answers `not_invited`
+  with denial `key_invalid`, which already swaps the app to the key screen, now with "Google no longer accepts the key
+  you added (••••abcd) … Your adventures are safe."
+- **Billing / quota / permission problems**: a specific message ("…needs billing turned on…", "…reached a Google usage
+  limit…") with a "Your Gemini key" link to Settings; the turn or daily action is refunded as for any failed call. Only a
+  quota problem offers Retry.
+- **Free-tier key**: the story plays (text and voices work on the free tier); pictures and themes fail with
+  `problem: free_tier`. The scene says once per session "Your Gemini key is on Google's free tier, which can't draw
+  pictures (or music)…" (later just "No pictures on your key's free tier."), with the link to Settings, where the same
+  is explained. After one refusal, pictures and music are skipped for 30 minutes without asking Google (no wasted
+  calls); a later success clears the note. The M10 scene gate already treats failed pictures as settled, so nothing waits.
+
+### Threat notes
+
+- The key travels once, in the `setGeminiKey` request body over HTTPS. It is never returned (responses carry last4),
+  never logged (only the trouble class is logged), never put in an error, URL, asset/theme/clip document or file name.
+  `functions/test/integration/byok.int.test.ts` submits recognisable fake keys, plays, triggers failures whose raw errors
+  contain the key, and then greps every Firestore document, every Storage file name and its metadata, every captured
+  console line and every callable response for the key, the key minus its last 4, and every 12-character window of it.
+  The e2e spec repeats the Firestore grep against the emulator the browser used.
+- Anyone with a Google account can now sign in and reach two callables. `setGeminiKey` is rate-limited (3 at once, then
+  one per 20 s) and refuses after 10 failed keys per user per UTC day (network trouble does not count; after the cap
+  Google is not even asked). It needs a verified Google sign-in. A user with neither a listed address nor a valid key can
+  call only `getAccess`, `setGeminiKey`, `removeGeminiKey` and `ping`: none of them makes a paid model call (the key
+  check is a free `models.list`). The guard test calls every other callable as such a stranger.
+- Encryption protects the keys against a leaked Firestore export or a mis-set rule, not against someone who can run
+  code as the functions' service account (it can read the secret too). Firestore's own encryption at rest still applies.
+- A key player's own costs are bounded by the same daily caps as invited players (100 pictures, 300 turns, …) and by
+  whatever spend cap they set at Google.
+- Not built: App Check (unchanged from before; see the README). Auth abuse such as mass account creation costs you only
+  Firestore reads and Cloud Run invocations.
+
+### Decisions
+
+- **Listed and with a key → your key** (the default from the plan). Their stored key is kept but unused; Settings says
+  so. To make such players pay themselves, swap the first two checks in `geminiForPlayer` / `geminiForOwner`.
+- **One server-only record** holds the ciphertext and the status; the rules read its `status` with `get()` instead of a
+  separate client-visible marker. Settings gets the summary from `getAccess`.
+- **Key access is not cached** (the guest list's 60 s cache stays), so removal and invalidation work on the next call.
+- **Format check is loose** (20–200 characters of `A–Z a–z 0–9 . _ ~ + / = -`, no prefix rule): Google's new AI Studio
+  "auth keys" (since 2026-05-28) are reported to start with `AQ.`, older keys with `AIza`, and no format is officially
+  documented. The free list call is the real check.
+- **Free tier** is a recorded problem, not a refusal: the player keeps playing in text. Media is skipped for 30 minutes
+  after a free-tier refusal, then tried once again (billing may have been turned on).
+- **Daily caps and rate limits are the same for key players.** They protect your Firebase bill and stop a runaway
+  client spending the player's money. I would keep them; if key players ask for more, `DAILY_IMAGE_LIMIT` is the one
+  that bites first (one long adventure ≈ 80 pictures of 100).
+- **Legacy global media** (pre-M17 saves) is only ever read, never generated, for anyone; a key player can only have
+  such a save if they were once on the list.
+
+### Sources for the guide (read 2026-12-08)
+
+The `ai.google.dev/gemini-api/docs/*` pages now redirect (301) to `aistudio.google.com/docs/*`.
+
+- https://aistudio.google.com/docs/api-key — creating keys, projects ("Default Gemini Project", Import projects), key types
+- https://aistudio.google.com/docs/billing — free vs paid, "Set up billing", Prepay ($5 minimum; HTTP 402 when spent), spend cap
+- https://aistudio.google.com/docs/pricing — prices (text and TTS double on 2027-01-01; image and Lyria have no free tier)
+- https://aistudio.google.com/docs/rate-limits — tiers (Tier 1 caps), limits per project
+- https://aistudio.google.com/docs/terms — 18+, EEA/Switzerland/UK paid services only, free-tier data use (effective 2026-03-23)
+- https://aistudio.google.com/docs/api-errors.md and https://aistudio.google.com/docs/troubleshooting — error codes
+- https://docs.cloud.google.com/billing/docs/how-to/budgets — budget alerts (50/90/100 %; alerts do not cap)
+- https://docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps — spend-cap budgets (Gemini API supported)
+- https://docs.cloud.google.com/docs/authentication/api-keys — deleting keys (restorable for 30 days)
+- https://docs.cloud.google.com/billing/docs/how-to/modify-project — disabling billing
+- https://docs.cloud.google.com/resource-manager/docs/delete-restore-projects — shutting a project down
+
+Not documented anywhere official (so the guide words it carefully): whether `models.list` is free (it is a metadata call;
+the docs only say failed calls and token counting are not billed), the exact `AQ.` key prefix (forum reports), and the
+exact AI Studio clicks to delete a key (the guide uses the Cloud console Credentials page, which is documented). The
+"limit: 0" free-tier error text is from forum threads and from this project's own live run on 2026-12-06.
+
+### Deviations
+
+- **Emulator fallback encryption key**: the Functions emulator uses a fixed, public, emulator-only key when
+  `BYOK_ENCRYPTION_KEY` is unset (`.secret.local` is gitignored, so a fresh clone would otherwise not run); unit and
+  integration tests set a fixed test value in their vitest configs. Deployed functions never use the fallback.
+- **The cost sentence** says "roughly $2.75–$3.60 … for the pictures, plus a little for text, voices and music": the
+  README's per-adventure figures cover pictures only, and Google doubles the text and TTS prices on 2027-01-01.
+- **Removal does not delete the attempts counter** (`byokAttempts`), on purpose (otherwise remove/re-add would reset the
+  failure cap). It holds no key material.
+- The not-invited screen is kept for sign-ins that can't be matched safely (no email, unverified, not Google); they
+  cannot add a key either (`setGeminiKey` needs a verified Google sign-in).

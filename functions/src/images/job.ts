@@ -3,7 +3,9 @@ import { AssetDocSchema, type AssetDoc, type AssetFile } from '@adventure/shared
 import { MAX_IMAGE_SIZE, type ImageSizeTier } from '../config/models'
 import { db } from '../firebase'
 import { legacyRefs, liveAdventureOwner, readsLegacyMedia, refs } from '../game/store'
-import { getGemini, type AspectRatio, type GeminiProvider } from '../gemini'
+import { geminiForOwner, keyProblemOf } from '../gemini/resolve'
+import { providerFrom, type GeminiSource } from '../gemini/source'
+import type { AspectRatio } from '../gemini/types'
 import { chooseKeyColor, type KeyColor } from './chroma'
 import { outputKindOf, processBackground, processTransparent, sniffImageType, type EncodedImage } from './process'
 import { backgroundPrompt, iconPrompt, scarEditPrompt, spritePrompt, variantEditPrompt } from './prompts'
@@ -54,13 +56,14 @@ export function generationSpec(doc: AssetDoc, parent: EditParent | null): Genera
 }
 
 export interface AssetJobDeps {
-  gemini: GeminiProvider
+  /** M18: production resolves the adventure owner's payer (`geminiForOwner`); tests pass a provider. */
+  gemini: GeminiSource
   store: AssetFileStore
   now: () => number
 }
 
 export function defaultJobDeps(): AssetJobDeps {
-  return { gemini: getGemini(), store: firebaseAssetStore(), now: Date.now }
+  return { gemini: geminiForOwner, store: firebaseAssetStore(), now: Date.now }
 }
 
 export type AssetJobResult = 'ready' | 'failed' | 'waiting' | 'skipped'
@@ -133,16 +136,18 @@ export async function runAssetJob(adventureId: string, assetId: string, deps: As
   try {
     const spec = generationSpec(doc, parent)
     const tag = `asset:${doc.kind}:${assetId.slice(0, 8)}`
+    // M18: whose key pays is decided here, by the adventure's owner, right before the call.
+    const gemini = await providerFrom(deps.gemini, at.uid)
     const response =
       spec.mode === 'edit'
-        ? await deps.gemini.editImage({
+        ? await gemini.editImage({
             prompt: spec.prompt,
             image: await loadSource(deps.store, spec.sourcePath!),
             aspectRatio: spec.aspectRatio,
             imageSize: spec.imageSize,
             tag,
           })
-        : await deps.gemini.generateImage({ prompt: spec.prompt, aspectRatio: spec.aspectRatio, imageSize: spec.imageSize, tag })
+        : await gemini.generateImage({ prompt: spec.prompt, aspectRatio: spec.aspectRatio, imageSize: spec.imageSize, tag })
 
     const source = response.image.data
     const outKind = outputKindOf(doc.kind)
@@ -178,13 +183,15 @@ export async function runAssetJob(adventureId: string, assetId: string, deps: As
     await requeueWaitingChildren(adventureId, assetId, deps.now)
     return 'ready'
   } catch (err) {
-    const message = (err instanceof Error ? err.message : String(err)).slice(0, 500)
+    // Errors from the providers are already scrubbed of keys (gemini/resolve.ts BoundGemini).
+    const keyProblem = keyProblemOf(err)?.problem ?? null
+    const message = (keyProblem ? `the player’s own Gemini key: ${keyProblem}` : err instanceof Error ? err.message : String(err)).slice(0, 500)
     console.warn('asset generation failed', adventureId, assetId, doc.kind, message)
     await db().runTransaction(async (tx) => {
       const snap = await tx.get(ref)
       const current = snap.exists ? parseAsset(snap.data()) : null
       if (current?.status === 'generating' && current.claim?.token === token) {
-        tx.update(ref, { status: 'failed', error: message, claim: null, updatedAtMs: deps.now() })
+        tx.update(ref, { status: 'failed', error: message, problem: keyProblem, claim: null, updatedAtMs: deps.now() })
       }
     })
     return 'failed'

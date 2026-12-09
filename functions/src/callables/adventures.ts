@@ -17,11 +17,10 @@ import {
   type TurnRecord,
 } from '@adventure/shared'
 import { LLM_CALLABLE_TIMEOUT_SECONDS } from '../config/limits'
-import { GEMINI_SECRETS } from '../config/secrets'
 import { prepareImageRequests } from '../game/images'
 import { generateSetup } from '../game/pipeline'
 import { PRESET_STYLES } from '../game/prompts'
-import { storyteller } from '../game/provider'
+import { MODEL_SECRETS, geminiForPlayer } from '../gemini/resolve'
 import { db } from '../firebase'
 import { assertOwner, consumeQuotaTx, enforceRateLimit, refs, refundQuotaFor, saveWorld } from '../game/store'
 import { firebaseAssetStore, type AssetFileStore } from '../images/storage'
@@ -42,8 +41,8 @@ function ownerQuery(uid: string) {
  * concurrent creates by one player serialise and cannot both squeeze into the last slot).
  */
 export const createAdventure = playerCallable<CreateAdventureResponse>(
-  { secrets: GEMINI_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
-  async (request, uid) => {
+  { secrets: MODEL_SECRETS, timeoutSeconds: LLM_CALLABLE_TIMEOUT_SECONDS },
+  async (request, uid, player) => {
     const input = parseInput(CreateAdventureRequestSchema, request.data)
     await enforceRateLimit(uid, 'create')
     const nowMs = Date.now()
@@ -57,7 +56,7 @@ export const createAdventure = playerCallable<CreateAdventureResponse>(
     const playerName = sanitisePlayerName(input.playerName)
     const day = await db().runTransaction((tx) => consumeQuotaTx(tx, uid, nowMs))
     try {
-      const { setup, opening } = await generateSetup(storyteller(), input.preset, input.premise, input.orientation, playerName || undefined)
+      const { setup, opening } = await generateSetup(await geminiForPlayer(player), input.preset, input.premise, input.orientation, playerName || undefined)
       const created = buildAdventure(setup, {
         ownerUid: uid,
         preset: input.preset,

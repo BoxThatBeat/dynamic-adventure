@@ -7,7 +7,8 @@ import { expect, firestoreDocExists, invite, test, uninvite } from './fixtures'
  * behave as in production: every other spec's player is put on the list before signing in.
  */
 
-const NOT_INVITED = /not on the guest list/
+/** M18: someone not on the list gets the key screen (paste your own Gemini key; see byok.spec.ts). */
+const NOT_INVITED = /Play with your own Gemini key/
 
 /** Callable names and Firestore channel requests the page makes from now on. */
 function watchTraffic(page: Page) {
@@ -23,13 +24,13 @@ function watchTraffic(page: Page) {
 }
 
 test.describe('the guest list', () => {
-  test('a stranger sees only the guest-list screen, with no game, listeners or other calls; Check again lets them in once added', async ({ anon }) => {
+  test('a stranger sees only the key screen, with no game, listeners or other calls; Check again lets them in once added', async ({ anon }) => {
     const { page } = anon
     const traffic = watchTraffic(page)
     await anon.signIn({ invited: false })
     await expect(page.getByRole('heading', { name: NOT_INVITED })).toBeVisible()
     await expect(page.getByTestId('not-invited-email')).toHaveText(anon.email)
-    await expect(page.getByText(/invite-only/)).toBeVisible()
+    await expect(page.getByText(/isn’t on the guest list/)).toBeVisible()
     await expect(page.getByRole('button', { name: 'Sign in with a different account' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Your adventures' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'New adventure' })).toHaveCount(0)
@@ -59,7 +60,7 @@ test.describe('the guest list', () => {
     await expect(page.getByTestId('save-count')).toContainText('0 / 5 save slots used')
   })
 
-  test('from the guest-list screen: sign out, or sign in with a different (invited) account', async ({ anon }) => {
+  test('from the key screen: sign out, or sign in with a different (invited) account', async ({ anon }) => {
     const { page } = anon
     await anon.signIn({ invited: false })
     await expect(page.getByRole('heading', { name: NOT_INVITED })).toBeVisible()
@@ -87,7 +88,7 @@ test.describe('the guest list', () => {
     await expect(page.getByRole('heading', { name: 'Your adventures' })).toBeVisible()
   })
 
-  test('a player taken off the list mid-session is switched to the guest-list screen', async ({ game, consoleErrors }) => {
+  test('a player taken off the list mid-session is switched to the key screen', async ({ game, consoleErrors }) => {
     const { page } = game
     // The refused callable answers HTTP 403, which Chromium logs as a console error.
     consoleErrors.allow(/status of 403/)

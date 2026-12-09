@@ -9,6 +9,7 @@ import { Spinner } from '../components/Spinner'
 import { btn } from '../components/ui'
 import { errorText } from '../lib/errors'
 import { hrefFor } from '../lib/route'
+import { KeyGroup } from '../settings/KeyGroup'
 import { useSettings } from '../settings/settingsContext'
 
 /**
@@ -167,6 +168,8 @@ export function SettingsScreen({ from }: { from: string | null }) {
         </SettingsGroup>
 
         <Allowances />
+
+        <KeyGroup />
 
         <AccountGroup />
 

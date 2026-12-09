@@ -1,6 +1,6 @@
 import { onDocumentWritten } from 'firebase-functions/v2/firestore'
 import { THEME_TRIGGER_TIMEOUT_SECONDS } from '../config/limits'
-import { GEMINI_SECRETS } from '../config/secrets'
+import { MODEL_SECRETS } from '../gemini/resolve'
 import { runThemeJob } from './job'
 
 /**
@@ -11,7 +11,7 @@ import { runThemeJob } from './job'
  * recorded on the doc and retried by a later request (bounded attempts).
  */
 export const generateTheme = onDocumentWritten(
-  { document: 'adventures/{adventureId}/themes/{themeId}', secrets: GEMINI_SECRETS, timeoutSeconds: THEME_TRIGGER_TIMEOUT_SECONDS, memory: '512MiB', retry: false },
+  { document: 'adventures/{adventureId}/themes/{themeId}', secrets: MODEL_SECRETS, timeoutSeconds: THEME_TRIGGER_TIMEOUT_SECONDS, memory: '512MiB', retry: false },
   async (event) => {
     const after = event.data?.after
     if (!after?.exists || after.get('status') !== 'pending') return

@@ -9,6 +9,7 @@ import {
   type Part as GenAIPart,
 } from '@google/genai'
 import { DEFAULT_TTS_VOICE, GEMINI_API_VERSION, MODELS, PRIMARY_TEXT_COOLDOWN_MS, PRIMARY_TEXT_PATIENCE_MS, TEXT_FALLBACKS, THINKING_LEVELS, capImageSize } from '../config/models'
+import { redact } from '../byok/problems'
 import { pcmToWav } from './media'
 import {
   GeminiError,
@@ -17,6 +18,8 @@ import {
   type ImageEditRequest,
   type ImageGenerateRequest,
   type ImageResponse,
+  type ListModelsRequest,
+  type ListModelsResponse,
   type Message,
   type MusicRequest,
   type MusicResponse,
@@ -37,7 +40,11 @@ export interface InteractionLike {
 
 /** The part of the SDK client we use; injectable so the mapping is unit-testable offline. */
 export interface GenAIClientLike {
-  models: { generateContent(params: GenerateContentParameters): Promise<GenerateContentResponse> }
+  models: {
+    generateContent(params: GenerateContentParameters): Promise<GenerateContentResponse>
+    /** M18: the free list-models call (first page only) that checks a player's own key. */
+    list?(params: { config?: { pageSize?: number; abortSignal?: AbortSignal } }): Promise<{ page?: Array<{ name?: string }> }>
+  }
   /** Interactions API (music: Lyria is served only there, docs 2026-12-06). */
   interactions?: { create(params: { model: string; input: string }): Promise<InteractionLike> }
 }
@@ -67,10 +74,13 @@ export class RealGemini implements GeminiProvider {
   private readonly now: () => number
   /** Primary text model → time until which calls go straight to its fallback (per instance). */
   private readonly primaryDownUntil = new Map<string, number>()
+  /** M18: the key this instance calls with, scrubbed from every log line and error message it makes. */
+  private readonly secrets: string[]
 
   constructor(options: ({ apiKey: string } | { client: GenAIClientLike }) & { sleep?: (ms: number) => Promise<void>; now?: () => number }) {
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
     this.now = options.now ?? Date.now
+    this.secrets = 'apiKey' in options && options.apiKey ? [options.apiKey] : []
     if ('client' in options) {
       this.client = options.client
     } else {
@@ -79,7 +89,13 @@ export class RealGemini implements GeminiProvider {
       // (TTS fails with "Unknown name") and no Interactions API (404). See GEMINI_API_VERSION.
       const ai = new GoogleGenAI({ apiKey: options.apiKey, apiVersion: GEMINI_API_VERSION })
       this.client = {
-        models: ai.models,
+        models: {
+          generateContent: (params) => ai.models.generateContent(params),
+          list: async (params) => {
+            const pager = await ai.models.list(params)
+            return { page: pager.page.map((m) => ({ ...(m.name && { name: m.name }) })) }
+          },
+        },
         interactions: { create: async (params) => (await ai.interactions.create({ model: params.model, input: params.input })) as InteractionLike },
       }
     }
@@ -104,7 +120,7 @@ export class RealGemini implements GeminiProvider {
       const left = req.timeoutMs === undefined ? undefined : req.timeoutMs - (this.now() - started)
       if (!(err instanceof GeminiError) || !err.transient || (left !== undefined && left < 3000)) throw err
       this.primaryDownUntil.set(model, this.now() + PRIMARY_TEXT_COOLDOWN_MS)
-      console.warn(`Gemini ${model} unavailable (${err.message.slice(0, 160)}); answering with ${fallback} for the next ${PRIMARY_TEXT_COOLDOWN_MS / 1000} s`)
+      console.warn(`Gemini ${model} unavailable (${this.scrub(err.message).slice(0, 160)}); answering with ${fallback} for the next ${PRIMARY_TEXT_COOLDOWN_MS / 1000} s`)
       return this.textOn(fallback, req, left)
     }
   }
@@ -212,7 +228,7 @@ export class RealGemini implements GeminiProvider {
     try {
       res = await interactions.create({ model: req.model ?? MODELS.music, input: req.prompt })
     } catch (err) {
-      throw new GeminiError(`Music generation failed: ${err instanceof Error ? err.message : String(err)}`, 'api_error', err)
+      throw new GeminiError(`Music generation failed: ${this.scrub(err instanceof Error ? err.message : String(err))}`, 'api_error', err)
     }
     let audio = res.output_audio?.data ? res.output_audio : undefined
     const texts: string[] = []
@@ -279,13 +295,32 @@ export class RealGemini implements GeminiProvider {
         if (signal?.aborted) throw new GeminiError(`Gemini ${params.model} call timed out`, 'api_error', err, true)
         const delay = RETRY_DELAYS_MS[attempt]
         if (delay !== undefined && isTransient(err)) {
-          console.warn(`Gemini ${params.model} transient error, retrying in ${delay} ms:`, err instanceof Error ? err.message.slice(0, 200) : err)
+          console.warn(`Gemini ${params.model} transient error, retrying in ${delay} ms:`, this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 200))
           await this.sleep(delay)
           continue
         }
-        throw new GeminiError(`Gemini API call failed: ${err instanceof Error ? err.message : String(err)}`, 'api_error', err, isTransient(err) || isQuota(err))
+        throw new GeminiError(`Gemini API call failed: ${this.scrub(err instanceof Error ? err.message : String(err))}`, 'api_error', err, isTransient(err) || isQuota(err))
       }
     }
+  }
+
+  /**
+   * M18: the free metadata call that checks a key (first page of the model list, no tokens, no
+   * retries: the caller tells "invalid key" from "network trouble" with byok/problems.ts).
+   */
+  async listModels(req: ListModelsRequest = {}): Promise<ListModelsResponse> {
+    const list = this.client.models.list
+    if (!list) throw new GeminiError('This client cannot list models', 'api_error')
+    try {
+      const res = await list({ config: { pageSize: 5, ...(req.timeoutMs !== undefined && { abortSignal: AbortSignal.timeout(Math.max(1, Math.round(req.timeoutMs))) }) } })
+      return { models: (res.page ?? []).flatMap((m) => (m.name ? [m.name] : [])) }
+    } catch (err) {
+      throw new GeminiError(`Listing models failed: ${this.scrub(err instanceof Error ? err.message : String(err))}`, 'api_error', err)
+    }
+  }
+
+  private scrub(text: string): string {
+    return redact(text, this.secrets)
   }
 }
 

@@ -60,6 +60,7 @@ import { useOrientation } from '../lib/orientation'
 import { usePhoneLayout } from '../lib/phoneLayout'
 import { SCENE_CUE_TEXT, sceneChange, sceneSignature, signatureKey, strongerCue, type SceneCue } from '../lib/sceneCue'
 import { hrefFor } from '../lib/route'
+import { KeyProblemLink } from '../access/KeyProblemLink'
 import { useNow } from '../lib/time'
 import { useSettings } from '../settings/settingsContext'
 import { MediaScope } from '../hooks/mediaScope'
@@ -818,6 +819,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
             {failure && (
               <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200" data-testid="call-error">
                 <span className="flex-1">{failure.error.message}</span>
+                {failure.error.reason === 'gemini_key' && <KeyProblemLink from={adventureId} />}
                 {failure.retry && (
                   <button type="button" className={btn.secondary} onClick={failure.retry}>
                     Retry

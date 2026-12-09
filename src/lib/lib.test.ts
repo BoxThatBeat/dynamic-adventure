@@ -6,7 +6,7 @@ import { timeAgo } from './time'
 describe('toCallError', () => {
   it('keeps server messages and reads details.reason', () => {
     const e = toCallError({ code: 'functions/failed-precondition', message: 'You already have 5 saved adventures.', details: { reason: 'saves_full' } })
-    expect(e).toEqual({ message: 'You already have 5 saved adventures.', reason: 'saves_full', code: 'failed-precondition', retryable: false, retryAfterMs: null, resetsAtMs: null })
+    expect(e).toEqual({ message: 'You already have 5 saved adventures.', reason: 'saves_full', code: 'failed-precondition', retryable: false, retryAfterMs: null, resetsAtMs: null, problem: null })
   })
   it('replaces bare code messages with friendly text and marks transient errors retryable', () => {
     expect(toCallError({ code: 'functions/internal', message: 'internal' })).toMatchObject({ message: expect.stringMatching(/went wrong/), retryable: true })
