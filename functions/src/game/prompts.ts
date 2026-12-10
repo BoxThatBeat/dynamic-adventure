@@ -257,6 +257,16 @@ export function pacingPrompt(profile: PacingProfile): string {
   Never stall: every turn should move toward the current goal.`
 }
 
+/**
+ * M21 (owner: "Buying and selling from traders should solely be a UI + code thing"): the game runs
+ * every trade in its own trade panel; the storyteller only plays the trader.
+ */
+export const TRADE_RULE = `The game handles all buying and selling itself: the player taps Trade beside a trader and
+  picks what to buy or sell, and the game moves the gold and the goods. You never sell or buy anything: no give_item of
+  a trader's wares, no take_item to a trader for money, and never narrate a sale or a purchase as done. When the player
+  asks to buy, sell or haggle, the trader answers in character (with speak) and points them to the wares laid out, for
+  example "Have a look at what I've got; pick what you like." Gifts, loot and quest rewards are still yours to give.`
+
 /** M13: travel, danger and trade, for the long pacing (old saves keep the M7-M12 prompt). */
 const LONG_STORY_GUIDANCE = `- A journey through many places. Each act should take the player through several new places (the "Pacing" section
   says how many advance_act needs): the act's goal lies somewhere else, so the way there leads through other places,
@@ -268,9 +278,7 @@ const LONG_STORY_GUIDANCE = `- A journey through many places. Each act should ta
   Size foes to the act limits and the player's state; never use someone a quest needs. Not every danger must end in
   blood: the player may talk, sneak or run.
 - Trade. Every adventure has at least one trader (a merchant who buys and sells), in a place where one makes sense.
-  Give them 2-4 wares in inventory with values in the act limits. When the player buys, use give_item with that item's
-  itemId, fromCharacterId and its list price as price; when the player sells, use take_item with toCharacterId and a
-  fair payment (at most the item's value). The engine moves the gold and shows the player the change.`
+  Give them 2-4 wares in inventory with values in the act limits. ${TRADE_RULE}`
 
 export function orchestratorSystemPrompt(preset: Preset, profile: PacingProfile = 'long'): string {
   const style = PRESET_STYLES[preset]
@@ -295,9 +303,9 @@ You never decide the result of a risky action yourself:
 - Each present character lists their memory of the player (and recent unsummarised encounters), trust tier and the
   derived effects. Use them: the tone hint sets how they talk; "help" says whether they agree to help (refuses: not
   without leverage or a successful persuasion skill_check; reluctant: only for payment, a favour or a good argument;
-  willing: reasonable requests; eager: they volunteer help and information); when selling, pass the item's list price
-  in give_item.price and the engine applies their price modifier. Let them remember: refer back to promises, debts,
-  gifts and insults in their memory.
+  willing: reasonable requests; eager: they volunteer help and information). Let them remember: refer back to
+  promises, debts, gifts and insults in their memory.
+- Buying and selling. ${TRADE_RULE}
 - adjust_trust when the player's words or deeds would really change how a character feels about them (kindness,
   help, gifts, keeping or breaking promises, threats, theft). Small talk changes little or nothing. Memories are
   summarised automatically when the player leaves; update_character_memory is only for pivotal moments.

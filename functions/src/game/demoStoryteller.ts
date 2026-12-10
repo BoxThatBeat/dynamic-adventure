@@ -14,7 +14,7 @@ import { PRESET_STYLES } from './prompts'
  * by joining the resolved event summaries. Not used in production; tests may use it too.
  *
  * Keywords: a direction / exit id (go), attack|fight|hit, talk|hello|ask (every friendly character
- * answers), trade|shop (spawns a merchant; "buy" buys, "sell <item>" sells), thank|please (trust up), insult|fool (trust
+ * answers), trade|shop (spawns a merchant; "buy" / "sell" get the trader pointing at their wares: M21, the trade panel trades), thank|please (trust up), insult|fool (trust
  * down), take|grab|pick, search|look, use <item>, rest, burn|smash (scar the room), onward
  * (advance act), finish (end). Replies, hotspot taps and Examine (M4) are answered first; memory
  * summaries are deterministic (demoMemory).
@@ -523,6 +523,9 @@ function greeting(input: string): string {
   return input.length > 3 ? `You ask about "${input.slice(0, 60)}"? Hm. Keep your eyes open.` : 'Mind how you go.'
 }
 
+/** M21: the demo trader's answer to "I buy …" / "I sell …" (the trade panel does the trading). */
+export const TRADE_NUDGE = 'Have a look at what I have laid out, friend, and show me what you would part with. Pick what you like and we will settle up.'
+
 const MERCHANT_PITCH =
   'Ah, a customer! Lamp oil, rope, bombs, a map that is only slightly wrong, a lucky button of great antiquity, and a very reasonable price for every one of them. You want it? It is yours, my friend, if you have enough gold.'
 
@@ -707,12 +710,9 @@ function firstRound(ctx: Parsed) {
   }
   if (has(input, 'trade', 'buy', 'shop', 'merchant', 'sell')) {
     const merchant = friendly.find((c) => c.role === 'merchant')
-    if (merchant && merchant.carries[0] && has(input, 'buy')) return [call('give_item', { itemId: merchant.carries[0], fromCharacterId: merchant.id, price: 6 })]
-    // M13: selling ("sell the lamp oil"): the named item, else the first that is not a weapon; the engine caps the payment at its value.
-    if (merchant && has(input, 'sell')) {
-      const item = ctx.hotbar.find((h) => words.some((w) => w.length > 2 && h.name.toLowerCase().includes(w))) ?? ctx.hotbar.find((h) => h.cls !== 'weapon')
-      if (item) return [call('take_item', { itemId: item.id, toCharacterId: merchant.id, payment: 3, reason: `sold to ${merchant.name}` }), call('speak', { characterId: merchant.id, line: 'A fair trade. Pleasure doing business.' })]
-    }
+    // M21: the storyteller never sells or buys (the game's trade panel does): asked to, the trader
+    // points at the wares in character.
+    if (merchant && has(input, 'buy', 'sell', 'haggle')) return [call('speak', { characterId: merchant.id, line: TRADE_NUDGE, emotion: 'eager' })]
     if (merchant) return [call('speak', { characterId: merchant.id, line: MERCHANT_PITCH, emotion: 'eager' })]
     return [call('spawn_character', PEDLAR)]
   }

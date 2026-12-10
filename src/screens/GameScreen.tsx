@@ -11,10 +11,11 @@ import {
   type Hotspot,
   type Item,
   type Character,
+  type TradeAction,
   type TurnVia,
 } from '@adventure/shared'
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
-import { craftItems, ensureOrientation, playerAction, takeTurn } from '../api'
+import { craftItems, ensureOrientation, playerAction, takeTurn, tradeItem } from '../api'
 import { LoadingScreen } from '../components/LoadingScreen'
 import { NEW_GAME_WRITTEN, forgetNewAdventure, isNewAdventure } from '../lib/newGame'
 import { lazyWithReload } from '../lib/chunkReload'
@@ -36,6 +37,7 @@ import { TurnInput } from '../components/game/TurnInput'
 import { GroundItems } from '../components/items/GroundItems'
 import { Hotbar } from '../components/items/Hotbar'
 import { ItemPanel } from '../components/items/ItemPanel'
+import { TradePanel } from '../components/items/TradePanel'
 import { CharacterCard } from '../components/scene/CharacterCard'
 import { HotspotLayer } from '../components/scene/HotspotLayer'
 import { Scene } from '../components/scene/Scene'
@@ -95,7 +97,7 @@ type Pending = { kind: 'turn' | 'action'; label: string } | null
 const ACTION_LABELS: Partial<Record<ClientPlayerAction['kind'], string>> = {
   drop: 'Dropping',
   pick_up: 'Picking up',
-  swap_slots: 'Moving',
+  swap_slots: 'Swapping',
   consume: 'Using',
   combat_use_item: 'Using',
   combat_attack: 'Attacking',
@@ -216,6 +218,20 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
   const [tappedHotspots, setTappedHotspots] = useState<ReadonlySet<string>>(() => new Set())
   const hotspots = useMemo(() => (room ? room.hotspots.filter((h) => hotspotUsable(room, h) && !tappedHotspots.has(`${room.id}:${h.id}`)) : []), [room, tappedHotspots])
   const closeCard = useCallback(() => setSelectedId(null), [])
+  // M21: the trade panel (opened from a trader's card or the sheet's Trade chip) and what the last
+  // refused trade said.
+  const [tradeId, setTradeId] = useState<string | null>(null)
+  const [tradeNote, setTradeNote] = useState<string | null>(null)
+  const trader = characters.find((c) => c.id === tradeId) ?? null
+  const closeTrade = useCallback(() => {
+    setTradeId(null)
+    setTradeNote(null)
+  }, [setTradeId, setTradeNote])
+  const openTrade = (characterId: string) => {
+    setSelectedId(null)
+    setTradeNote(null)
+    setTradeId(characterId)
+  }
 
   // M6 combat: chosen target (else the first enemy), what Attack swings, hit feedback of the
   // entry that just arrived, the death screen and the fight-over card (dismissed per entry).
@@ -522,6 +538,32 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
     }
   }
 
+  /**
+   * M21: buy or sell in the trade panel. Code only on the server (no model call, no daily turn); a
+   * step like the others: done once its log entry is on screen (M20), so the panel's numbers are
+   * the saved ones before the next tap.
+   */
+  async function submitTrade(action: TradeAction) {
+    setPending({ kind: 'action', label: action.kind === 'buy' ? 'Buying' : 'Selling' })
+    setFailure(null)
+    setNotice(null)
+    setTradeNote(null)
+    let wrote: number | null = null
+    try {
+      const res = await tradeItem({ adventureId, action, orientation })
+      if (res.status === 'rejected') setTradeNote(res.narration)
+      else {
+        setSavedAt(clock())
+        wrote = res.n
+      }
+    } catch (err) {
+      // Shown in the panel (it covers the story sheet); nothing changed, the player taps again.
+      setTradeNote(toCallError(err).message)
+    } finally {
+      settle(wrote)
+    }
+  }
+
   if (live.status === 'loading' || (live.status === 'ready' && liveAdventure && !gate.revealed)) {
     // One loading screen until the first scene is complete (M10): the room, its characters, the
     // starting items' icons and, for a brand-new adventure, the opening voice and theme. A new
@@ -772,6 +814,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
                 else void submitTurn(examineCharacterText(selected.name), { kind: 'examine', characterId: selected.id })
               }}
               usingItem={using?.name ?? null}
+              onTrade={combat || ended ? undefined : () => openTrade(selected.id)}
               onUseItem={() => {
                 if (!using) return
                 setSelectedId(null)
@@ -972,7 +1015,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
                         onClose={() => setIntroSeen(true)}
                       />
                     )}
-                    <PlayerPanel adventure={adventure} room={room} disabled={busy} onSuggest={changeText} tools={tools} />
+                    <PlayerPanel adventure={adventure} room={room} disabled={busy} onSuggest={changeText} tools={tools} characters={characters} onTrade={openTrade} />
                     <GroundItems
                       items={(room?.groundItems ?? []).filter((it) => !lootIds.has(it.id))}
                       hotbarFull={hotbar.every((it) => it !== null)}
@@ -1034,6 +1077,9 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
       {showDeath && death && <DeathScreen notice={death} roomName={room?.name ?? null} onContinue={dismissEntry} />}
       {journalOpen && journal && !ended && <JournalSheet view={journal} onClose={closeJournal} />}
       {playerOpen && !ended && <PlayerSheet adventure={adventure} onClose={closePlayer} />}
+      {trader && !ended && (
+        <TradePanel adventure={adventure} trader={trader} busy={!!pending || gate.waiting} note={tradeNote} onTrade={(a) => void submitTrade(a)} onClose={closeTrade} />
+      )}
       {ended && (
         // M14: a veil (not nothing) while the end screen's code loads: the final scene is never left
         // looking playable for a moment before the ending opens.

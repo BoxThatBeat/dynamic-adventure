@@ -109,7 +109,7 @@ export function giveToPlayer(
 export function removeFromHotbar(
   ctx: Ctx,
   slot: number,
-  cause: 'taken' | 'dropped' | 'consumed' | 'broken' | 'crafted',
+  cause: 'taken' | 'dropped' | 'consumed' | 'broken' | 'crafted' | 'sold',
   toCharacterId: string | null = null,
   payment = 0,
 ): Item {
@@ -118,7 +118,7 @@ export function removeFromHotbar(
   // M11: what an open quest step needs stays with the player (handing it to the right person is fine).
   guardItemRemoval(ctx, item, cause === 'taken' ? toCharacterId : null)
   ctx.adv.player.hotbar[slot] = null
-  const verb = { taken: 'loses', dropped: 'drops', consumed: 'uses up', broken: 'breaks', crafted: 'combines' }[cause]
+  const verb = { taken: 'loses', dropped: 'drops', consumed: 'uses up', broken: 'breaks', crafted: 'combines', sold: 'sells' }[cause]
   ctx.emit({
     type: 'item_removed',
     summary: `${ctx.adv.player.name} ${verb} ${item.name}${toCharacterId ? ` to ${nameOf(ctx, toCharacterId)}` : ''}${payment ? ` for ${payment} gold` : ''}.`,

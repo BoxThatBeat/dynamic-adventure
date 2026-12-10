@@ -14,6 +14,8 @@ import {
   usableRecipe,
   type ClientPlayerAction,
   type EnsureOrientationResponse,
+  type Orientation,
+  type PlayerAction,
   type PlayerActionResponse,
   type TakeTurnResponse,
   type TurnRecord,
@@ -229,6 +231,25 @@ export const playerAction = playerCallable<PlayerActionResponse>(async (request,
   const input = parseInput(PlayerActionRequestSchema, request.data)
   await enforceRateLimit(uid, 'action')
   const action = input.action as ClientPlayerAction
+  return runCodeAction(uid, input, action, (world) => ({ text: describeAction(action, world), narration: null }), { themes: true })
+})
+
+/** How a code action is written to the log: its input line and (null: from the engine's events) its narration. */
+export type CodeActionLog = (world: World) => { text: string; narration: string | null }
+
+/**
+ * The transaction behind every code-only callable (playerAction, M21 tradeItem): owner, active,
+ * no turn in flight; load the world, apply one engine action, and (unless refused) save the world
+ * and one log entry. No model call, no daily turn, and the story turn counter does not move.
+ * `themes`: a character met through the action may get a theme queued (playerAction, as before).
+ */
+export async function runCodeAction(
+  uid: string,
+  input: { adventureId: string; orientation: Orientation },
+  action: PlayerAction,
+  log: CodeActionLog,
+  opts: { themes: boolean },
+): Promise<PlayerActionResponse> {
   const advRef = refs.adventure(input.adventureId)
   return db().runTransaction(async (tx) => {
     const nowMs = Date.now()
@@ -239,15 +260,16 @@ export const playerAction = playerCallable<PlayerActionResponse>(async (request,
     const settings = normaliseSettings((await tx.get(refs.settings(uid))).data())
     const res = applyPlayerAction(world, action, { orientation: input.orientation, draw: drawOptionsOf(settings) })
     const outcome = res.outcomes[0]!
-    const narration = actionNarration(res)
-    if (outcome.status === 'rejected') return { n: null, status: 'rejected' as const, reason: outcome.reason, narration }
-    const themes = await planThemes(tx, input.adventureId, res.world, res.events, { uid, settings, nowMs })
+    if (outcome.status === 'rejected') return { n: null, status: 'rejected' as const, reason: outcome.reason, narration: actionNarration(res) }
+    const line = log(world)
+    const narration = line.narration ?? actionNarration(res)
+    const themes = opts.themes ? await planThemes(tx, input.adventureId, res.world, res.events, { uid, settings, nowMs }) : null
     const imaged = await prepareImageRequests(tx, input.adventureId, res.world, imageRequestsOf(res.events))
-    const prepared = { ...imaged, world: themes.apply(imaged.world) }
+    const prepared = { ...imaged, world: themes ? themes.apply(imaged.world) : imaged.world }
     const record: TurnRecord = {
       n: doc.logSeq,
       storyTurn: prepared.world.adventure.turn,
-      input: { kind: 'action', text: describeAction(action, world), ref: action.kind, to: null, item: null },
+      input: { kind: 'action', text: line.text, ref: action.kind, to: null, item: null },
       orientation: input.orientation,
       narration,
       events: res.events,
@@ -267,7 +289,7 @@ export const playerAction = playerCallable<PlayerActionResponse>(async (request,
     })
     return { n: doc.logSeq, status: outcome.status, reason: outcome.reason, narration }
   })
-})
+}
 
 /**
  * The device switched orientation (or the save was opened on another device): make sure the

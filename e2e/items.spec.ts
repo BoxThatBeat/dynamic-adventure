@@ -79,6 +79,13 @@ test.describe('items', () => {
     await game.tap(confirm.getByRole('button', { name: 'Drop', exact: true }))
     await expect(page.getByRole('button', { name: 'Pick up Tinderbox' })).toBeVisible()
     await expect(game.hotbarItem('Tinderbox')).toHaveCount(0)
+    // M21: no Move, and no gaps: the items after the Tinderbox moved left.
+    const tidy = await slotNames(game)
+    const firstEmpty = tidy.findIndex((s) => /^Empty slot/.test(s))
+    expect(tidy.slice(firstEmpty).every((s) => /^Empty slot/.test(s)), JSON.stringify(tidy)).toBe(true)
+    await game.tap(game.hotbarItem(tidy[0]!))
+    await expect(panel.getByRole('button', { name: 'Move' })).toHaveCount(0)
+    await game.tap(game.hotbarItem(tidy[0]!))
 
     // State is on the server: the hotbar and the ground survive a reload.
     await page.reload()

@@ -378,11 +378,24 @@ export const GrowthSchema = z.object({
 })
 export type Growth = z.infer<typeof GrowthSchema>
 
+/**
+ * The hotbar with every item moved left, in order, and the empty slots at the end (M21). The engine
+ * keeps this true after every change (engine.ts runOne), so using up, dropping, selling, giving or
+ * combining an item never leaves a gap; saves from before M21 that have gaps are read this way.
+ */
+export function compactHotbar<T>(hotbar: readonly (T | null)[]): (T | null)[] {
+  const items = hotbar.filter((it): it is T => it !== null)
+  return [...items, ...Array.from({ length: Math.max(0, hotbar.length - items.length) }, () => null)]
+}
+
 export const PlayerSchema = z.object({
   name: z.string().min(1).max(40),
   stats: StatBlockSchema,
-  /** Fixed-length slots; null = empty. Length is HOTBAR_SIZE. */
-  hotbar: z.array(ItemSchema.nullable()),
+  /**
+   * Fixed-length slots; null = empty. Length is HOTBAR_SIZE. M21: items first, gaps last (old saves
+   * with a gap are compacted when read).
+   */
+  hotbar: z.array(ItemSchema.nullable()).transform((bar) => compactHotbar(bar)),
   gold: z.int().min(0),
   deaths: z.int().min(0),
   /** Earned growths, oldest first (M12; older saves: none). */

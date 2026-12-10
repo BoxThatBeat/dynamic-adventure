@@ -9,6 +9,7 @@ import {
   RetryAssetResponseSchema,
   SpeakLineResponseSchema,
   TakeTurnResponseSchema,
+  TradeItemResponseSchema,
   UpdateSettingsResponseSchema,
   GetAllowancesResponseSchema,
   GetAccessResponseSchema,
@@ -51,6 +52,8 @@ import {
   type RetryAssetResponse,
   type TakeTurnRequest,
   type TakeTurnResponse,
+  type TradeItemRequest,
+  type TradeItemResponse,
   type SpeakLineRequest,
   type SpeakLineResponse,
   type UpdateSettingsRequest,
@@ -91,6 +94,9 @@ export const takeTurn = (request: TakeTurnRequest): Promise<TakeTurnResponse> =>
 
 export const playerAction = (request: PlayerActionRequest): Promise<PlayerActionResponse> =>
   invoke(CALLABLES.playerAction, PlayerActionResponseSchema, request)
+
+/** M21: buy from or sell to a trader (code only: no model call, no daily turn). */
+export const tradeItem = (request: TradeItemRequest): Promise<TradeItemResponse> => invoke(CALLABLES.tradeItem, TradeItemResponseSchema, request)
 
 export const renameAdventure = (request: RenameAdventureRequest): Promise<OkResponse> =>
   invoke(CALLABLES.renameAdventure, OkResponseSchema, request)

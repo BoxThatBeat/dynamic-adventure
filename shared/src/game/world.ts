@@ -69,9 +69,12 @@ export function hotbarItems(world: World): Item[] {
   return world.adventure.player.hotbar.filter((it): it is Item => it !== null)
 }
 
-export function firstFreeSlot(world: World): number {
+export function firstFreeSlot(world: Pick<World, 'adventure'>): number {
   return world.adventure.player.hotbar.findIndex((it) => it === null)
 }
+
+/** M20: why something cannot go into the hotbar (on the ground it stays; M21: a trader keeps it). */
+export const HANDS_FULL = `your hands are full: all ${HOTBAR_SIZE} hotbar slots are taken (drop or use something first)`
 
 /** Player defence: base + natural armour + agility + best carried armour. */
 export function playerDefense(world: World): number {

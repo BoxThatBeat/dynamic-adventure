@@ -1,7 +1,8 @@
 import type { ClientPlayerAction, Item } from '@adventure/shared'
 import { useState } from 'react'
-import { IDLE, consumeVerb, itemStats, slotOf, startCombine, startMove, type HotbarSelection } from '../../lib/hotbarSelection'
+import { IDLE, consumeVerb, slotOf, startCombine, type HotbarSelection } from '../../lib/hotbarSelection'
 import { useSettings } from '../../settings/settingsContext'
+import { ItemDetails } from './ItemDetails'
 import { ItemIcon } from './ItemIcon'
 
 interface Props {
@@ -52,8 +53,9 @@ function CloseButton({ onClick, label = 'Close' }: { onClick: () => void; label?
 
 /**
  * Detail sheet for the selected hotbar item (M5), shown in the story sheet right above the
- * hotbar: name, class, numbers, tags and description, with Drink/Eat/Use (healing consumables),
- * Combine, Move and Drop (asks first). In combine and move modes it explains the next tap.
+ * hotbar: name, class, numbers, tags and description (ItemDetails), with Drink/Eat/Use (healing
+ * consumables), Combine and Drop (asks first). In combine mode it explains the next tap. M21: no
+ * Move (the hotbar closes its own gaps).
  */
 export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCombine, inCombat, disabled, needed = NONE }: Props) {
   const [confirmDrop, setConfirmDrop] = useState<string | null>(null)
@@ -64,22 +66,6 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
   if (!item) return null
   const close = () => onSelectionChange(IDLE)
   const shell = 'rounded-xl border border-slate-700 bg-slate-900/95 p-2.5 text-sm text-slate-200 shadow-lg'
-
-  if (selection.mode === 'move') {
-    return (
-      <section className={`${shell} flex items-center gap-2`} aria-label="Move item" data-testid="item-panel">
-        <span className="h-9 w-9 shrink-0">
-          <ItemIcon item={item} />
-        </span>
-        <p className="flex-1">
-          Tap a slot to move <strong className="text-slate-50">{item.name}</strong> there.
-        </p>
-        <button type="button" className={small} onClick={() => onSelectionChange({ mode: 'use', itemId: item.id })}>
-          Cancel
-        </button>
-      </section>
-    )
-  }
 
   if (selection.mode === 'combine') {
     const second = selection.secondId ? hotbar[slotOf(hotbar, selection.secondId)] : null
@@ -122,35 +108,12 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
     )
   }
 
-  const stats = itemStats(item)
   const quest = needed.get(item.id)
   const heals = item.attributes.heal > 0 && !quest
   const dropping = confirmDrop === item.id
   return (
     <section className={shell} aria-label={item.name} data-testid="item-panel">
-      <header className="flex items-start gap-2.5">
-        <span className="h-12 w-12 shrink-0 rounded-lg bg-slate-800/80 p-0.5">
-          <ItemIcon item={item} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h3 className="truncate text-base font-bold leading-tight text-amber-200">{item.name}</h3>
-          <p className="text-xs text-slate-400">
-            <span className="capitalize">{item.class}</span>
-            {stats.length > 0 && <span> · {stats.join(' · ')}</span>}
-          </p>
-        </div>
-        <CloseButton onClick={close} label="Deselect item" />
-      </header>
-      {item.tags.length > 0 && (
-        <ul className="mt-1.5 flex flex-wrap gap-1" aria-label="Tags">
-          {item.tags.map((t) => (
-            <li key={t} className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
-              {t.replace(/_/g, ' ')}
-            </li>
-          ))}
-        </ul>
-      )}
-      {item.description && <p className="mt-1.5 line-clamp-2 text-[13px] wide:line-clamp-3 leading-snug text-slate-300">{item.description}</p>}
+      <ItemDetails item={item} aside={<CloseButton onClick={close} label="Deselect item" />} />
       {quest ? <NeededNote name={item.name} quest={quest} /> : null}
       <p className="mt-1.5 text-xs text-amber-100/80">Tap something in the scene, or type what you do with it.</p>
       {dropping ? (
@@ -185,9 +148,6 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
               Combine…
             </button>
           )}
-          <button type="button" className={small} onClick={() => onSelectionChange(startMove(selection))}>
-            Move
-          </button>
           {!inCombat && !quest && (
             <button
               type="button"

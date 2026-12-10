@@ -3,6 +3,7 @@ import { ACCESS_LEVELS, AccessRequestSummarySchema } from './access'
 import { ArtStyleIdSchema } from './artStyles'
 import { KeySummarySchema } from './byok'
 import { PlayerActionSchema } from './game/engine'
+import { TradeActionSchema } from './game/trade'
 import { IdSchema, OrientationSchema, PresetSchema } from './game/state'
 import { SettingsDocSchema, SettingsPatchSchema } from './settings'
 
@@ -41,6 +42,8 @@ export const CALLABLES = {
   adminSetFunding: 'adminSetFunding',
   /** M19, admin only: take someone's access away (and delete their stored key). */
   adminRevokeAccess: 'adminRevokeAccess',
+  /** M21: buy from or sell to a trader in the room (code only: no model call, no daily turn). */
+  tradeItem: 'tradeItem',
 } as const
 
 export type CallableName = (typeof CALLABLES)[keyof typeof CALLABLES]
@@ -170,7 +173,7 @@ export type TakeTurnResponse = z.infer<typeof TakeTurnResponseSchema>
  */
 export const ClientPlayerActionSchema = PlayerActionSchema.refine((a) => a.kind !== 'craft', {
   message: 'use craftItems to combine items',
-})
+}).refine((a) => a.kind !== 'buy' && a.kind !== 'sell', { message: 'use tradeItem to buy or sell' })
 export type ClientPlayerAction = z.infer<typeof ClientPlayerActionSchema>
 
 export const PlayerActionRequestSchema = z
@@ -191,6 +194,25 @@ export const PlayerActionResponseSchema = z.object({
   narration: z.string(),
 })
 export type PlayerActionResponse = z.infer<typeof PlayerActionResponseSchema>
+
+// ---------------------------------------------------------------- trading (M21)
+
+/**
+ * Buy one of a present trader's wares, or sell them a hotbar item. Resolved by the rules engine in
+ * one transaction (prices: balance.ts buyPrice / sellPrice); no model call, no daily turn, and the
+ * story turn counter does not move. A refused trade writes nothing (`status: 'rejected'`, `reason`).
+ */
+export const TradeItemRequestSchema = z
+  .object({
+    adventureId: AdventureIdSchema,
+    action: TradeActionSchema,
+    orientation: OrientationSchema,
+  })
+  .strict()
+export type TradeItemRequest = z.infer<typeof TradeItemRequestSchema>
+
+export const TradeItemResponseSchema = PlayerActionResponseSchema
+export type TradeItemResponse = z.infer<typeof TradeItemResponseSchema>
 
 export const RenameAdventureRequestSchema = z
   .object({

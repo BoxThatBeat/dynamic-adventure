@@ -1,5 +1,6 @@
-import { visitedRoomIds, type AdventureDoc, type Room } from '@adventure/shared'
+import { isTrader, visitedRoomIds, type AdventureDoc, type Character, type Room } from '@adventure/shared'
 import { useMemo, type ReactNode } from 'react'
+import { CoinIcon } from '../items/TradePanel'
 import { btn } from '../ui'
 
 interface Props {
@@ -10,6 +11,10 @@ interface Props {
   onSuggest: (text: string) => void
   /** Look, Journal and You (the player view) buttons (M12: gold and lives moved to the header). */
   tools?: ReactNode
+  /** M21: who is here; a peaceful trader among them gets a Trade chip. */
+  characters?: readonly Character[]
+  /** M21: open the trade panel with this trader. */
+  onTrade?: (characterId: string) => void
 }
 
 /**
@@ -22,19 +27,43 @@ function exitName(id: string): string {
 }
 
 /**
- * The tools row (Look, Journal, the player view: M12) and the room's ways out as input suggestions.
- * Health, gold and lives are shown once, in the header (M11/M12). Items live in the hotbar and the
- * ground tray (M5: components/items).
+ * The tools row (Look, Journal, the player view: M12), a Trade chip for each trader here (M21: the
+ * trade panel, reachable from the story sheet and the phone's transcript as well as the scene),
+ * and the room's ways out as input suggestions. Health, gold and lives are shown once, in the
+ * header (M11/M12). Items live in the hotbar and the ground tray (M5: components/items).
  */
-export function PlayerPanel({ adventure, room, disabled, onSuggest, tools }: Props) {
+export function PlayerPanel({ adventure, room, disabled, onSuggest, tools, characters = [], onTrade }: Props) {
   const inCombat = !!adventure.combat
   // M20: a way out to a place the player has already been gets a small "visited" mark.
   const visited = useMemo(() => visitedRoomIds(adventure), [adventure])
+  const traders = onTrade && !inCombat ? characters.filter((c) => isTrader(c) && !c.hostile && c.status === 'active') : []
   return (
     <div className="flex flex-col gap-2 text-sm">
       {tools && (
         <div className="flex flex-wrap items-center justify-end gap-2" data-testid="sheet-tools">
           {tools}
+        </div>
+      )}
+
+      {traders.length > 0 && (
+        <div className="flex items-center gap-2">
+          <span className="shrink-0 text-xs text-slate-400">Trade</span>
+          <div className="-my-0.5 flex min-w-0 flex-1 gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none]">
+            {traders.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                data-testid="trade-chip"
+                className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-full border border-amber-400/50 bg-amber-400/10 px-3 py-1.5 text-sm text-amber-100 hover:bg-amber-400/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                onClick={() => onTrade!(c.id)}
+                aria-label={`Trade with ${c.name}`}
+                aria-haspopup="dialog"
+              >
+                <CoinIcon className="h-3.5 w-3.5 shrink-0" />
+                {c.name}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

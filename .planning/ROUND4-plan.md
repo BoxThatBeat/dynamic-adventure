@@ -116,3 +116,58 @@ failed 3/3 before the `emptyScenePoint` fix, passed after.
 **Not verified.** Real Gemini images obeying the "alone, no ground" wording; how characters look over backgrounds made
 before M20 (their drawn ground is around half-way); a real second window racing; real devices (tablet placement was
 checked by unit maths and the e2e tablet viewport only).
+
+### M21 handoff (2026-12-09)
+
+Built by the build agent; tested against MockGemini and the emulators only (no real Gemini call, no deploy, no push).
+
+**What was built.**
+1. Code-only trading. `shared/src/game/trade.ts` (new): `TradeActionSchema` (buy/sell), `isTrader`, `tradeRefusal`,
+   `buyRefusal`, `sellRefusal`, `tradeOffer` (what the panel shows, the same rules the engine applies), `buyFrom` /
+   `sellTo` (gold through `changeGold` with kind `trade`; items through `giveToPlayer` / `removeFromHotbar` with the new
+   `item_removed` cause `sold`; sold goods join the trader's inventory, capped by `MAX_CHARACTER_INVENTORY`) and
+   `tradeLine` (the transcript line). Engine `PlayerActionSchema` gains buy/sell. Prices in `balance.ts` `TRADE`,
+   `buyPercent`/`sellPercent`/`buyPrice`/`sellPrice`; `trust.ts` `priceFor`/`priceModifier` now delegate to them.
+   Callable `tradeItem` (`functions/src/callables/trade.ts`, rate bucket `trade` 12/0.5 s) shares the new
+   `runCodeAction` transaction helper with `playerAction` (`turns.ts`): owner/status/lock checks, rules, `TurnRecord`
+   (input kind `action`, ref `buy`/`sell`), `logSeq + 1`, no turn counter change, no quota, no themes, no model call.
+   `ClientPlayerActionSchema` refuses buy/sell (they go through `tradeItem` only).
+   Client: `src/components/items/TradePanel.tsx` (modal z-40, above the phone transcript), shared
+   `src/components/items/ItemDetails.tsx` (icon, name, class, `itemStats`, tags, description; also used by `ItemPanel`;
+   M22 should add worn stats to `itemStats` and they show in both), a Trade button on `CharacterCard` and a Trade chip
+   row in `PlayerPanel` (story sheet / phone transcript), `submitTrade` in `GameScreen` (pending until the saved entry
+   arrives, like every step; refusals shown inside the panel).
+2. The storyteller no longer trades. `give_item.price` and `take_item.payment` removed from the tool schemas;
+   `RETIRED_TRADE_ARGS` in `tools.ts` makes `parseToolCall` refuse a call still sending one above 0. The engine refuses
+   `give_item` of a peaceful trader's ware and `take_item` to a peaceful trader (unless a quest `deliver_item` names
+   them). `TRADE_RULE` in `prompts.ts` (both profiles); `context.ts` lists a trader's wares as "bought only in the trade
+   panel; never hand them over" with the buy price. Demo storyteller answers buy/sell/haggle to a merchant with
+   `TRADE_NUDGE`; trader stock still comes from `spawn_character` (the cast).
+3. Self-tidying hotbar: `compactHotbar` (`state.ts`), applied at the end of every engine step in `runOne` (so every
+   way out of the hotbar is covered) and as a transform on `PlayerSchema.hotbar` (old saves with gaps are tidied on
+   every read, client and server). Move button, move mode, `startMove` and `TapResult.swap` removed from the client.
+
+**Deviations.** `swap_slots` kept: mouse drag-and-drop still swaps two items (drop onto an empty slot no longer offered;
+an old client's Move still works and is then compacted). `HANDS_FULL` moved from `engine.ts` to `world.ts` (still
+exported from the package). Old price/payment args refuse the whole call rather than being ignored. Selling for 0 is
+refused. Trading does not change trust. A bought item without an icon still queues an icon picture job (not a model
+text call). No extra client toast after a typed "buy" (the in-character answer and the visible Trade button do it).
+
+**Tests updated legitimately.** shared `engine-tools.test.ts` (gifts carry no price; compaction slot positions),
+`m12.test.ts` (trades through `applyPlayerAction`; long playthrough), `m13.test.ts` and `characters.test.ts` (buy/sell
+through the code path; `buyPrice`/`sellPrice`); functions `characters.test.ts` (wares line), `m12.test.ts` (no `trade`
+tool kind from the storyteller); client `items.test.tsx` (no Move; drag only onto an item), `interactions.test.tsx`
+(card buttons now × Trade Talk Examine); e2e `player.spec.ts` (typed buy is a nudge, no gold moves), `items.spec.ts`
+(no gap after a drop, no Move); integration `allowlist.int.test.ts` (`tradeItem` stranger input).
+**New:** `shared/src/game/__tests__/m21.test.ts` (13), `functions/src/game/m21.test.ts` (3),
+`src/components/items/trade.test.tsx` (4), `src/screens/GameScreen.m21.test.tsx` (2),
+`functions/test/integration/trade.int.test.ts` (4), `e2e/trade.spec.ts` (1 test, both projects).
+
+**Counts.** `npm test`: 564 / 62 files (root) + 389 / 34 (functions); `test:rules` 33; `test:integration` 125 / 15;
+`test:e2e` 85 passed, 5 skipped (desktop runs of phone-only specs), no failures or flakes. Along the way: lint flagged 3
+conditional expects and 3 untyped `vi.fn()` in new/updated tests (fixed); first integration run had 3 wrong test
+expectations (entry number is the old `logSeq`, the lock answers `aborted`, the gold event is `player_changed`), fixed
+in the test.
+
+**Not verified.** The real model obeying `TRADE_RULE` (only MockGemini); real phones; the live `tradeitem` Cloud Run
+invoker binding (nothing deployed).

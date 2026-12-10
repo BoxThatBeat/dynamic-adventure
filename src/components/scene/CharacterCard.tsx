@@ -1,4 +1,4 @@
-import { SPRITE_FACE_DEPTH, attitudeOf, priceFor, type Character } from '@adventure/shared'
+import { SPRITE_FACE_DEPTH, attitudeOf, buyPrice, isTrader, type Character } from '@adventure/shared'
 import { useEffect, useRef } from 'react'
 import { DefenceBadge } from '../combat/DefenceBadge'
 import { BUBBLE_MARGIN, placeBubbles } from '../../lib/bubbleLayout'
@@ -17,6 +17,8 @@ interface Props {
   /** Selected hotbar item (M5): offers "Use <item> on <name>" first. */
   usingItem?: string | null
   onUseItem?: () => void
+  /** M21: open the trade panel with this trader (shown for a peaceful trader outside a fight). */
+  onTrade?: () => void
 }
 
 const MOOD_COLOURS = { bad: 'bg-red-400', neutral: 'bg-slate-300', good: 'bg-emerald-400' } as const
@@ -25,13 +27,13 @@ const MOOD_COLOURS = { bad: 'bg-red-400', neutral: 'bg-slate-300', good: 'bg-eme
  * Shown when the player taps a character sprite (M4): name, a short description and a
  * light-touch attitude (a word, a five-step meter and what it means for help and prices; the
  * raw trust score is never shown), with Talk (address them) and Examine (a story turn). A trader
- * also shows their wares at the price they would charge the player (M13), so trading is visible;
- * the player still says what they want in their own words (no buy buttons, no suggestions).
+ * also shows their wares at the price they would charge the player (M13), and (M21) a Trade button
+ * that opens the trade panel: buying and selling are the game's, not the storyteller's.
  */
 
 /** Wares listed on a trader's card before "and N more". */
 const WARES_SHOWN = 5
-export function CharacterCard({ character, slotId, insets, busy, onTalk, onExamine, onClose, usingItem = null, onUseItem }: Props) {
+export function CharacterCard({ character, slotId, insets, busy, onTalk, onExamine, onClose, usingItem = null, onUseItem, onTrade }: Props) {
   const geometry = useSceneGeometry()
   const { heights, ref } = useMeasuredHeights()
   const cardRef = useRef<HTMLElement | null>(null)
@@ -123,7 +125,7 @@ export function CharacterCard({ character, slotId, insets, busy, onTalk, onExami
           {a.prices ? ` · ${a.prices}` : ''}
         </p>
       </div>
-      {character.role === 'merchant' && !character.hostile && (
+      {isTrader(character) && !character.hostile && (
         <div className="mt-2 rounded-lg bg-slate-800/80 px-2.5 py-2" data-testid="wares">
           <p className="text-xs font-semibold text-slate-300">{character.inventory.length ? 'Wares' : 'Sold out'} · buys goods too</p>
           {character.inventory.length > 0 && (
@@ -131,7 +133,7 @@ export function CharacterCard({ character, slotId, insets, busy, onTalk, onExami
               {character.inventory.slice(0, WARES_SHOWN).map((it) => (
                 <li key={it.id} className="flex items-baseline justify-between gap-2">
                   <span className="truncate">{it.name}</span>
-                  <span className="shrink-0 text-xs font-semibold text-amber-200">{priceFor(it.attributes.value, character.trust)} gold</span>
+                  <span className="shrink-0 text-xs font-semibold text-amber-200">{buyPrice(it.attributes.value, character.trust)} gold</span>
                 </li>
               ))}
               {character.inventory.length > WARES_SHOWN && <li className="text-xs text-slate-400">and {character.inventory.length - WARES_SHOWN} more</li>}
@@ -149,6 +151,17 @@ export function CharacterCard({ character, slotId, insets, busy, onTalk, onExami
           <span className="truncate">
             Use {usingItem} on {character.name}
           </span>
+        </button>
+      )}
+      {onTrade && isTrader(character) && !character.hostile && (
+        <button
+          type="button"
+          onClick={onTrade}
+          data-testid="trade-button"
+          aria-label={`Trade with ${character.name}`}
+          className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/10 px-3 font-semibold text-amber-100 hover:bg-amber-400/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-200"
+        >
+          Trade
         </button>
       )}
       <div className="mt-2 grid grid-cols-2 gap-2">

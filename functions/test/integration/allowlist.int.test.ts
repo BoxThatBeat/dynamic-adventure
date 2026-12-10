@@ -39,6 +39,7 @@ const VALID_INPUT: Record<string, unknown> = {
   createAdventure: { preset: 'fantasy', orientation: 'portrait' },
   takeTurn: { adventureId: 'adv1', text: 'look around', orientation: 'portrait', expectedTurn: 0 },
   playerAction: { adventureId: 'adv1', action: { kind: 'rest' }, orientation: 'portrait' },
+  tradeItem: { adventureId: 'adv1', action: { kind: 'buy', traderId: 'char-1-x', itemId: 'item-1-x' }, orientation: 'portrait' },
   renameAdventure: { adventureId: 'adv1', title: 'Mine now' },
   deleteAdventure: { adventureId: 'adv1' },
   ensureOrientation: { adventureId: 'adv1', orientation: 'landscape' },

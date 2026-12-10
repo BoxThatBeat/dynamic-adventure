@@ -165,12 +165,10 @@ export const TOOL_SCHEMAS = {
     itemId: z.string().max(80).optional().describe('Existing item: on the ground here, or in fromCharacterId\'s inventory'),
     newItem: ItemProposalSchema.optional().describe('A brand-new item (use instead of itemId)'),
     fromCharacterId: z.string().max(80).optional().describe('Character handing it over'),
-    price: num('Gold the player pays (before the trust price modifier)').optional(),
   }),
   take_item: z.object({
     itemId: id('Item in the player\'s hotbar'),
     toCharacterId: z.string().max(80).optional().describe('Character receiving it, if any'),
-    payment: num('Gold the player receives for it').optional(),
     reason: text(300, 'Why it is taken'),
   }),
   use_item: z.object({
@@ -283,8 +281,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   update_character_memory:
     'Replace a character\'s memory of the player right away. Rarely needed: memories are summarised automatically after each encounter; use it only for something pivotal (a vow, a betrayal) that must stick immediately.',
   give_item:
-    'The player receives an item: a ground item here, an item from a present character (optionally for a price), or a new item. Goes to the first free hotbar slot; if full it lands on the ground.',
-  take_item: 'Remove an item from the player\'s hotbar (stolen, handed over, sold, used up by the story).',
+    'The player receives an item for free: a ground item here, a gift from a present character, a reward, or a new item. Goes to the first free hotbar slot; if full it lands on the ground. Never a sale: a trader\'s wares are bought in the game\'s trade panel, not with this tool.',
+  take_item: 'Remove an item from the player\'s hotbar (stolen, handed over as a gift or a delivery, used up by the story). Never a sale: selling to a trader happens in the game\'s trade panel.',
   use_item:
     'Open-ended use of a hotbar item. Consumables with heal restore HP; keys open matching exits; otherwise the engine rolls a skill check using the item\'s tags against the difficulty.',
   skill_check: 'Roll a skill check for an attempt that uses no item (climb, persuade, sneak...).',
@@ -418,8 +416,22 @@ export function isToolName(name: string): name is ToolName {
   return Object.prototype.hasOwnProperty.call(TOOL_SCHEMAS, name)
 }
 
+/**
+ * Arguments the storyteller had before M21, when it ran trades: give_item.price (the player pays)
+ * and take_item.payment (the player is paid). Trading is now the game's own (trade.ts), so a call
+ * that still names a price is refused whole (it was meant as a sale: without the gold it would be
+ * a free item or a lost one). The fields are gone from the tool schemas, so the model is not told
+ * about them; old turn records keep only the resolved events, which still parse.
+ */
+export const RETIRED_TRADE_ARGS: Partial<Record<ToolName, string>> = { give_item: 'price', take_item: 'payment' }
+
 export function parseToolCall(raw: { name: string; args?: unknown }): ParsedToolCall {
   if (!isToolName(raw.name)) return { ok: false, name: raw.name, reason: `unknown tool "${raw.name}"` }
+  const retired = RETIRED_TRADE_ARGS[raw.name]
+  const priced = retired && raw.args && typeof raw.args === 'object' ? (raw.args as Record<string, unknown>)[retired] : undefined
+  if (Number(priced) > 0) {
+    return { ok: false, name: raw.name, reason: `${retired} is not accepted: buying and selling with a trader happens in the game's trade panel, not in the story` }
+  }
   const { args, droppedTags } = normalizeToolArgs(raw.args)
   const parsed = TOOL_SCHEMAS[raw.name].safeParse(args)
   if (!parsed.success) {

@@ -90,6 +90,8 @@ export const RATE_LIMITS = {
   turn: { burst: 5, refillMs: 3_000 },
   /** playerAction (drop, pick up, combat buttons; free, no model call). */
   action: { burst: 12, refillMs: 500 },
+  /** M21 tradeItem (buy / sell in the trade panel; free, no model call). */
+  trade: { burst: 12, refillMs: 500 },
   /** craftItems. */
   craft: { burst: 5, refillMs: 3_000 },
   /** createAdventure: 2 at once, then one a minute. */

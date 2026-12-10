@@ -71,13 +71,18 @@ describe('no silent changes (M12)', () => {
     throw new Error('no failing check in 20 seeds')
   })
 
-  it('announces trade gold both ways and healing items as items', () => {
-    const { world, id } = spawn(newWorld(), { hostile: false, role: 'merchant', name: 'Old Peddler' })
-    const bought = ok(world, { name: 'give_item', args: { fromCharacterId: id, price: 4, newItem: { name: 'Lantern', description: '', class: 'tool', tags: ['light_source'], spritePrompt: 'lantern' } } })
-    expect(eventOf(bought.events, 'player_changed')).toMatchObject({ stat: 'gold', delta: -4, cause: 'Lantern from Old Peddler', kind: 'trade' })
+  it('announces trade gold both ways (M21: in the trade panel) and healing items as items', () => {
+    const lantern = { name: 'Lantern', description: '', class: 'tool', tags: ['light_source'], spritePrompt: 'lantern', value: 4 }
+    const { world, id } = spawn(newWorld(), { hostile: false, role: 'merchant', name: 'Old Peddler', inventory: [lantern] })
+    const ware = world.characters[id]!.inventory[0]!
+    const bought = applyPlayerAction(world, { kind: 'buy', traderId: id, itemId: ware.id }, OPTS)
+    expect(eventOf(bought.events, 'player_changed')).toMatchObject({ stat: 'gold', delta: -4, cause: 'bought Lantern from Old Peddler', kind: 'trade' })
     expectAnnounced(world, bought)
-    const sold = ok(bought.world, { name: 'take_item', args: { itemId: itemId(bought.world, 'Torch'), toCharacterId: id, payment: 1, reason: 'sold' } })
-    expect(eventOf(sold.events, 'player_changed')).toMatchObject({ stat: 'gold', delta: 1, cause: 'Old Peddler paid for Torch', kind: 'trade' })
+    // Sold back for less than it cost (no money loop).
+    const sold = applyPlayerAction(bought.world, { kind: 'sell', traderId: id, itemId: ware.id }, OPTS)
+    expect(sold.rejections).toEqual([])
+    expect(eventOf(sold.events, 'player_changed')).toMatchObject({ stat: 'gold', delta: 1, kind: 'trade', cause: 'sold Lantern to Old Peddler' })
+    expectAnnounced(bought.world, sold)
     const hurt = patch(world, (c) => void (c.adventure.player.stats.hp = 10))
     const drink = applyPlayerAction(hurt, { kind: 'consume', itemId: itemId(hurt, 'Healing Draught') }, OPTS)
     expect(eventOf(drink.events, 'player_changed')).toMatchObject({ stat: 'hp', delta: 5, cause: 'Healing Draught', kind: 'item' })
@@ -281,10 +286,11 @@ describe('invariant: a long mock playthrough has no silent changes (M12)', () =>
           calls.push({ name: 'skill_check', args: { intent: 'leap the gap', stat: pick(['might', 'agility', 'wits']), difficulty: pick(['easy', 'medium', 'hard']), failureDamage: rng.int(0, 4) } })
           break
         case 3:
-          calls.push({ name: 'give_item', args: { fromCharacterId: npcId, price: rng.int(0, 8), newItem: { name: `Charm ${rng.int(1, 99)}`, description: '', class: pick(['misc', 'tool', 'consumable']), tags: [], spritePrompt: 'charm', heal: rng.int(0, 4), singleUse: rng.int(0, 1) === 1 } } })
+          calls.push({ name: 'give_item', args: { fromCharacterId: npcId, newItem: { name: `Charm ${rng.int(1, 99)}`, description: '', class: pick(['misc', 'tool', 'consumable']), tags: [], spritePrompt: 'charm', heal: rng.int(0, 4), singleUse: rng.int(0, 1) === 1 } } })
           break
         case 4:
-          if (items.length) calls.push({ name: 'take_item', args: { itemId: pick(items).id, toCharacterId: npcId, payment: rng.int(0, 10), reason: 'sold' } })
+          // M21: handing a trader something is refused unless it is a quest delivery (selling is the trade panel's).
+          if (items.length) calls.push({ name: 'take_item', args: { itemId: pick(items).id, toCharacterId: npcId, reason: 'a gift' } })
           break
         case 5:
           if (items.length) calls.push({ name: 'use_item', args: { itemId: pick(items).id, intent: 'pry the hatch', stat: 'might', difficulty: pick(['easy', 'hard']), failureDamage: rng.int(0, 3) } })
@@ -318,9 +324,12 @@ describe('invariant: a long mock playthrough has no silent changes (M12)', () =>
     return calls
   }
 
+  const pick = <T,>(rng: Rng, xs: readonly T[]): T => xs[rng.int(0, xs.length - 1)]!
+
   it('matches every turn-to-turn difference in health, max health, gold and stats with a notice-bearing event', () => {
     for (const seed of ['inv-a', 'inv-b', 'inv-c']) {
-      const npc = spawn(newWorld(seed), { hostile: false, role: 'merchant', name: 'Pedlar' })
+      const wares = ['Rope', 'Lamp', 'Bread', 'Salve'].map((name, i) => ({ name, description: '', class: 'misc', tags: [], spritePrompt: name, value: 3 + i * 4 }))
+      const npc = spawn(newWorld(seed), { hostile: false, role: 'merchant', name: 'Pedlar', inventory: wares })
       let w = patch(npc.world, (c) => void (c.adventure.player.gold = 40))
       const rng = new Rng(seedRng(seed))
       const kinds = new Set<string>()
@@ -332,6 +341,17 @@ describe('invariant: a long mock playthrough has no silent changes (M12)', () =>
         const r = apply(cur, randomCalls(cur, rng, npc.id))
         expectAnnounced(cur, r)
         cur = r.world
+        // M21: now and then the player trades in the trade panel (code, between story turns).
+        let tradeEvents: Resolution['events'] = []
+        const trader = cur.characters[npc.id]!
+        const goods = cur.adventure.player.hotbar.filter((it) => it !== null)
+        const trade = rng.int(0, 2) === 0 ? (rng.int(0, 1) === 0 && trader.inventory.length ? { kind: 'buy' as const, itemId: trader.inventory[0]!.id } : goods.length ? { kind: 'sell' as const, itemId: pick(rng, goods).id } : null) : null
+        if (trade && cur.adventure.status === 'active') {
+          const tr = applyPlayerAction(cur, { ...trade, traderId: npc.id }, OPTS)
+          expectAnnounced(cur, tr)
+          tradeEvents = tr.events
+          cur = tr.world
+        }
         let passEvents: Resolution['events'] = []
         if (cur.adventure.combat && cur.adventure.status === 'active') {
           const pass = applyCombatPass(cur, OPTS)
@@ -339,7 +359,7 @@ describe('invariant: a long mock playthrough has no silent changes (M12)', () =>
           passEvents = pass.events
           cur = pass.world
         }
-        const turnEvents = [...started.events, ...r.events, ...passEvents]
+        const turnEvents = [...started.events, ...r.events, ...tradeEvents, ...passEvents]
         for (const e of turnEvents) if (e.type === 'player_changed') kinds.add(e.kind)
         // The turn as a whole (start, calls, combat pass): what the header shows before and after.
         expectAnnounced(w, { ...r, world: cur, events: turnEvents })

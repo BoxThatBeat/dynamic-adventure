@@ -39,7 +39,6 @@ import { rollD20, type DiceRoll } from './dice'
 import {
   addVariant,
   advanceAct,
-  changeGold,
   restoreBaseSprite,
   damageCharacter,
   damagePlayer,
@@ -63,6 +62,7 @@ import {
   acceptProposal,
   bindRefs,
   easedDifficulty,
+  protectedItems,
   emitObjective,
   isItemProtected,
   liveObjective,
@@ -75,15 +75,17 @@ import {
 import { TRADER_STATS, capFoeStats, nextEncounterKind, storyDebts, type CastRequest, type OwedCast } from './debts'
 import { checkEnd, placesNeeded, placesThisAct, turnsInAct } from './pacing'
 import { pickVoice } from './voices'
-import { PLAYER_ID, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
+import { PLAYER_ID, compactHotbar, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
 import { ItemProposalSchema, parseToolCall, type ItemProposal, type ToolArgs, type ToolCall, type ToolName } from './tools'
-import { applyTrustDelta, priceFor, trustChangeSummary, trustEffects, trustTier } from './trust'
+import { TradeActionSchema, buyFrom, isTrader, sellTo } from './trade'
+import { applyTrustDelta, trustChangeSummary, trustEffects, trustTier } from './trust'
 import { clampInt, slugify } from './util'
 import {
   buildRoom,
   charactersInRoom,
   currentBackgroundTarget,
   currentRoom,
+  HANDS_FULL,
   firstFreeSlot,
   hotbarIndexOf,
   initBackgroundVariant,
@@ -95,9 +97,6 @@ import {
 } from './world'
 
 // ================================================================ public types
-
-/** M20: why something on the ground cannot be picked up (it stays where it lies). */
-export const HANDS_FULL = `your hands are full: all ${HOTBAR_SIZE} hotbar slots are taken (drop or use something first)`
 
 export interface EngineOptions {
   /** The client's current screen orientation (backgrounds are generated for it only). */
@@ -157,12 +156,18 @@ export const PlayerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('combat_flee') }),
   z.object({ kind: z.literal('combat_use_item'), itemId: z.string().min(1) }),
   z.object({ kind: z.literal('craft'), itemIdA: z.string().min(1), itemIdB: z.string().min(1), result: ItemProposalSchema }),
+  // M21: trading (the tradeItem callable; see trade.ts).
+  ...TradeActionSchema.options,
 ])
 export type PlayerAction = z.infer<typeof PlayerActionSchema>
 
 // ================================================================ handlers
 
 type Handler<N extends ToolName> = (ctx: Ctx, args: ToolArgs<N>) => void
+
+/** M21: the storyteller's answer when it tries to sell or buy for a trader. */
+const TRADE_IS_THE_GAMES = (name: string) =>
+  `buying from and selling to ${name} happens in the game's trade panel (the player taps Trade), not in the story: have ${name} answer in character and point to their wares instead`
 
 function text(ctx: Ctx, value: string, max: number, field: string): string {
   return clampText(value, max, field, ctx.clamp.bind(ctx))
@@ -437,6 +442,9 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
         if (!giver && hotbarIndexOf(ctx.world, args.itemId) >= 0) reject('not_allowed', `"${args.itemId}" is already in the player's hotbar`)
         reject('not_found', `"${args.itemId}" is not ${giver ? `carried by ${giver.name}` : 'on the ground here'}`)
       }
+      // M21: a trader's wares are bought in the game's trade panel, never handed over in the story
+      // (that would be a sale without the price). A gift from a trader is a newItem.
+      if (giver && isTrader(giver) && !giver.hostile) reject('not_allowed', TRADE_IS_THE_GAMES(giver.name))
       // M20: picking something up off the ground is all or nothing: with no free hotbar slot it stays
       // where it lies (no "take it and drop it again" that looks like a gift but changes nothing).
       if (!giver && firstFreeSlot(ctx.world) < 0) reject('capacity', HANDS_FULL)
@@ -446,37 +454,20 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
       item = itemFromProposal(ctx, args.newItem!, giver ? 'character' : 'world', 'newItem.')
       from = 'new'
     }
-    let cost = 0
-    if (args.price !== undefined && args.price > 0) {
-      if (!giver) ctx.clamp('price', args.price, 0, 'only characters sell items')
-      else {
-        const goldMax = budgetFor(ctx.adv.act).goldMax
-        const list = clampInt(args.price, 0, goldMax)
-        if (list !== args.price) ctx.clamp('price', args.price, list, `act ${ctx.adv.act} max ${goldMax}`)
-        cost = priceFor(list, giver.trust)
-        if (cost > ctx.adv.player.gold) reject('insufficient_gold', `${item.name} costs ${cost} gold; the player has ${ctx.adv.player.gold}`)
-        changeGold(ctx, -cost, `${item.name} from ${giver.name}`, 'trade')
-      }
-    }
-    giveToPlayer(ctx, item, from, giver?.id ?? null, cost)
+    giveToPlayer(ctx, item, from, giver?.id ?? null, 0)
   },
 
   take_item(ctx, args) {
     const { item, slot } = requireHotbarItem(ctx, args.itemId)
     const receiver = args.toCharacterId ? requirePresent(ctx, args.toCharacterId) : null
     if (receiver && receiver.inventory.length >= MAX_CHARACTER_INVENTORY) reject('capacity', `${receiver.name} cannot carry more`)
-    let payment = 0
-    if (args.payment !== undefined && args.payment > 0) {
-      if (!receiver) ctx.clamp('payment', args.payment, 0, 'only characters pay for items')
-      else {
-        const max = Math.min(item.attributes.value, budgetFor(ctx.adv.act).goldMax)
-        payment = clampInt(args.payment, 0, max)
-        if (payment !== args.payment) ctx.clamp('payment', args.payment, payment, `worth at most ${max} gold`)
-      }
+    // M21: selling goes through the trade panel. Handing a trader something is allowed only as a
+    // quest delivery to them (otherwise it would be a sale without the payment).
+    if (receiver && isTrader(receiver) && !receiver.hostile && !protectedItems(ctx.adv).get(item.id)?.deliverTo.includes(receiver.id)) {
+      reject('not_allowed', TRADE_IS_THE_GAMES(receiver.name))
     }
-    removeFromHotbar(ctx, slot, 'taken', receiver?.id ?? null, payment)
+    removeFromHotbar(ctx, slot, 'taken', receiver?.id ?? null, 0)
     if (receiver) receiver.inventory.push(item)
-    if (receiver && payment > 0) changeGold(ctx, payment, `${receiver.name} paid for ${item.name}`, 'trade')
   },
 
   use_item(ctx, args) {
@@ -784,6 +775,12 @@ function applyPlayerActionTo(ctx: Ctx, action: PlayerAction): void {
     case 'craft':
       craft(ctx, action.itemIdA, action.itemIdB, action.result)
       return
+    case 'buy':
+      buyFrom(ctx, action.traderId, action.itemId)
+      return
+    case 'sell':
+      sellTo(ctx, action.traderId, action.itemId)
+      return
     default: {
       const map: Record<string, CombatAction['kind']> = {
         combat_attack: 'attack',
@@ -896,6 +893,9 @@ function runOne(ctx: Ctx, index: number, name: string, body: () => void, preClam
   ctx.clamps = [...preClamps]
   try {
     body()
+    // M21: no gaps in the hotbar. Whatever left it this call (used up, dropped, sold, given away,
+    // combined, broken), the items to its right move left; new items then go to the first free slot.
+    ctx.adv.player.hotbar = compactHotbar(ctx.adv.player.hotbar)
     // M11: objectives are checked against the world after every call (the only place they progress).
     updateObjectives(ctx)
     // M12: no change to the player's numbers without a notice naming its cause.

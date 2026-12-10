@@ -213,6 +213,9 @@ describe('invariant: a long demo playthrough through the real pipeline has no si
     expect(played).toBeGreaterThan(30)
     expect(rejected.length).toBeGreaterThan(0)
     for (const { before, after } of rejected) expect(after).toEqual(before)
-    expect([...kinds].sort()).toEqual(expect.arrayContaining(['growth', 'harm', 'restore', 'trade']))
+    expect([...kinds].sort()).toEqual(expect.arrayContaining(['growth', 'harm', 'restore']))
+    // M21: "trade" / "buy something" are story turns; the storyteller never moves gold for goods
+    // (the trade panel does: shared m21.test.ts and the tradeItem integration test).
+    expect(kinds.has('trade')).toBe(false)
   })
 })

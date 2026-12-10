@@ -14,6 +14,7 @@ export { createAdventure, renameAdventure, deleteAdventure } from './callables/a
 export { takeTurn, playerAction, ensureOrientation } from './callables/turns'
 export { retryAsset } from './callables/assets'
 export { craftItems } from './callables/crafting'
+export { tradeItem } from './callables/trade'
 export { speakLine } from './callables/speech'
 export { updateSettings, getAllowances } from './callables/settings'
 export { getStorybook } from './callables/storybook'

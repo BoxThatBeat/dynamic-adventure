@@ -140,29 +140,30 @@ describe('characters, speech, trust', () => {
 })
 
 describe('items and hotbar', () => {
-  it('gives ground items, new items and sold items (trust-adjusted price)', () => {
+  it('gives ground items, new items and gifts; M21: never a sale (a price or a trader\'s ware is refused)', () => {
     const w = newWorld()
     const rope = currentRoom(w).groundItems[0]!
     const r = ok(w, { name: 'give_item', args: { itemId: rope.id } })
     expect(r.world.adventure.player.hotbar[3]?.id).toBe(rope.id)
     expect(currentRoom(r.world).groundItems).toHaveLength(0)
 
-    const { world: shop, id } = spawn(r.world, { hostile: false, role: 'merchant', trust: 40 })
-    const bought = ok(shop, {
-      name: 'give_item',
-      args: { fromCharacterId: id, price: 10, newItem: { name: 'Lantern', description: '', class: 'tool', tags: ['light_source'], spritePrompt: 'lantern' } },
-    })
-    const ev = bought.events.find((e) => e.type === 'item_received')!
-    expect(ev).toMatchObject({ pricePaid: 8, from: 'new', slot: 4 })
-    expect(bought.world.adventure.player.gold).toBe(2)
-    expect(bought.events.some((e) => e.type === 'image_requested' && e.request.kind === 'item_icon')).toBe(true)
+    const { world: shop, id } = spawn(r.world, { hostile: false, role: 'merchant', trust: 40, inventory: [{ name: 'Brass Lamp', description: '', class: 'tool', tags: [], spritePrompt: 'lamp', value: 6 }] })
+    const lantern = { name: 'Lantern', description: '', class: 'tool', tags: ['light_source'], spritePrompt: 'lantern' }
+    const gift = ok(shop, { name: 'give_item', args: { fromCharacterId: id, newItem: lantern } })
+    const ev = gift.events.find((e) => e.type === 'item_received')!
+    expect(ev).toMatchObject({ pricePaid: 0, from: 'new', slot: 4 })
+    expect(gift.world.adventure.player.gold).toBe(10)
+    expect(gift.events.some((e) => e.type === 'image_requested' && e.request.kind === 'item_icon')).toBe(true)
 
-    const broke = apply(bought.world, {
-      name: 'give_item',
-      args: { fromCharacterId: id, price: 30, newItem: { name: 'Crown', description: '', class: 'misc', tags: [], spritePrompt: 'crown' } },
-    })
-    expect(broke.rejections[0]).toMatchObject({ code: 'insufficient_gold' })
-    expect(broke.world.adventure.seq).toBe(bought.world.adventure.seq) // rolled back
+    // A price (the pre-M21 way to sell) refuses the whole call: no free item, no gold moved.
+    const priced = apply(shop, { name: 'give_item', args: { fromCharacterId: id, price: 10, newItem: lantern } })
+    expect(priced.rejections[0]).toMatchObject({ code: 'invalid_args', reason: expect.stringContaining('trade panel') })
+    expect(priced.world.adventure).toEqual(shop.adventure)
+    // Handing over the trader's own ware would be a sale without the price.
+    const ware = shop.characters[id]!.inventory[0]!
+    const handed = apply(shop, { name: 'give_item', args: { fromCharacterId: id, itemId: ware.id } })
+    expect(handed.rejections[0]).toMatchObject({ code: 'not_allowed', reason: expect.stringContaining('trade panel') })
+    expect(handed.world.characters[id]!.inventory).toHaveLength(1)
   })
 
   it('rejects give_item with neither or both sources', () => {
@@ -185,26 +186,34 @@ describe('items and hotbar', () => {
     expect(applyPlayerAction(r.world, { kind: 'pick_up', itemId: pebble.id }, OPTS).rejections[0]).toMatchObject({ code: 'capacity' })
   })
 
-  it('takes items, pays capped amounts, and supports drop / pick up / swap as direct actions', () => {
+  it('takes items (never for payment: M21), and supports drop / pick up / swap as direct actions with no gaps left', () => {
     const w = newWorld()
     const sword = itemId(w, 'Short Sword')
-    const { world, id } = spawn(w, { hostile: false, role: 'merchant' })
-    const r = ok(world, { name: 'take_item', args: { itemId: sword, toCharacterId: id, payment: 500, reason: 'sold' } })
-    expect(r.outcomes[0]!.status).toBe('clamped')
+    const { world: shop, id: trader } = spawn(w, { hostile: false, role: 'merchant' })
+    // M21: selling is the trade panel's: a payment, or anything handed to a trader, is refused.
+    expect(apply(shop, { name: 'take_item', args: { itemId: sword, toCharacterId: trader, payment: 5, reason: 'sold' } }).rejections[0]).toMatchObject({ code: 'invalid_args' })
+    expect(apply(shop, { name: 'take_item', args: { itemId: sword, toCharacterId: trader, reason: 'sold' } }).rejections[0]).toMatchObject({ code: 'not_allowed' })
+    const { world, id } = spawn(w, { hostile: false, role: 'npc' })
+    const r = ok(world, { name: 'take_item', args: { itemId: sword, toCharacterId: id, reason: 'a gift' } })
     expect(r.world.characters[id]!.inventory[0]!.id).toBe(sword)
-    expect(r.world.adventure.player.gold).toBe(10 + 1)
+    expect(r.world.adventure.player.gold).toBe(10)
+    // The items to the right of the sword moved left (M21).
+    expect(r.world.adventure.player.hotbar.slice(0, 3).map((it) => it?.name ?? null)).toEqual(['Torch', 'Healing Draught', null])
     expect(apply(r.world, { name: 'take_item', args: { itemId: sword, reason: 'x' } }).rejections[0]).toMatchObject({ code: 'not_found' })
 
     const torch = itemId(w, 'Torch')
     const dropped = applyPlayerAction(w, { kind: 'drop', itemId: torch }, OPTS)
     expect(dropped.rejections).toEqual([])
     expect(currentRoom(dropped.world).groundItems.map((i) => i.id)).toContain(torch)
-    expect(dropped.world.adventure.player.hotbar[1]).toBeNull()
+    expect(dropped.world.adventure.player.hotbar.slice(0, 3).map((it) => it?.name ?? null)).toEqual(['Short Sword', 'Healing Draught', null])
     const picked = applyPlayerAction(dropped.world, { kind: 'pick_up', itemId: torch }, OPTS)
-    expect(picked.world.adventure.player.hotbar[1]?.id).toBe(torch)
-    const swapped = applyPlayerAction(w, { kind: 'swap_slots', from: 0, to: 7 }, OPTS)
-    expect(swapped.world.adventure.player.hotbar[7]?.name).toBe('Short Sword')
-    expect(swapped.world.adventure.player.hotbar[0]).toBeNull()
+    expect(picked.world.adventure.player.hotbar[2]?.id).toBe(torch)
+    // Swapping two items works; moving one to an empty slot just puts it last (no gap).
+    const swapped = applyPlayerAction(w, { kind: 'swap_slots', from: 0, to: 1 }, OPTS)
+    expect(swapped.world.adventure.player.hotbar.slice(0, 2).map((it) => it?.name)).toEqual(['Torch', 'Short Sword'])
+    const moved = applyPlayerAction(w, { kind: 'swap_slots', from: 0, to: 7 }, OPTS)
+    expect(moved.world.adventure.player.hotbar.slice(0, 4).map((it) => it?.name ?? null)).toEqual(['Torch', 'Healing Draught', 'Short Sword', null])
+    expect(moved.world.adventure.player.hotbar[7]).toBeNull()
     expect(applyPlayerAction(w, { kind: 'drop', itemId: 'nope' }, OPTS).rejections[0]).toMatchObject({ code: 'not_found' })
     expect(applyPlayerAction(w, { kind: 'teleport' } as never, OPTS).rejections[0]).toMatchObject({ code: 'invalid_args' })
   })
@@ -287,7 +296,9 @@ describe('items and hotbar', () => {
     expect(crafted).toMatchObject({ pairKey: 'short-sword__torch' })
     expect(r.world.adventure.player.hotbar[0]?.name).toBe('Flaming Sword')
     expect(r.world.adventure.player.hotbar[0]?.attributes.damage).toEqual({ count: 1, sides: 8, bonus: 0 })
-    expect(r.world.adventure.player.hotbar[1]).toBeNull()
+    // M21: the slot the second ingredient left is filled from the right.
+    expect(r.world.adventure.player.hotbar[1]?.name).toBe('Healing Draught')
+    expect(r.world.adventure.player.hotbar[2]).toBeNull()
     expect(apply(w, { name: 'craft_item', args: { itemIdA: torch, itemIdB: torch, result: { name: 'x', description: '', class: 'misc', tags: [], spritePrompt: '' } } }).rejections[0]).toMatchObject({ code: 'invalid_args' })
     const direct = applyPlayerAction(w, { kind: 'craft', itemIdA: sword, itemIdB: torch, result: { name: 'Flaming Sword', description: '', class: 'weapon', tags: [], spritePrompt: 'x' } }, OPTS)
     expect(direct.rejections).toEqual([])

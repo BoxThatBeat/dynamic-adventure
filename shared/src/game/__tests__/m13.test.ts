@@ -22,7 +22,8 @@ import {
   getPacing,
   placesNeeded,
   placesThisAct,
-  priceFor,
+  buyPrice,
+  sellPrice,
   startTurn,
   storyDebts,
   traderDebt,
@@ -276,16 +277,20 @@ describe('a trader in every adventure (trader debt)', () => {
     expect(trader.inventory[2]!.attributes.attackBonus).toBeLessThanOrEqual(b.attackBonusMax)
     expect(traderDebt(r.world)).toBeNull()
 
-    // Buy the salve at its list price; sell the torch back. Both are announced (M12 notices).
+    // M21: bought and sold in the trade panel (code), at balance.ts prices. Both are announced (M12 notices).
     const w = patch(r.world, (x) => void (x.adventure.player.gold = 20))
     const salve = trader.inventory[0]!
-    const bought = ok(w, { name: 'give_item', args: { itemId: salve.id, fromCharacterId: trader.id, price: salve.attributes.value } })
-    const cost = priceFor(salve.attributes.value, trader.trust)
+    const bought = applyPlayerAction(w, { kind: 'buy', traderId: trader.id, itemId: salve.id }, OPTS)
+    expect(bought.rejections).toEqual([])
+    const cost = buyPrice(salve.attributes.value, trader.trust)
     expect(cost).toBeGreaterThan(0)
-    expect(eventOf(bought.events, 'player_changed')).toMatchObject({ stat: 'gold', kind: 'trade', delta: -cost, cause: `${salve.name} from ${trader.name}` })
+    expect(eventOf(bought.events, 'player_changed')).toMatchObject({ stat: 'gold', kind: 'trade', delta: -cost, cause: `bought ${salve.name} from ${trader.name}` })
     expect(bought.world.adventure.player.gold).toBe(20 - cost)
-    const sold = ok(bought.world, { name: 'take_item', args: { itemId: itemId(bought.world, 'Torch'), toCharacterId: trader.id, payment: 1, reason: 'sold' } })
-    expect(eventOf(sold.events, 'player_changed')).toMatchObject({ stat: 'gold', delta: 1, kind: 'trade' })
+    const back = sellPrice(salve.attributes.value, trader.trust)
+    const sold = applyPlayerAction(bought.world, { kind: 'sell', traderId: trader.id, itemId: salve.id }, OPTS)
+    // Worth nothing to the trader: refused (no 0-gold sale); otherwise paid in gold.
+    expect(back > 0 ? eventOf(sold.events, 'player_changed') : sold.rejections[0]).toMatchObject(back > 0 ? { stat: 'gold', delta: back, kind: 'trade' } : { code: 'not_allowed' })
+    expect(back).toBeLessThan(cost)
   })
 
   it('a fight and the trader are never both staged on one turn; quest things still come first', () => {

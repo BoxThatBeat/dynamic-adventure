@@ -7,7 +7,7 @@ interface Props {
   hotbar: readonly (Item | null)[]
   selection: HotbarSelection
   onSelectionChange: (selection: HotbarSelection) => void
-  /** Direct actions (swap from move mode or drag and drop). */
+  /** Direct actions (drag and drop swaps two items). */
   onAction: (action: ClientPlayerAction) => void
   disabled: boolean
 }
@@ -17,9 +17,10 @@ const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
 /**
  * The 8-slot hotbar above the text input (M5). Mobile first: one row that fits a 390 px phone
  * (slots are ≥ 44 px squares there) and grows to at most 64 px on wide screens. Tap to select
- * (the detail panel opens above), tap again to deselect. Combine and Move modes come from the
- * panel; in move mode every slot is a target. With a mouse, items can also be dragged onto
- * another slot, and keys 1–8 select a slot when the text box is not focused.
+ * (the detail panel opens above), tap again to deselect. Combine comes from the panel. M21: no
+ * gaps and no Move: items fill the slots from the left (the engine closes any gap an item leaves).
+ * With a mouse an item can still be dragged onto another to swap them, and keys 1–8 select a
+ * slot when the text box is not focused.
  */
 export function Hotbar({ hotbar, selection, onSelectionChange, onAction, disabled }: Props) {
   const [dragFrom, setDragFrom] = useState<number | null>(null)
@@ -27,15 +28,9 @@ export function Hotbar({ hotbar, selection, onSelectionChange, onAction, disable
   const slots = Array.from({ length: HOTBAR_SIZE }, (_, i) => hotbar[i] ?? null)
   const selectedSlot = selection.mode === 'idle' ? -1 : slotOf(hotbar, selection.itemId)
   const secondSlot = selection.mode === 'combine' && selection.secondId ? slotOf(hotbar, selection.secondId) : -1
-  const moving = selection.mode === 'move'
 
   function tap(index: number) {
-    const r = tapSlot(selection, hotbar, index)
-    if (r.swap) {
-      if (disabled) return
-      onAction({ kind: 'swap_slots', ...r.swap })
-    }
-    onSelectionChange(r.selection)
+    onSelectionChange(tapSlot(selection, hotbar, index).selection)
   }
 
   // Desktop: number keys pick a slot (Escape clears) unless the player is typing.
@@ -58,7 +53,8 @@ export function Hotbar({ hotbar, selection, onSelectionChange, onAction, disable
     const from = dragFrom
     setDragFrom(null)
     setDragOver(null)
-    if (from === null || from === to || disabled) return
+    // Only onto another item (an empty slot is just the end of the row: nothing to move to).
+    if (from === null || from === to || disabled || !hotbar[to]) return
     onAction({ kind: 'swap_slots', from, to })
   }
 
@@ -71,7 +67,7 @@ export function Hotbar({ hotbar, selection, onSelectionChange, onAction, disable
           ? 'border-amber-300 bg-amber-400/20 ring-2 ring-amber-300'
           : second
             ? 'border-emerald-300 bg-emerald-400/15 ring-2 ring-emerald-300'
-            : moving || dragOver === i
+            : dragOver === i
               ? 'border-dashed border-amber-300/70 bg-slate-800/80'
               : 'border-slate-600/80 bg-slate-800/70 hover:border-slate-400'
         const uses = item?.attributes.uses ?? null
@@ -81,10 +77,10 @@ export function Hotbar({ hotbar, selection, onSelectionChange, onAction, disable
               type="button"
               data-testid="hotbar-slot"
               data-slot={i}
-              aria-label={item ? `${item.name}${uses !== null ? `, ${uses} left` : ''}` : moving ? `Move to empty slot ${i + 1}` : `Empty slot ${i + 1}`}
+              aria-label={item ? `${item.name}${uses !== null ? `, ${uses} left` : ''}` : `Empty slot ${i + 1}`}
               aria-pressed={item ? selected || second : undefined}
               title={item ? `${item.name} (${i + 1})` : undefined}
-              disabled={!item && !moving && dragFrom === null}
+              disabled={!item}
               draggable={!!item && !disabled}
               onDragStart={(e) => {
                 setDragFrom(i)
@@ -96,7 +92,7 @@ export function Hotbar({ hotbar, selection, onSelectionChange, onAction, disable
                 setDragOver(null)
               }}
               onDragOver={(e) => {
-                if (dragFrom === null) return
+                if (dragFrom === null || !item) return
                 e.preventDefault()
                 setDragOver(i)
               }}

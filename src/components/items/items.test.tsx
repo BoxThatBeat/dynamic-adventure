@@ -69,7 +69,7 @@ beforeEach(() => {
 })
 
 describe('hotbar selection logic', () => {
-  it('select, switch, deselect; combine picks a second item; move swaps with any slot', () => {
+  it('select, switch, deselect; combine picks a second item (M21: there is no move mode)', () => {
     const h = bar(rope, hook, tonic)
     const sel = tapSlot(IDLE, h, 0).selection
     expect(sel).toEqual({ mode: 'use', itemId: rope.id })
@@ -77,7 +77,6 @@ describe('hotbar selection logic', () => {
     expect(tapSlot(sel, h, 0).selection).toEqual(IDLE)
     expect(tapSlot({ mode: 'combine', itemId: rope.id, secondId: null }, h, 2).selection).toEqual({ mode: 'combine', itemId: rope.id, secondId: tonic.id })
     expect(tapSlot({ mode: 'combine', itemId: rope.id, secondId: null }, h, 5).selection).toEqual({ mode: 'combine', itemId: rope.id, secondId: null })
-    expect(tapSlot({ mode: 'move', itemId: rope.id }, h, 6)).toEqual({ selection: { mode: 'use', itemId: rope.id }, swap: { from: 0, to: 6 } })
     expect(pruneSelection({ mode: 'combine', itemId: rope.id, secondId: 'item-9-gone' }, h)).toEqual({ mode: 'combine', itemId: rope.id, secondId: null })
     expect(pruneSelection({ mode: 'use', itemId: 'item-9-gone' }, h)).toEqual(IDLE)
   })
@@ -125,21 +124,24 @@ describe('Hotbar and item panel (M5)', () => {
     expect(onAction).toHaveBeenCalledWith({ kind: 'drop', itemId: hook.id })
   })
 
-  it('moves an item: Move, then tap any slot (touch friendly); drag and drop swaps too', async () => {
+  it('M21: has no Move (the hotbar closes its own gaps); with a mouse, dragging one item onto another swaps them', async () => {
     const { onAction } = setup()
     await userEvent.click(screen.getByRole('button', { name: 'Coil of Rope' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Move' }))
-    expect(screen.getByTestId('item-panel')).toHaveTextContent('Tap a slot to move Coil of Rope there.')
-    await userEvent.click(screen.getByRole('button', { name: 'Move to empty slot 6' }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'swap_slots', from: 0, to: 5 })
-    expect(screen.getByTestId('mode')).toHaveTextContent('use')
+    expect(screen.getByTestId('item-panel')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Move' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Move to/ })).toBeNull()
 
-    const [first, , third] = screen.getAllByTestId('hotbar-slot')
+    const [first, , third, fourth] = screen.getAllByTestId('hotbar-slot')
     const data = { effectAllowed: '', setData: () => {} }
     fireEvent.dragStart(first!, { dataTransfer: data })
     fireEvent.dragOver(third!, { dataTransfer: data })
     fireEvent.drop(third!, { dataTransfer: data })
     expect(onAction).toHaveBeenLastCalledWith({ kind: 'swap_slots', from: 0, to: 2 })
+    // An empty slot is no target: there is nothing to move to past the last item.
+    onAction.mockClear()
+    fireEvent.dragStart(first!, { dataTransfer: data })
+    fireEvent.drop(fourth!, { dataTransfer: data })
+    expect(onAction).not.toHaveBeenCalled()
   })
 
   it('combines two selected items: select, Combine…, tap the second, confirm', async () => {

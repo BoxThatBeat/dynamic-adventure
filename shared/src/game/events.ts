@@ -114,7 +114,8 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
   ev('item_removed', {
     itemId: z.string(),
     itemName: z.string(),
-    cause: z.enum(['taken', 'dropped', 'consumed', 'broken', 'crafted']),
+    /** M21: 'sold' to a trader in the trade panel. */
+    cause: z.enum(['taken', 'dropped', 'consumed', 'broken', 'crafted', 'sold']),
     toCharacterId: nullableId,
     payment: z.int(),
   }),

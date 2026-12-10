@@ -4,15 +4,12 @@ import type { Item } from '@adventure/shared'
  * Hotbar selection (M5), kept in GameScreen and passed down. Touch first, no drag needed:
  *  - idle:    nothing selected;
  *  - use:     one item selected; the next typed action, hotspot tap or character "Use" uses it;
- *  - combine: the first item is chosen, the next tapped item becomes the second; then Combine;
- *  - move:    the next tapped slot (empty or not) swaps places with the selected item.
+ *  - combine: the first item is chosen, the next tapped item becomes the second; then Combine.
  * Tapping the selected item again deselects it; tapping another item selects that one instead.
+ * M21: there is no Move mode any more: the hotbar has no gaps (the engine moves items left whenever
+ * one leaves), so there is nothing to tidy by hand.
  */
-export type HotbarSelection =
-  | { mode: 'idle' }
-  | { mode: 'use'; itemId: string }
-  | { mode: 'combine'; itemId: string; secondId: string | null }
-  | { mode: 'move'; itemId: string }
+export type HotbarSelection = { mode: 'idle' } | { mode: 'use'; itemId: string } | { mode: 'combine'; itemId: string; secondId: string | null }
 
 export const IDLE: HotbarSelection = { mode: 'idle' }
 
@@ -20,8 +17,6 @@ export type Hotbar = readonly (Item | null)[]
 
 export interface TapResult {
   selection: HotbarSelection
-  /** Move mode: swap these slots (send `swap_slots`). */
-  swap?: { from: number; to: number }
 }
 
 export function slotOf(hotbar: Hotbar, itemId: string): number {
@@ -32,12 +27,6 @@ export function slotOf(hotbar: Hotbar, itemId: string): number {
 export function tapSlot(sel: HotbarSelection, hotbar: Hotbar, index: number): TapResult {
   const item = hotbar[index] ?? null
   switch (sel.mode) {
-    case 'move': {
-      const from = slotOf(hotbar, sel.itemId)
-      if (from < 0) return { selection: IDLE }
-      if (from === index) return { selection: { mode: 'use', itemId: sel.itemId } }
-      return { selection: { mode: 'use', itemId: sel.itemId }, swap: { from, to: index } }
-    }
     case 'combine':
       if (!item) return { selection: sel }
       if (item.id === sel.itemId) return { selection: { mode: 'use', itemId: sel.itemId } }
@@ -53,10 +42,6 @@ export function tapSlot(sel: HotbarSelection, hotbar: Hotbar, index: number): Ta
 
 export function startCombine(sel: HotbarSelection): HotbarSelection {
   return sel.mode === 'idle' ? sel : { mode: 'combine', itemId: sel.itemId, secondId: null }
-}
-
-export function startMove(sel: HotbarSelection): HotbarSelection {
-  return sel.mode === 'idle' ? sel : { mode: 'move', itemId: sel.itemId }
 }
 
 /** Drop references to items that left the hotbar (used, dropped, crafted away). */

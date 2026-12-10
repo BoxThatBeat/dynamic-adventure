@@ -1,4 +1,4 @@
-import { DEFAULT_SLOTS, priceFor, type Character, type Room } from '@adventure/shared'
+import { DEFAULT_SLOTS, buyPrice, type Character, type Room } from '@adventure/shared'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -216,19 +216,26 @@ describe('characters', () => {
     expect(within(screen.getByRole('figure', { name: 'Mira' })).queryByTestId('enemy-defence')).toBeNull()
   })
 
-  it('M13: a trader’s card lists their wares at the price they would charge, and that they buy; no buy buttons', async () => {
+  it('M13/M21: a trader’s card lists their wares at the trade panel’s price and offers Trade (not for others)', async () => {
     const ware = (id: string, name: string, value: number) => ({ id, name, attributes: { value } })
     const trader = { ...joss, inventory: [ware('item-1-salve', 'Healing Salve', 6), ware('item-2-lantern', 'Hooded Lantern', 8)] } as unknown as Character
-    await renderScene(<CharacterCard character={trader} slotId="right" insets={insets} busy={false} onTalk={() => {}} onExamine={() => {}} onClose={() => {}} />)
+    const onTrade = vi.fn<() => void>()
+    await renderScene(<CharacterCard character={trader} slotId="right" insets={insets} busy={false} onTalk={() => {}} onExamine={() => {}} onClose={() => {}} onTrade={onTrade} />)
     const wares = screen.getByTestId('wares')
     expect(wares).toHaveTextContent('Wares · buys goods too')
-    expect(wares).toHaveTextContent(`Healing Salve${priceFor(6, -40)} gold`)
-    expect(wares).toHaveTextContent(`Hooded Lantern${priceFor(8, -40)} gold`)
-    // Talk is how the player trades: the card suggests nothing to do.
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['×', 'Talk', 'Examine'])
+    expect(wares).toHaveTextContent(`Healing Salve${buyPrice(6, -40)} gold`)
+    expect(wares).toHaveTextContent(`Hooded Lantern${buyPrice(8, -40)} gold`)
+    // M21: buying and selling happen in the trade panel, one tap away.
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['×', 'Trade', 'Talk', 'Examine'])
+    await userEvent.click(screen.getByRole('button', { name: 'Trade with Joss' }))
+    expect(onTrade).toHaveBeenCalledOnce()
     // Not for someone who does not trade, nor for a hostile merchant.
     cleanup()
-    await renderScene(<CharacterCard character={mira} slotId="left" insets={insets} busy={false} onTalk={() => {}} onExamine={() => {}} onClose={() => {}} />)
+    await renderScene(<CharacterCard character={mira} slotId="left" insets={insets} busy={false} onTalk={() => {}} onExamine={() => {}} onClose={() => {}} onTrade={onTrade} />)
     expect(screen.queryByTestId('wares')).toBeNull()
+    expect(screen.queryByTestId('trade-button')).toBeNull()
+    cleanup()
+    await renderScene(<CharacterCard character={{ ...trader, hostile: true }} slotId="right" insets={insets} busy={false} onTalk={() => {}} onExamine={() => {}} onClose={() => {}} onTrade={onTrade} />)
+    expect(screen.queryByTestId('trade-button')).toBeNull()
   })
 })

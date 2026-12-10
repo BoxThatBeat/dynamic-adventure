@@ -1705,3 +1705,66 @@ I cannot prove that your playtest hit the screen race rather than one of the rul
 - Desktop and an upright tablet: characters fully visible above the story panel.
 - Die in a second room: you wake in the room before it; walk back: the fight starts at once.
 - Two windows on the same adventure, send in both: the second shows the orange note, no spinner.
+
+## M21 — Trading without the model, and a self-tidying hotbar (2026-12-09, not deployed)
+
+### What you must do at deploy
+
+- `firebase deploy` as usual. No new secrets, indexes, collections or rules.
+- **New callable: `tradeItem`** (player-guarded like `playerAction`; mounts no secret). If trading fails on the live
+  site with an HTML 403, give its Cloud Run service the public invoker binding, as for the M19 callables:
+  `gcloud run services add-iam-policy-binding tradeitem --region northamerica-northeast1 --member=allUsers --role=roles/run.invoker`.
+  Add `tradeItem` to the `requirePlayer` row of the access table above. No callable was removed.
+- An app tab opened before the deploy keeps the old Move button until it is reloaded; tapping it still works (the server
+  still accepts the swap), and the server then closes the gap.
+
+### What changed for the player
+
+1. **Trade panel.** A trader (a peaceful merchant) has a **Trade** button on their card in the scene, and a **Trade**
+   chip with their name in the story sheet (on a phone: in the transcript). The panel lists the trader's wares with what
+   each costs, your items with what the trader pays, and your gold. A row you cannot trade now is greyed out and says
+   why: "Not enough gold: Lamp Oil costs 6 and you have 1", "your hands are full…", "Old Map is needed for the quest
+   …; it cannot be sold", "Tamsin would pay nothing for Pebble", "Tamsin cannot carry any more". In a fight, or with a
+   trader who turned hostile, the whole panel says so. Each buy or sell is one tap, decided by the game code alone:
+   no storyteller call, **no story turn used**, the turn number does not move. It writes a short line to the story
+   ("You buy Lamp Oil from Pedlar Quill for 6 gold.") and the usual gold and item notices appear. Sold things join the
+   trader's stock (you can buy them back, at the buy price). Traders' stock is finite.
+2. **The storyteller no longer sells or buys.** If you type "I buy the sword", that is an ordinary story turn (it uses
+   one turn): the trader answers in character and points at the wares ("Have a look at what I have laid out…"); no gold
+   or goods move. The game refuses any attempt by the storyteller to hand over a trader's wares or to take payment.
+   Gifts, loot from defeated enemies and quest rewards work as before.
+3. **No Move on the hotbar, and no gaps.** Whenever an item leaves the hotbar (used up, dropped, sold, given, combined,
+   or a swap onto an empty slot) the items to its right move left. Old saves with gaps are tidied the moment they load.
+   With a mouse you can still drag an item onto another item to swap the two.
+
+### Prices (`shared/src/game/balance.ts`, `TRADE`)
+
+Trust runs from −100 to 100; percentages are rounded to the nearest 5.
+- **Buy price** = value × buy% (rounded, at least 1 gold). Buy% = 100 − trust/2: 150% at −100, 100% at 0, 50% at +100.
+- **Sell price** = value × sell% (rounded down; 0 means the trader will not buy it). Sell% = 30 + trust/10: 20% at
+  −100, 30% at 0, 40% at +100.
+- No money loop: the most a trader ever pays (40%) is less than the least anything ever costs (50%); a unit test checks
+  every value and trust pair. Trading does not change trust.
+- The trader card's ware prices and the storyteller's context use the same buy price.
+
+### Decisions and deviations
+
+- A separate `tradeItem` callable (not a new kind of `playerAction`): `playerAction` refuses buy and sell. Both share one
+  transaction helper. Its own rate limit `trade` (12 at once, one more every 0.5 s).
+- A bought item without an icon still queues its icon picture, as for any item received. That is a picture job, not a
+  storyteller call.
+- Drag-and-drop swap is kept, so the `swap_slots` action stays (the brief said to remove the move API only if nothing
+  else used it). Dropping onto an empty slot is no longer offered.
+- The storyteller's old `price` (on `give_item`) and `payment` (on `take_item`) fields are gone from its tool list; if a
+  model still sends one above 0, the whole call is refused with "buying and selling … happens in the game's trade
+  panel". `give_item` of a peaceful trader's ware and `take_item` to a peaceful trader are refused too (a quest delivery
+  to that trader is still allowed).
+- Selling for 0 gold is refused rather than allowed as a giveaway.
+- No extra client hint after a typed "buy": the in-character answer is the nudge, and the Trade button is on screen.
+
+### What to check on the live site
+
+- Ask the storyteller for a trader, then buy and sell on a phone from the scene card and from the transcript chip.
+- Type "I buy …" to a trader: the real model should answer in character without narrating a sale (the prompt says so,
+  and the game refuses the moves either way; only MockGemini was used here).
+- A save from before this change with gaps in its hotbar: it should open with the items moved left.

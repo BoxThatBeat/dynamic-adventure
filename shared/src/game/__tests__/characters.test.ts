@@ -3,6 +3,7 @@ import {
   HOTSPOT_BANDS,
   MEMORY,
   PLAYER_ID,
+  applyPlayerAction,
   attitudeOf,
   examineCharacterText,
   fitHotspotRect,
@@ -16,7 +17,7 @@ import {
   type ResolvedEvent,
   type World,
 } from '../index'
-import { apply, ENEMY_STATS, eventOf, newWorld, ok, patch, spawn } from './fixtures'
+import { OPTS, apply, ENEMY_STATS, eventOf, newWorld, ok, patch, spawn } from './fixtures'
 
 function twoCharacters(): { world: World; a: string; b: string } {
   const first = spawn(newWorld(), { hostile: false, role: 'npc', name: 'Mira', trust: 10 })
@@ -106,7 +107,9 @@ describe('character memory (M4)', () => {
     const withStock = patch(world, (w) => {
       w.characters[b]!.inventory = [{ ...Object.values(w.adventure.player.hotbar).find(Boolean)!, id: 'item-90-lamp', name: 'Lamp' }]
     })
-    const r = ok(withStock, { name: 'give_item', args: { itemId: 'item-90-lamp', fromCharacterId: b, price: 4 } })
+    // M21: bought in the trade panel (a code action), still remembered by the trader.
+    const r = applyPlayerAction(withStock, { kind: 'buy', traderId: b, itemId: 'item-90-lamp' }, OPTS)
+    expect(r.rejections).toEqual([])
     const noted = noteEncounters(r.world, { turn: 2, input: 'I buy the lamp', to: null, examined: a, events: r.events })
     expect(noted.world.characters[b]!.notes[0]).toMatch(/gave the player Lamp for \d+ gold/)
     expect(noted.world.characters[a]!.notes[0]).toMatch(/looked them over closely/)

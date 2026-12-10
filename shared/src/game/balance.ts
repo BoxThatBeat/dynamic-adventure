@@ -229,6 +229,56 @@ export const TRUST = {
 } as const
 
 /**
+ * Trading with a trader (M21): the player buys and sells in the game's trade panel, and these
+ * formulas alone decide the prices (no storyteller call). Both follow the item's value and the
+ * trader's trust in the player, in steps of 5 %:
+ *  - buying costs value × (100 − trust/2) %: 150 % at trust −100, 100 % at 0, 50 % at +100,
+ *    rounded, and never less than `minBuyPrice`;
+ *  - selling pays value × (30 + trust/10) %: 20 % at trust −100, 30 % at 0, 40 % at +100, rounded
+ *    down (a trader pays nothing for what is worth too little).
+ * The most a trader ever pays (40 %) is below the least anything ever costs (50 %), so buying
+ * something and selling it back always loses gold, whatever the trust: there is no money loop.
+ */
+export const TRADE = {
+  minBuyPrice: 1,
+  buyPercentAtNeutral: 100,
+  /** Percent of value off the buy price per point of trust (and added per point of distrust). */
+  buyPercentPerTrust: 0.5,
+  sellPercentAtNeutral: 30,
+  sellPercentPerTrust: 0.1,
+  /** Percentages move in steps of this many points (as the tiers' price words do). */
+  percentStep: 5,
+} as const
+
+function tradeTrust(trust: number): number {
+  return Math.min(TRUST.max, Math.max(TRUST.min, Math.round(Number.isFinite(trust) ? trust : 0)))
+}
+
+const stepped = (percent: number) => Math.round(percent / TRADE.percentStep) * TRADE.percentStep
+
+/** Percent of an item's value a trader charges at this trust (150 … 50). */
+export function buyPercent(trust: number): number {
+  return stepped(TRADE.buyPercentAtNeutral - tradeTrust(trust) * TRADE.buyPercentPerTrust)
+}
+
+/** Percent of an item's value a trader pays at this trust (20 … 40). */
+export function sellPercent(trust: number): number {
+  return stepped(TRADE.sellPercentAtNeutral + tradeTrust(trust) * TRADE.sellPercentPerTrust)
+}
+
+const itemValue = (value: number) => Math.max(0, Math.round(Number.isFinite(value) ? value : 0))
+
+/** Gold the player pays a trader for an item of this value (M21). */
+export function buyPrice(value: number, trust: number): number {
+  return Math.max(TRADE.minBuyPrice, Math.round((itemValue(value) * buyPercent(trust)) / 100))
+}
+
+/** Gold a trader pays the player for an item of this value (M21); 0 = not worth their while. */
+export function sellPrice(value: number, trust: number): number {
+  return Math.floor((itemValue(value) * sellPercent(trust)) / 100)
+}
+
+/**
  * Character memory (M4). Each turn a character is involved in (spoke, was addressed, trust or
  * items changed, was attacked) adds one short note. Notes are folded into `memory` by one cheap
  * text-model call when the player leaves the character (or they pile up), so a whole encounter

@@ -1,4 +1,4 @@
-import { TRUST } from './balance'
+import { TRUST, buyPercent, buyPrice } from './balance'
 import { clampInt } from './util'
 
 export const TRUST_TIERS = ['hostile', 'distrustful', 'neutral', 'friendly', 'devoted'] as const
@@ -45,14 +45,14 @@ const WILLINGNESS: Record<TrustTier, Willingness> = {
   devoted: 'eager',
 }
 
+/** Multiplier on an item's value when buying from someone at this trust (balance.ts buyPercent). */
 export function priceModifier(trust: number): number {
-  const raw = 1 - clampTrust(trust) / 200
-  return Math.round(raw * 20) / 20
+  return buyPercent(trust) / 100
 }
 
-/** Gold actually charged for a list price at this trust. */
+/** Gold a trader charges for an item worth `listPrice` (M21: balance.ts buyPrice, the trade panel's price). */
 export function priceFor(listPrice: number, trust: number): number {
-  return Math.max(0, Math.round(Math.max(0, listPrice) * priceModifier(trust)))
+  return buyPrice(listPrice, trust)
 }
 
 export function trustEffects(trust: number, hostile = false): TrustEffects {

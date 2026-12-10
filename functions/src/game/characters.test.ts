@@ -41,13 +41,15 @@ describe('turn context: characters, trust effects, memory, taps (M4)', () => {
     const ctx = buildTurnContext({ world: w, recent: [], input: 'hi', orientation: 'portrait' })
     expect(ctx).toContain(`- ${id} "Mira": merchant`)
     expect(ctx).toContain('voice: dry')
-    expect(ctx).toMatch(/trust 30 \(friendly\); tone: warm and open[^\n]*; help: willing \(helps with reasonable requests\); prices: x0\.85 of list/)
+    expect(ctx).toMatch(/trust 30 \(friendly\); tone: warm and open[^\n]*; help: willing \(helps with reasonable requests\)\n/)
     expect(ctx).toContain('remembers: The player paid a debt of mine.')
     expect(ctx).toContain('recent encounters (not yet in memory): T1: player: "hello"; the player spoke to them directly')
-    expect(ctx).toMatch(/carries: item-\S+ "Lamp Oil" \(list price 6\)/)
+    // M21: a trader's stock is sold in the trade panel, at its price there (85 % of 6 at trust 30).
+    expect(ctx).toMatch(/wares \(bought only in the trade panel; never hand them over\): item-\S+ "Lamp Oil" \(sells for 5 gold\)/)
+    expect(ctx).not.toContain('prices: x')
     const stranger = buildTurnContext({ world: withMira(-50).world, recent: [], input: 'hi' })
     expect(stranger).toMatch(/\(distrustful\); tone: guarded and curt[^\n]*help: reluctant \(helps only for payment/)
-    expect(stranger).toContain('prices: x1.25 of list')
+    expect(stranger).toContain('"Lamp Oil" (sells for 8 gold)')
     expect(stranger).toContain('remembers: nothing yet (first meeting)')
   })
 

@@ -7,6 +7,7 @@ import {
   activeSecondaries,
   attitudeOf,
   budgetFor,
+  buyPrice,
   charactersInRoom,
   currentMilestone,
   currentRoom,
@@ -17,6 +18,7 @@ import {
   primaryOf,
   rulesFor,
   hotspotUsable,
+  isTrader,
   stallTurns,
   scarEditsLeft,
   traderDebt,
@@ -83,14 +85,19 @@ export function describeCharacter(c: Character, world?: World): string {
   const lines = [
     `- ${c.id} "${c.name}": ${c.role}${c.hostile ? ', HOSTILE' : ''}, HP ${s.hp}/${s.maxHp}, might ${s.might} agility ${s.agility} wits ${s.wits} armour ${s.armor}, damage ${dice(s.damage)}`,
     `  ${c.attributes.species}; personality: ${c.attributes.personality}; goal: ${c.attributes.goal}${c.voice.style ? `; voice: ${c.voice.style}` : ''}`,
-    `  trust ${t.trust} (${t.tier}); tone: ${t.toneHint}; help: ${HELP[t.willingness] ?? t.willingness}; prices: x${t.priceModifier} of list`,
+    `  trust ${t.trust} (${t.tier}); tone: ${t.toneHint}; help: ${HELP[t.willingness] ?? t.willingness}`,
     `  remembers: ${c.memory ? truncate(c.memory, 700) : 'nothing yet (first meeting)'}`,
   ]
   const looks = appearanceLine(c)
   if (looks) lines.push(looks)
   if (world) lines.push(`  appearance picture edits left: ${variantEditsLeft(world, c.id)}`)
   if (c.notes.length) lines.push(`  recent encounters (not yet in memory): ${c.notes.map((n) => truncate(n, 240)).join(' / ')}`)
-  if (c.inventory.length) lines.push(`  carries: ${c.inventory.map((it) => `${it.id} "${it.name}" (list price ${it.attributes.value})`).join(', ')}`)
+  if (c.inventory.length) {
+    // M21: a trader's stock is sold by the game's trade panel at its own prices (never by the story).
+    const priced = isTrader(c) && !c.hostile
+    const what = (it: Item) => `${it.id} "${it.name}"${priced ? ` (sells for ${buyPrice(it.attributes.value, c.trust)} gold)` : ''}`
+    lines.push(`  ${priced ? 'wares (bought only in the trade panel; never hand them over)' : 'carries'}: ${c.inventory.map(what).join(', ')}`)
+  }
   return lines.join('\n')
 }
 
