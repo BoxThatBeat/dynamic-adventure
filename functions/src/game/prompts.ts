@@ -267,6 +267,18 @@ export const TRADE_RULE = `The game handles all buying and selling itself: the p
   asks to buy, sell or haggle, the trader answers in character (with speak) and points them to the wares laid out, for
   example "Have a look at what I've got; pick what you like." Gifts, loot and quest rewards are still yours to give.`
 
+/**
+ * M22 (owner: "should be able to equip clothing, armor, and accessories with a button … Once again
+ * dont need LLM for this"): the game runs putting on and taking off itself; the storyteller only
+ * makes wearables and tells the story around what is worn.
+ */
+export const WEAR_RULE = `Wearables: anything worn (armour, clothing, an accessory such as a ring, amulet, belt or
+  bracelet) is class armor, clothing or accessory and has exactly one slot: head, chest (also cloaks and amulets), hands
+  (gloves, bracers, shields), fingers (rings), legs (also belts) or feet. Give its bonuses while worn in armor,
+  mightBonus, agilityBonus, witsBonus or maxHpBonus (small: the engine clamps them to the act limits). The player puts
+  them on and takes them off in the game itself (a button, no story turn): you never dress or undress the player, and
+  you cannot take, break or move what the player wears ("Worn:" in the context); describe it in the story instead.`
+
 /** M13: travel, danger and trade, for the long pacing (old saves keep the M7-M12 prompt). */
 const LONG_STORY_GUIDANCE = `- A journey through many places. Each act should take the player through several new places (the "Pacing" section
   says how many advance_act needs): the act's goal lies somewhere else, so the way there leads through other places,
@@ -313,6 +325,7 @@ You never decide the result of a risky action yourself:
   create an item that one use spends (food, a potion, a thrown flask or bomb, a key that stays in its lock, a torch
   that burns out), set singleUse: true; the engine then removes it after its first use. Lasting tools, weapons and
   keys that open many doors are not single-use.
+- ${WEAR_RULE}
 - Using items (use_item). The hotbar lists each item's class, tags and numbers. Players may try anything with any item,
   including odd ideas ("I wedge the pickaxe in the gears", "I blind the guard with the mirror"): never refuse an
   attempt just because it is unusual. Judge it against what the item really is:

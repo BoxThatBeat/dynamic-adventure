@@ -171,3 +171,92 @@ in the test.
 
 **Not verified.** The real model obeying `TRADE_RULE` (only MockGemini); real phones; the live `tradeitem` Cloud Run
 invoker binding (nothing deployed).
+
+### M22 handoff (2026-12-09)
+
+Built by the build agent and tested against MockGemini and the emulators only (no real Gemini call, no deploy, no push).
+
+**What was built.**
+1. Wearable items. In `state.ts`, `ITEM_CLASSES` gains `armor`, `clothing` and `accessory` (`WEARABLE_CLASSES`).
+   It also adds `WEAR_SLOTS` (head, chest, hands, fingers, legs, feet), an optional `Item.wear`
+   `{ slot, armor, might, agility, wits, maxHp }` and an optional `Player.equipment` (six nullable slots; an absent one
+   reads as nothing worn). `shared/src/game/wear.ts` (new, pure) holds `slotFor` (the slot word in the name before
+   " of ", else the description, else the class default), `wornItems`, `carriedItems`, `itemBonus`, `wornBonus`
+   (capped at `WORN_MAX`) and **`effectiveStats`**, the one base + worn function. It is used by combat (attack,
+   initiative, flee), `skillCheck`, `playerDefense`, healing, `readPlayerStat`, the "You fell" restore, encounters, the
+   storyteller context, the top HP bar and the You page.
+   `balance.ts` adds `ActBudget.wear` and `WORN_MAX`. `budgets.ts` `clampItem` clamps the slot and bonuses (`clampWear`):
+   it drops them from non-wearables, assigns a missing slot, reclassifies armour-tagged tool/misc items as `armor`,
+   moves a wearable's armour from `attributes` into `wear`, and stops wearables from being single-use.
+   The flat proposal fields are `slot` and `armor`, plus `mightBonus`, `agilityBonus`, `witsBonus` and `maxHpBonus`,
+   on `ItemProposalSchema`, the trader `WareReplySchema` and the recipe result.
+2. Equip/Remove as code actions. `shared/src/game/equipment.ts` (new) holds `equipItem` / `unequipSlot` (new event
+   `item_worn`), `equipRefusal` / `unequipRefusal` (`HANDS_FULL`) and `wearLine`. Every changed number gets a
+   `player_changed` event with the new kind `equipment`. After that, hp is capped at the effective maximum, so
+   `auditPlayer` stays quiet. Engine `PlayerActionSchema` gains `equip { itemId }` and `unequip { slot }`, which run
+   through the existing `playerAction` → `runCodeAction` (no model call, no quota, `logSeq + 1`, the turn counter does
+   not change). `describeAction` uses `wearLine`. `requireHotbarItem` refuses worn items, so the story tools cannot
+   take, use, give, sell or drop them. `has_item` gates and `findItemAnywhere` count worn items.
+3. Model-facing. `WEAR_RULE` in `prompts.ts` covers both profiles. `context.ts` gets a "Worn" section, effective numbers
+   with "(Worn things add: …)", a wearables act-limit line, and "The player wears: …" for the narrator. The trader prompt
+   and parser in `cast.ts` and the crafting prompt in `crafting.ts` now handle wearables. In the demo storyteller,
+   "wardrobe"/"clothes" gives a Leather Cap, a Felt Hat and a Copper Ring, the demo trader adds Padded Gloves, and the
+   lurker drops a Shadow Hood.
+4. Client. In `ItemPanel`, a selected wearable shows "Worn: head · Armour +1", a note on what it replaces, and an
+   **Equip** button. `src/components/game/WornFigure.tsx` (new) draws a faded inline-SVG figure with six labelled,
+   `aria-pressed` slot buttons, a detail panel (`ItemDetails` + **Remove**, disabled with the reason) and a hint for
+   empty slots. It is rendered in `PlayerSheet`. `playerView` rows show base and worn ("Armour 1 (+1)"). In
+   `GameScreen`, `submitWear` keeps the step pending until the save arrives (refusals show in the sheet), and the HP bar
+   uses `effectiveStats`. `ItemIcon` gets armour, clothing and accessory glyphs.
+
+**Bonus budgets.** Per item (`ActBudget.wear`; a point is 1 armour/might/agility/wits, or 2 max health):
+
+| Act | Armour | Stat (each) | Max health | Points |
+|-----|--------|-------------|------------|--------|
+| 1   | 1      | 1           | 2          | 2      |
+| 2   | 2      | 1           | 4          | 3      |
+| 3   | 2      | 2           | 6          | 4      |
+
+When an item is over its points, bonuses give way in this order: max health, wits, agility, might, armour. Everything
+worn together is capped at `WORN_MAX` (armour 3, might/agility/wits 2 each, max health 8), which does not depend on the
+act.
+
+**Deviations.** No new callable: equip/unequip are `playerAction` kinds (the brief allowed this), so there is no
+allowlist, NOTES access-table or invoker change. Equipping in a fight is allowed and free in the engine. The Equip
+button itself appears outside fights, because the item panel gives way to the fight controls; Remove works in a fight.
+Equipping never raises current hp (no heal exploit); removing caps it. Growth caps (`improvePlayer`) count the player's
+own numbers, and the stat moves by delta so worn bonuses are untouched. Worn armour stacks with the best carried hotbar
+armour. Items saved before M22 are not migrated: they stay non-wearable, and their carried armour still counts. An
+armour-tagged tool/misc proposal is reclassified as `armor`, recorded as a clamp. An assigned slot is not recorded as a
+clamp. `WORN_MAX` is not tied to the act (so an act change cannot silently shift numbers). Equipping into an occupied
+slot puts the old item into the same hotbar slot, which works even with a full hotbar.
+
+**Tests updated legitimately.** functions `cast.test.ts`: the demo trader now has 4 wares (Padded Gloves), plus a wear
+assertion.
+**New.**
+- `shared/src/game/__tests__/m22.test.ts` (21)
+- `functions/src/game/m22.test.ts` (8)
+- `src/components/game/wear.test.tsx` (9)
+- `src/screens/GameScreen.m22.test.tsx` (2)
+- `functions/test/integration/wear.int.test.ts` (2)
+- `e2e/equipment.spec.ts` (1 test, both projects)
+
+**Counts.**
+- `npm run build`: clean.
+- `npm run lint`: clean.
+- `npm test`: 596 / 65 files (root) + 397 / 35 (functions).
+- `test:rules`: 33.
+- `test:integration`: 127 / 16.
+- `test:e2e`: 87 passed, 5 skipped (desktop runs of phone-only specs).
+
+There were no failures or flakes in the full runs. Along the way, two test-only fixes:
+- A too-strict regex in the new functions test (the prompt has "(also cloaks and amulets)" between slot names).
+- A conditional early return in the fight test, rewritten so the enemy starts the fight.
+
+The equipment and combat e2e specs also passed on their own before the full run.
+
+**Not verified.**
+- The real model obeying `WEAR_RULE`, giving sensible slots and bonuses, and not narrating around worn items (only
+  MockGemini).
+- Real phones and a real screen reader (only Playwright's phone project and the a11y names).
+- Nothing was deployed.

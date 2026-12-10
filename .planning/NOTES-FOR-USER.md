@@ -1768,3 +1768,75 @@ Trust runs from −100 to 100; percentages are rounded to the nearest 5.
 - Type "I buy …" to a trader: the real model should answer in character without narrating a sale (the prompt says so,
   and the game refuses the moves either way; only MockGemini was used here).
 - A save from before this change with gaps in its hotbar: it should open with the items moved left.
+
+## M22 — Wearable equipment (2026-12-09, not deployed)
+
+### What you must do at deploy
+
+- `firebase deploy` as usual. No new callable, secret, index, collection or rule: putting things on and taking them off
+  are two new kinds of the existing `playerAction` (`equip`, `unequip`), so the access table and the Cloud Run invoker
+  bindings are unchanged.
+- An app tab opened before the deploy has no Equip button and no figure until it is reloaded. Old saves load with
+  nothing worn.
+
+### What changed for the player
+
+1. **Clothing, armour and accessories.** Three new item kinds (armour, clothing, accessory). Each is worn on exactly one
+   body part: head, chest, hands, fingers, legs or feet. Each gives small bonuses while worn: armour, might, agility,
+   wits or max health. The storyteller, a trader's stock and crafting can all make them. If the model gives no body part,
+   the game picks one from the name (for example "Boots of the Ranger" goes on the feet, "Ring Mail" on the chest, a
+   ring on the fingers), and otherwise from the kind (armour and clothing: chest; accessory: fingers).
+2. **Equip from the hotbar.** Select a wearable in the hotbar. It shows where it is worn and what it gives
+   ("Worn: head · Armour +1"), and an **Equip** button. If something is already worn there, the panel says it will
+   replace it, and the old item goes back to the hotbar in the same step. Equipping is decided by the game alone: no
+   storyteller call, **no story turn used**. It writes a short line to the story ("Put on Leather Cap"), and a notice
+   shows what changed ("+1 armour: put on Leather Cap").
+3. **The You page.** Your character sheet now shows a faded figure with the six body slots on it. Tap a slot to see what
+   is worn there and its stats, and **Remove** it back to the hotbar. Remove is greyed out with the reason when the
+   hotbar is full ("your hands are full: …"). Every number shows what worn things add, e.g. "Armour 1 (+1)", and the
+   health bar at the top uses the higher maximum. The slots work with the keyboard (Tab, then Enter) and have
+   screen-reader names ("Head: Leather Cap", "Feet: nothing worn").
+4. **The storyteller sees what you wear** (a "Worn" list in its context, and your numbers with the bonuses). It cannot
+   dress or undress you, and it cannot take, break, use or move what you wear. To sell or drop a worn item, take it off
+   first.
+5. Trying it in the demo storyteller (emulators): type "wardrobe" or "clothes" to get a Leather Cap, a Felt Hat and a
+   Copper Ring. The demo trader also sells Padded Gloves, and the lurker drops a Shadow Hood.
+
+### Bonus budgets (`shared/src/game/balance.ts`)
+
+Per item, clamped in code like every other item number (`ActBudget.wear`). Points: 1 per point of armour, might,
+agility or wits; max health counts half (2 max health = 1 point).
+
+| Act | Armour | Might / agility / wits (each) | Max health | Points per item |
+|-----|--------|-------------------------------|------------|-----------------|
+| 1   | 1      | 1                             | 2          | 2               |
+| 2   | 2      | 1                             | 4          | 3               |
+| 3   | 2      | 2                             | 6          | 4               |
+
+If an item asks for more points than allowed, max health gives way first, then wits, agility and might; armour goes last.
+On top of this, everything worn together is capped (`WORN_MAX`): armour +3, might/agility/wits +2 each, max health
++8. This cap does not change with the act, so a new act never moves your numbers by itself.
+
+### Decisions and deviations
+
+- **Equip/Remove are `playerAction` kinds, not a new callable.** No allowlist or invoker change.
+- **Equipping in a fight is allowed and free**: it does not use your combat turn. In practice the Equip button shows
+  outside fights, because the hotbar's item panel already gives way to the fight controls. Remove on the You page works
+  in a fight.
+- **Health.** Putting on a max-health item raises the maximum, not your current health (no free healing by swapping
+  rings). Taking it off lowers the maximum and caps your health at it; both are announced. Healing, the "You fell"
+  restore and growth all count the worn maximum. Growth caps (M12) still count only your own numbers.
+- **Worn armour adds to the best armour you carry in the hotbar** (carried armour from older items still counts, as
+  before).
+- **An item tagged "armor" that the model called a tool or misc item becomes worn armour.** It gets a slot, and its armour
+  counts only while worn. It is recorded as a clamp. Items saved before M22 are not changed: they keep their carried
+  armour and cannot be worn.
+- Worn items are never single-use.
+- The storyteller's tool schemas stay flat (one `slot` enum and four number fields on the item proposal; no unions).
+
+### What to check on the live site
+
+- Ask the real storyteller for armour or clothing, and a trader for something to wear. Check each gets a sensible slot
+  and small bonuses (only MockGemini was used here).
+- Ask the storyteller to steal your hat: the real model should narrate around it. The game refuses the take either way.
+- The You page figure on a real phone, and with a screen reader.

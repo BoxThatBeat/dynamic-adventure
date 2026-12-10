@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { DiceRollSchema } from './dice'
-import { ActSchema, CharacterRoleSchema, EndingOutcomeSchema, ItemSchema, OrientationSchema, PLAYER_ID, StatNameSchema } from './state'
+import { ActSchema, CharacterRoleSchema, EndingOutcomeSchema, ItemSchema, OrientationSchema, PLAYER_ID, StatNameSchema, WearSlotSchema } from './state'
 
 /**
  * Resolved events: what actually happened after the engine applied the rules. They are
@@ -120,6 +120,19 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
     payment: z.int(),
   }),
   ev('hotbar_rearranged', { from: z.int(), to: z.int() }),
+  /**
+   * M22: the player put a wearable on (from the hotbar onto its body slot; `swapped…` is what was
+   * worn there before and went back to the hotbar) or took one off (back into the hotbar). Only the
+   * player does this (the playerAction callable); the bonuses' effect is in player_changed events.
+   */
+  ev('item_worn', {
+    itemId: z.string(),
+    itemName: z.string(),
+    slot: WearSlotSchema,
+    change: z.enum(['equipped', 'removed']),
+    swappedItemId: nullableId,
+    swappedItemName: z.string().nullable(),
+  }),
   ev('item_used', {
     itemId: z.string(),
     itemName: z.string(),
@@ -214,8 +227,9 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
    * emits exactly this event, with the cause the player reads in a notice ("−3 health: the falling
    * beam"); the engine guarantees it (engine.ts auditPlayer). `kind` says what caused it:
    *  harm / healing (health), trade (gold for an item), reward (a quest's gold), restore (waking at
-   *  the checkpoint), growth (improve_player), item (an item's stated effect), story (a change no
-   *  rule announced; the engine's safety net, never expected).
+   *  the checkpoint), growth (improve_player), item (an item's stated effect), equipment (M22: putting
+   *  a wearable on or taking it off), story (a change no rule announced; the engine's safety net,
+   *  never expected). M22: before/after are the numbers as the player has them (worn bonuses included).
    */
   ev('player_changed', {
     stat: PlayerStatSchema,
@@ -223,7 +237,7 @@ export const ResolvedEventSchema = z.discriminatedUnion('type', [
     after: z.int(),
     delta: z.int(),
     cause: z.string(),
-    kind: z.enum(['harm', 'healing', 'trade', 'reward', 'restore', 'growth', 'item', 'story']),
+    kind: z.enum(['harm', 'healing', 'trade', 'reward', 'restore', 'growth', 'item', 'equipment', 'story']),
   }),
   /** drawn: false when the paid-edit caps were used up (text only, no picture edit). */
   ev('room_scarred', { roomId: z.string(), scarId: z.string(), description: z.string(), drawn: z.boolean().default(true) }),

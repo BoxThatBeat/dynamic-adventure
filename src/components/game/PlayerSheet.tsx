@@ -1,14 +1,17 @@
-import type { Adventure } from '@adventure/shared'
+import type { Adventure, ClientPlayerAction } from '@adventure/shared'
 import { useEffect, useRef } from 'react'
 import { useFocusTrap } from '../../lib/focusTrap'
 import { playerView } from '../../lib/playerView'
 import { HpBar } from '../combat/HpBar'
 import { btn } from '../ui'
+import { WornFigure } from './WornFigure'
 
 /**
  * The player view (M12): the character's name, health, might, agility, wits, armour, weapon damage,
  * gold and lives, each with one plain line on what it does, and how they have grown. A modal sheet
  * like the journal (focus trap, Escape, focus back to the button), opened from the story sheet.
+ * M22: what the player wears, on a faded figure with the six body slots (WornFigure: select a slot
+ * to see the item and Remove it), and every number with what is worn ("Armour 2 (+1)").
  */
 
 function PersonIcon({ className = 'h-5 w-5' }: { className?: string }) {
@@ -62,7 +65,18 @@ export function LookButton({ active, onToggle, compact = false, disabled = false
   )
 }
 
-export function PlayerSheet({ adventure, onClose }: { adventure: Pick<Adventure, 'player'>; onClose: () => void }) {
+interface SheetProps {
+  adventure: Pick<Adventure, 'player'>
+  onClose: () => void
+  /** M22: Remove on a worn item (playerAction unequip). Without it the figure is shown read-only (no Remove). */
+  onAction?: (action: ClientPlayerAction) => void
+  /** A step is in flight. */
+  busy?: boolean
+  /** Why the last Remove was refused. */
+  note?: string | null
+}
+
+export function PlayerSheet({ adventure, onClose, onAction, busy = false, note = null }: SheetProps) {
   const ref = useRef<HTMLDivElement>(null)
   useFocusTrap(ref)
   useEffect(() => {
@@ -93,12 +107,18 @@ export function PlayerSheet({ adventure, onClose }: { adventure: Pick<Adventure,
         </header>
         <div className="flex flex-col gap-3 overflow-y-auto overscroll-contain px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
           <HpBar hp={view.hp} maxHp={view.maxHp} className="w-full shrink-0" />
+          <WornFigure player={adventure.player} busy={busy || !onAction} note={note} onAction={(a) => onAction?.(a)} />
           <dl className="flex flex-col divide-y divide-slate-800/80">
             {view.rows.map((r) => (
               <div key={r.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-0.5 py-2" data-testid={`player-stat-${r.id}`}>
                 <dt className="font-medium text-slate-100">{r.label}</dt>
                 <dd className="text-right tabular-nums font-semibold text-amber-100">
                   {r.value}
+                  {r.worn && (
+                    <span className="ml-1 text-sky-200" data-testid="player-stat-worn">
+                      ({r.worn})
+                    </span>
+                  )}
                   {r.detail && <span className="block text-xs font-normal text-slate-400">{r.detail}</span>}
                 </dd>
                 <dd className="col-span-2 text-sm leading-snug text-slate-400">{r.explain}</dd>

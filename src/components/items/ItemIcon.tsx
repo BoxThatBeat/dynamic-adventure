@@ -10,6 +10,10 @@ const GLYPHS: Record<ItemClass, string> = {
   consumable: 'M9 3h6 M10 3v5L5.5 17.5A2 2 0 0 0 7.3 20.5h9.4a2 2 0 0 0 1.8-3L14 8V3 M7.5 14h9',
   key: 'M14.5 9.5m-5 0a5 5 0 1 0 10 0a5 5 0 1 0-10 0 M11 13 3.5 20.5 M6 18l2 2 M8.5 15.5l2 2',
   misc: 'M12 3 20 9 16.5 20.5h-9L4 9Z',
+  // M22: wearables (a shield-shaped plate, a shirt, a ring).
+  armor: 'M12 3 19.5 5.5V11c0 4.7-3.2 8.3-7.5 10-4.3-1.7-7.5-5.3-7.5-10V5.5Z',
+  clothing: 'M9 3.5 4 6 2.5 10.5 6 12V20.5h12V12l3.5-1.5L20 6l-5-2.5a3 3 0 0 1-6 0Z',
+  accessory: 'M12 14.5m-5.5 0a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0 M9.5 5.5 12 3l2.5 2.5L12 9Z',
 }
 
 interface Props {

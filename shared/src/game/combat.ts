@@ -16,6 +16,7 @@ import {
 import { guardItemRemoval } from './objectives'
 import { PLAYER_ID, type Character, type Item } from './state'
 import { trustChangeSummary, trustTier } from './trust'
+import { effectiveStats } from './wear'
 import { characterDefense, charactersInRoom, playerDefense } from './world'
 
 /**
@@ -135,7 +136,8 @@ export function playerWeapon(ctx: Ctx, itemId: string | null): Weapon {
 }
 
 export function playerAttacks(ctx: Ctx, target: Character, weapon: Weapon): void {
-  const s = ctx.adv.player.stats
+  // M22: might and agility with what the player wears.
+  const s = effectiveStats(ctx.adv.player)
   resolveAttack(ctx, { id: PLAYER_ID, might: s.might, agility: s.agility }, { id: target.id, defense: characterDefense(target) }, weapon)
 }
 
@@ -206,8 +208,9 @@ export function startCombat(ctx: Ctx, initiatorId: string, focusIds: string[], b
     ids.push(id)
   }
   if (!ids.length) return
-  const rolls = [rollInitiative(ctx, PLAYER_ID, ctx.adv.player.stats.agility), ...ids.map((id) => rollInitiative(ctx, id, ctx.world.characters[id]!.stats.agility))]
-  const agilityOf = (id: string) => (id === PLAYER_ID ? ctx.adv.player.stats.agility : (ctx.world.characters[id]?.stats.agility ?? 0))
+  const playerAgility = effectiveStats(ctx.adv.player).agility
+  const rolls = [rollInitiative(ctx, PLAYER_ID, playerAgility), ...ids.map((id) => rollInitiative(ctx, id, ctx.world.characters[id]!.stats.agility))]
+  const agilityOf = (id: string) => (id === PLAYER_ID ? playerAgility : (ctx.world.characters[id]?.stats.agility ?? 0))
   const order = rolls
     .map((r) => ({ id: r.actorId, initiative: r.total }))
     .sort((a, b) => b.initiative - a.initiative || agilityOf(b.id) - agilityOf(a.id) || (a.id === PLAYER_ID ? -1 : b.id === PLAYER_ID ? 1 : a.id.localeCompare(b.id)))
@@ -418,7 +421,7 @@ function flee(ctx: Ctx): void {
     purpose: 'flee',
     actorId: PLAYER_ID,
     label: `${ctx.adv.player.name} tries to flee`,
-    modifier: ctx.adv.player.stats.agility,
+    modifier: effectiveStats(ctx.adv.player).agility,
     target: dc,
   })
   const success = roll.success === true

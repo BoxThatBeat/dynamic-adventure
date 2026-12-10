@@ -1,9 +1,10 @@
 import { ACT_BUDGETS, BOSS_HP_MULTIPLIER, TEXT_LIMITS, type ActBudget } from './balance'
 import { averageDamage, diceNotation, type DiceSpec } from './dice'
 import type { Clamp } from './events'
-import type { Act, CharacterRole, Item, ItemClass, StatBlock } from './state'
+import type { Act, CharacterRole, Item, ItemClass, StatBlock, Wear } from './state'
 import type { ItemProposal, StatsProposal } from './tools'
 import { clampInt, truncate } from './util'
+import { isWearableClass, slotFor, wearPoints, type WearBonus } from './wear'
 
 /**
  * Budget clamps. The LLM proposes numbers; these functions bring them inside the act's
@@ -110,7 +111,14 @@ export function clampItem(p: ItemProposal, ctx: ItemContext, sink: ClampSink): I
     changed = true
     sink(pre + f, r, a, why)
   }
-  const cls = p.class
+  // M22: what is described as armour is worn (it has a body slot), so an armour-tagged tool or misc
+  // item becomes a piece of armour.
+  let cls: ItemClass = p.class
+  if ((cls === 'misc' || cls === 'tool') && p.tags.includes('armor')) {
+    s('class', cls, 'armor', 'armour is worn on a body slot')
+    cls = 'armor'
+  }
+  const wearable = isWearableClass(cls)
 
   let damage: DiceSpec | null = null
   if (p.damage && DAMAGE_CLASSES.has(cls)) {
@@ -127,21 +135,22 @@ export function clampItem(p: ItemProposal, ctx: ItemContext, sink: ClampSink): I
     return 0
   }
   const attackBonus = onlyFor(cls === 'weapon', 'attackBonus', p.attackBonus, 0, b.attackBonusMax, `act ${ctx.act} max ${b.attackBonusMax}`)
-  const armor = onlyFor(cls === 'misc' || cls === 'tool', 'armor', p.armor, 0, b.armorMax, `act ${ctx.act} max ${b.armorMax}`)
+  // A wearable's armour counts while worn (wear.armor below), not while carried.
+  const armor = wearable ? 0 : onlyFor(cls === 'misc' || cls === 'tool', 'armor', p.armor, 0, b.armorMax, `act ${ctx.act} max ${b.armorMax}`)
   const heal = onlyFor(cls === 'consumable', 'heal', p.heal, 0, b.healMax, `act ${ctx.act} max ${b.healMax}`)
 
   // Limited uses (M12): consumables, and items the storyteller marks single-use (a key that stays in
   // its lock, a thrown flask, a torch that burns out). A weapon is single-use only when thrown or
   // explosive (a sword is not used up).
   let uses: number | null = null
-  const singleUseOk = cls !== 'weapon' || p.tags.includes('throwable') || p.tags.includes('explosive')
+  const singleUseOk = !wearable && (cls !== 'weapon' || p.tags.includes('throwable') || p.tags.includes('explosive'))
   if (cls === 'consumable') {
     uses = p.singleUse ? 1 : num(p.uses, 1, 1, b.usesMax, 'uses', `max ${b.usesMax} uses`, s)
     if (p.singleUse && p.uses !== undefined && Math.round(p.uses) !== 1) s('uses', p.uses, 1, 'single-use')
   } else if (p.singleUse && singleUseOk) {
     uses = 1
   } else {
-    if (p.singleUse) s('singleUse', true, false, 'only thrown or explosive weapons are used up')
+    if (p.singleUse) s('singleUse', true, false, wearable ? 'worn things are not used up' : 'only thrown or explosive weapons are used up')
     if (p.uses !== undefined) s('uses', p.uses, null, 'only consumables and single-use items have limited uses')
   }
 
@@ -150,9 +159,12 @@ export function clampItem(p: ItemProposal, ctx: ItemContext, sink: ClampSink): I
   const tags = [...new Set(p.tags)]
   if (tags.length > 8) s('tags', tags.length, 8, 'max 8 tags')
 
-  return {
+  const wear = clampWear(p, cls, ctx.act, s)
+
+  const name = clampText(p.name || 'Unnamed item', TEXT_LIMITS.name, 'name', s) || 'Unnamed item'
+  const item: Item = {
     id: ctx.id,
-    name: clampText(p.name || 'Unnamed item', TEXT_LIMITS.name, 'name', s) || 'Unnamed item',
+    name,
     description: clampText(p.description, TEXT_LIMITS.description, 'description', s),
     class: cls,
     tags: tags.slice(0, 8),
@@ -160,8 +172,50 @@ export function clampItem(p: ItemProposal, ctx: ItemContext, sink: ClampSink): I
     sprite: { prompt: clampText(p.spritePrompt || p.name, TEXT_LIMITS.prompt, 'spritePrompt', s), assetId: null },
     origin: ctx.origin,
     createdTurn: ctx.turn,
-    clamped: changed,
+    clamped: false,
   }
+  if (wear) item.wear = wear
+  item.clamped = changed
+  return item
+}
+
+/** Bonus fields of a proposal, by the stat they add to. */
+const BONUS_FIELDS = { armor: 'armor', might: 'mightBonus', agility: 'agilityBonus', wits: 'witsBonus', maxHp: 'maxHpBonus' } as const satisfies Record<keyof WearBonus, keyof ItemProposal>
+
+/** Which bonus gives way first when a wearable costs more than the act allows: max health, then the stats, armour last. */
+const REDUCE_ORDER: readonly (keyof WearBonus)[] = ['maxHp', 'wits', 'agility', 'might', 'armor']
+
+/**
+ * M22: a wearable's slot and bonuses, clamped to the act's `wear` budget (balance.ts): every
+ * wearable class gets a slot (the proposed one, else slotFor's deterministic choice), each bonus is
+ * 0..its max, and the total stays within the points (REDUCE_ORDER gives way first). Anything else
+ * proposing a slot or a wear bonus loses it (reported as a clamp). Returns null for non-wearables.
+ */
+function clampWear(p: ItemProposal, cls: ItemClass, act: Act, s: ClampSink): Wear | null {
+  const wearable = isWearableClass(cls)
+  if (!wearable) {
+    if (p.slot) s('slot', p.slot, null, `${cls} items are not worn (only armor, clothing and accessories)`)
+    for (const k of ['might', 'agility', 'wits', 'maxHp'] as const) {
+      const v = p[BONUS_FIELDS[k]]
+      if (v !== undefined && Math.round(v) !== 0) s(BONUS_FIELDS[k], v, 0, `${cls} items give no ${k} bonus (only worn things do)`)
+    }
+    return null
+  }
+  const b = budgetFor(act).wear
+  const max: WearBonus = { armor: b.armorMax, might: b.statMax, agility: b.statMax, wits: b.statMax, maxHp: b.maxHpMax }
+  const bonus: WearBonus = { armor: 0, might: 0, agility: 0, wits: 0, maxHp: 0 }
+  for (const k of REDUCE_ORDER) bonus[k] = num(p[BONUS_FIELDS[k]], 0, 0, max[k], BONUS_FIELDS[k], `act ${act} max ${max[k]} while worn`, s)
+  if (wearPoints(bonus) > b.pointsMax) {
+    const before = { ...bonus }
+    for (const k of REDUCE_ORDER) {
+      while (bonus[k] > 0 && wearPoints(bonus) > b.pointsMax) bonus[k] -= 1
+    }
+    for (const k of REDUCE_ORDER) {
+      if (bonus[k] !== before[k]) s(BONUS_FIELDS[k], before[k], bonus[k], `act ${act}: a worn thing gives at most ${b.pointsMax} bonus points (max health counts half)`)
+    }
+  }
+  const slot = p.slot ?? slotFor({ name: p.name, description: p.description, class: cls })
+  return { slot, ...bonus }
 }
 
 /** Clamp proposed character stats to the act budget. Returns a full-HP stat block. */

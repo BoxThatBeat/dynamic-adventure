@@ -150,6 +150,17 @@ export interface ActBudget {
     usesMax: number
     valueMax: number
   }
+  /**
+   * M22: one wearable's bonuses while worn (clothing, armour, accessories). Each bonus is at most
+   * its max, and together they cost at most `pointsMax` points: 1 per point of armour, might,
+   * agility or wits, 1 per 2 points of max health (rounded up). See budgets.ts clampWear.
+   */
+  wear: {
+    armorMax: number
+    statMax: number
+    maxHpMax: number
+    pointsMax: number
+  }
   /** `damage` tool and failed-check damage. */
   envDamageMax: number
   /** `heal` tool. */
@@ -170,6 +181,7 @@ export const ACT_BUDGETS: Record<Act, ActBudget> = {
       usesMax: 3,
       valueMax: 25,
     },
+    wear: { armorMax: 1, statMax: 1, maxHpMax: 2, pointsMax: 2 },
     envDamageMax: 4,
     healMax: 6,
     goldMax: 30,
@@ -185,6 +197,7 @@ export const ACT_BUDGETS: Record<Act, ActBudget> = {
       usesMax: 3,
       valueMax: 60,
     },
+    wear: { armorMax: 2, statMax: 1, maxHpMax: 4, pointsMax: 3 },
     envDamageMax: 6,
     healMax: 10,
     goldMax: 80,
@@ -200,11 +213,19 @@ export const ACT_BUDGETS: Record<Act, ActBudget> = {
       usesMax: 3,
       valueMax: 150,
     },
+    wear: { armorMax: 2, statMax: 2, maxHpMax: 6, pointsMax: 4 },
     envDamageMax: 9,
     healMax: 15,
     goldMax: 200,
   },
 }
+
+/**
+ * M22: the most everything worn together adds to the player (whatever the act; summed over the six
+ * slots, then capped). Not tied to the act, so an act change never moves the player's numbers.
+ * Armour from worn items stacks with the best armour carried in the hotbar (world.ts playerDefense).
+ */
+export const WORN_MAX = { armor: 3, might: 2, agility: 2, wits: 2, maxHp: 8 } as const
 
 /** Bosses (role 'boss', act 2+ only) get extra HP and +1 to the stat cap. */
 export const BOSS_HP_MULTIPLIER = 1.5

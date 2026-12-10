@@ -5,6 +5,7 @@ import {
   TakeTurnRequestSchema,
   applyPlayerAction,
   currentRoom,
+  wearLine,
   drawOptionsOf,
   ensureOrientation as ensureOrientationPure,
   markHotspotUsed,
@@ -217,6 +218,10 @@ export function describeAction(action: ClientPlayerAction, world: World): string
       return 'Flee'
     case 'combat_use_item':
       return `Use ${hotbarName(action.itemId)}`
+    case 'equip':
+    case 'unequip':
+      // M22: putting on and taking off (code only, like every action here).
+      return wearLine(action, world)
     default:
       return 'Action'
   }

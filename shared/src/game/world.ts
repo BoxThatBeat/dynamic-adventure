@@ -41,6 +41,7 @@ import {
 import { buildPrimary } from './objectives'
 import { ItemProposalSchema, PrimaryProposalSchema, TOOL_SCHEMAS, type ToolArgs } from './tools'
 import { clamp, cloneJson, slugify } from './util'
+import { effectiveStats, wornItems } from './wear'
 
 // ---------------------------------------------------------------- lookups
 
@@ -76,12 +77,23 @@ export function firstFreeSlot(world: Pick<World, 'adventure'>): number {
 /** M20: why something cannot go into the hotbar (on the ground it stays; M21: a trader keeps it). */
 export const HANDS_FULL = `your hands are full: all ${HOTBAR_SIZE} hotbar slots are taken (drop or use something first)`
 
-/** Player defence: base + natural armour + agility + best carried armour. */
-export function playerDefense(world: World): number {
+/**
+ * Player defence: base + armour + agility (M22: their own plus what they wear, wear.ts
+ * effectiveStats) + the best armour carried in the hotbar (items that are not worn).
+ */
+export function playerDefense(world: Pick<World, 'adventure'>): number {
   const p = world.adventure.player
-  const itemArmor = Math.max(0, ...hotbarItems(world).map((it) => it.attributes.armor))
+  const s = effectiveStats(p)
+  const itemArmor = bestCarriedArmor(p.hotbar)?.attributes.armor ?? 0
   const defending = world.adventure.combat?.playerDefending ? COMBAT.defendBonus : 0
-  return COMBAT.baseDefense + p.stats.armor + p.stats.agility + itemArmor + defending
+  return COMBAT.baseDefense + s.armor + s.agility + itemArmor + defending
+}
+
+/** The hotbar item whose carried armour counts (the best one), or null when none gives any. */
+export function bestCarriedArmor(hotbar: readonly (Item | null)[]): Item | null {
+  let best: Item | null = null
+  for (const it of hotbar) if (it && it.attributes.armor > (best?.attributes.armor ?? 0)) best = it
+  return best
 }
 
 export function characterDefense(c: Character): number {
@@ -143,6 +155,8 @@ export function currentSpriteTarget(c: Character): AssetTarget {
 function findItemAnywhere(world: World, itemId: string): Item[] {
   const found: Item[] = []
   for (const it of world.adventure.player.hotbar) if (it?.id === itemId) found.push(it)
+  // M22: a worn item's icon is filled in where it is worn.
+  for (const { item } of wornItems(world.adventure.player)) if (item.id === itemId) found.push(item)
   for (const room of Object.values(world.rooms)) for (const it of room.groundItems) if (it.id === itemId) found.push(it)
   for (const c of Object.values(world.characters)) for (const it of c.inventory) if (it.id === itemId) found.push(it)
   return found

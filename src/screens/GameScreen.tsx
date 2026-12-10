@@ -3,6 +3,7 @@ import {
   MAX_DEATHS,
   OUTCOME_TITLES,
   PLAYER_ID,
+  effectiveStats,
   examineCharacterText,
   hotspotActionText,
   hotspotUsable,
@@ -103,6 +104,8 @@ const ACTION_LABELS: Partial<Record<ClientPlayerAction['kind'], string>> = {
   combat_attack: 'Attacking',
   combat_defend: 'Defending',
   combat_flee: 'Trying to get away',
+  equip: 'Putting it on',
+  unequip: 'Taking it off',
 }
 /** How long hit marks and the sprite shake of a new fight entry stay up (ms). */
 const HIT_FEEDBACK_MS = 1600
@@ -278,7 +281,12 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
   const closeJournal = useCallback(() => setJournalOpen(false), [setJournalOpen])
   // M12: the player view sheet, and toasts for quest changes, number changes, spent items and a rejected input.
   const [playerOpen, setPlayerOpen] = useState(false)
-  const closePlayer = useCallback(() => setPlayerOpen(false), [setPlayerOpen])
+  // M22: why the last Remove on the You page was refused (shown in the sheet, which covers the story).
+  const [wearNote, setWearNote] = useState<string | null>(null)
+  const closePlayer = useCallback(() => {
+    setPlayerOpen(false)
+    setWearNote(null)
+  }, [setPlayerOpen, setWearNote])
   const { toasts, push: pushToast } = useGameToasts(turns, live.status === 'ready' && gate.revealed)
   const needed = useMemo(() => neededItems(adventure), [adventure])
   const [introSeen, setIntroSeen] = useState(() => readFlag(introKey(adventureId)))
@@ -539,6 +547,30 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
   }
 
   /**
+   * M22: take off a worn item on the You page. Code only on the server (playerAction), a step like
+   * the others; a refusal is shown in the sheet (it covers the story sheet).
+   */
+  async function submitWear(action: ClientPlayerAction) {
+    setPending({ kind: 'action', label: ACTION_LABELS[action.kind] ?? 'Changing clothes' })
+    setFailure(null)
+    setNotice(null)
+    setWearNote(null)
+    let wrote: number | null = null
+    try {
+      const res = await playerAction({ adventureId, action, orientation })
+      if (res.status === 'rejected') setWearNote(res.narration)
+      else {
+        setSavedAt(clock())
+        wrote = res.n
+      }
+    } catch (err) {
+      setWearNote(toCallError(err).message)
+    } finally {
+      settle(wrote)
+    }
+  }
+
+  /**
    * M21: buy or sell in the trade panel. Code only on the server (no model call, no daily turn); a
    * step like the others: done once its log entry is on screen (M20), so the panel's numbers are
    * the saved ones before the next tap.
@@ -601,6 +633,8 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
   const busy = !!pending || gate.waiting
   const serverError = !failure && !pending && adventure.lastError ? adventure.lastError : null
   const player = adventure.player
+  // M22: the numbers with what the player wears (the same function the rules roll with).
+  const stats = effectiveStats(player)
   const weapon = attackWeapon(hotbar, selection, player.stats.damage)
   const healing = healingItems(hotbar)
   const selectedHealing = using && using.attributes.heal > 0 ? using : null
@@ -693,13 +727,13 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
           <span key={i} aria-hidden="true" className={`block h-2 w-2 rounded-full ${i < livesLeft ? 'bg-sky-300' : 'border border-slate-500'}`} />
         ))}
       </span>
-      <span className="flex items-center gap-1.5" data-testid="player-hp" aria-label={`Your health ${player.stats.hp} of ${player.stats.maxHp}`} role="img">
-        <svg aria-hidden="true" viewBox="0 0 24 24" className={`h-3.5 w-3.5 ${player.stats.hp * 4 <= player.stats.maxHp ? 'text-red-400' : 'text-rose-400'}`} fill="currentColor">
+      <span className="flex items-center gap-1.5" data-testid="player-hp" aria-label={`Your health ${stats.hp} of ${stats.maxHp}`} role="img">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className={`h-3.5 w-3.5 ${stats.hp * 4 <= stats.maxHp ? 'text-red-400' : 'text-rose-400'}`} fill="currentColor">
           <path d="M12 21s-7.5-4.6-9.6-9.3C.9 8.2 3 4.5 6.6 4.5c2.1 0 3.5 1.2 5.4 3.2 1.9-2 3.3-3.2 5.4-3.2 3.6 0 5.7 3.7 4.2 7.2C19.5 16.4 12 21 12 21z" />
         </svg>
-        <HpBar hp={player.stats.hp} maxHp={player.stats.maxHp} className="hidden w-14 sm:block" />
+        <HpBar hp={stats.hp} maxHp={stats.maxHp} className="hidden w-14 sm:block" />
         <span className="tabular-nums text-slate-100">
-          {player.stats.hp}/{player.stats.maxHp}
+          {stats.hp}/{stats.maxHp}
         </span>
       </span>
     </div>
@@ -1043,6 +1077,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
                     inCombat={!!adventure.combat}
                     disabled={busy}
                     needed={needed}
+                    equipment={player.equipment}
                   />
                 )}
               </div>
@@ -1076,7 +1111,7 @@ function GameScreenBody({ adventureId }: { adventureId: string }) {
       )}
       {showDeath && death && <DeathScreen notice={death} roomName={room?.name ?? null} onContinue={dismissEntry} />}
       {journalOpen && journal && !ended && <JournalSheet view={journal} onClose={closeJournal} />}
-      {playerOpen && !ended && <PlayerSheet adventure={adventure} onClose={closePlayer} />}
+      {playerOpen && !ended && <PlayerSheet adventure={adventure} onClose={closePlayer} onAction={(a) => void submitWear(a)} busy={busy} note={wearNote} />}
       {trader && !ended && (
         <TradePanel adventure={adventure} trader={trader} busy={!!pending || gate.waiting} note={tradeNote} onTrade={(a) => void submitTrade(a)} onClose={closeTrade} />
       )}

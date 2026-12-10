@@ -1,4 +1,4 @@
-import type { ClientPlayerAction, Item } from '@adventure/shared'
+import { WEAR_SLOT_LABELS, equipmentOf, type ClientPlayerAction, type Equipment, type Item } from '@adventure/shared'
 import { useState } from 'react'
 import { IDLE, consumeVerb, slotOf, startCombine, type HotbarSelection } from '../../lib/hotbarSelection'
 import { useSettings } from '../../settings/settingsContext'
@@ -16,6 +16,8 @@ interface Props {
   disabled: boolean
   /** Items a quest needs (M11): item id → quest title. No Drop, Combine or Drink for them. */
   needed?: ReadonlyMap<string, string>
+  /** M22: what the player wears (an Equip into an occupied slot says what comes off). */
+  equipment?: Equipment | undefined
 }
 
 const NONE: ReadonlyMap<string, string> = new Map()
@@ -57,7 +59,7 @@ function CloseButton({ onClick, label = 'Close' }: { onClick: () => void; label?
  * consumables), Combine and Drop (asks first). In combine mode it explains the next tap. M21: no
  * Move (the hotbar closes its own gaps).
  */
-export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCombine, inCombat, disabled, needed = NONE }: Props) {
+export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCombine, inCombat, disabled, needed = NONE, equipment }: Props) {
   const [confirmDrop, setConfirmDrop] = useState<string | null>(null)
   // Player setting (M9): ask "Drop it here?" first (default) or drop at once.
   const confirmDrops = useSettings().settings.play.confirmDrop
@@ -111,10 +113,20 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
   const quest = needed.get(item.id)
   const heals = item.attributes.heal > 0 && !quest
   const dropping = confirmDrop === item.id
+  // M22: a wearable goes onto its body slot (code only, no story turn); what is worn there comes back here.
+  const wear = item.wear
+  const replaces = wear ? equipmentOf({ equipment })[wear.slot] : null
   return (
     <section className={shell} aria-label={item.name} data-testid="item-panel">
       <ItemDetails item={item} aside={<CloseButton onClick={close} label="Deselect item" />} />
       {quest ? <NeededNote name={item.name} quest={quest} /> : null}
+      {wear && (
+        <p className="mt-1.5 text-xs text-sky-100" data-testid="item-wear-note">
+          {replaces
+            ? `Equip it to wear it on your ${WEAR_SLOT_LABELS[wear.slot].toLowerCase()} instead of the ${replaces.name}, which goes back to your hotbar.`
+            : `Equip it to wear it on your ${WEAR_SLOT_LABELS[wear.slot].toLowerCase()}. Its bonuses count while you wear it.`}
+        </p>
+      )}
       <p className="mt-1.5 text-xs text-amber-100/80">Tap something in the scene, or type what you do with it.</p>
       {dropping ? (
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Confirm drop">
@@ -138,6 +150,18 @@ export function ItemPanel({ hotbar, selection, onSelectionChange, onAction, onCo
         </div>
       ) : (
         <div className="mt-2 flex flex-wrap gap-1.5">
+          {wear && (
+            <button
+              type="button"
+              className={primary}
+              disabled={disabled}
+              aria-label={`Equip ${item.name} (${WEAR_SLOT_LABELS[wear.slot].toLowerCase()})`}
+              data-testid="equip-button"
+              onClick={() => onAction({ kind: 'equip', itemId: item.id })}
+            >
+              Equip
+            </button>
+          )}
           {heals && (
             <button type="button" className={primary} disabled={disabled} onClick={() => onAction(inCombat ? { kind: 'combat_use_item', itemId: item.id } : { kind: 'consume', itemId: item.id })}>
               {consumeVerb(item)}

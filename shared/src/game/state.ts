@@ -40,9 +40,18 @@ export type StatName = z.infer<typeof StatNameSchema>
 
 // ---------------------------------------------------------------- items
 
-export const ITEM_CLASSES = ['weapon', 'tool', 'consumable', 'key', 'misc'] as const
+/** M22: armor, clothing and accessory are the wearable classes (each item of them has a body slot). */
+export const ITEM_CLASSES = ['weapon', 'tool', 'consumable', 'key', 'misc', 'armor', 'clothing', 'accessory'] as const
 export const ItemClassSchema = z.enum(ITEM_CLASSES)
 export type ItemClass = z.infer<typeof ItemClassSchema>
+
+/** M22: the classes that are worn on the body (wear.ts); every item of them carries a slot. */
+export const WEARABLE_CLASSES = ['armor', 'clothing', 'accessory'] as const satisfies readonly ItemClass[]
+
+/** M22: where on the body a wearable goes. One item per slot. */
+export const WEAR_SLOTS = ['head', 'chest', 'hands', 'fingers', 'legs', 'feet'] as const
+export const WearSlotSchema = z.enum(WEAR_SLOTS)
+export type WearSlot = z.infer<typeof WearSlotSchema>
 
 /** Closed tag vocabulary; skill checks and crafting reason over these. */
 export const ITEM_TAGS = [
@@ -88,7 +97,7 @@ export const ItemAttributesSchema = z.object({
   damage: DiceSpecSchema.nullable(),
   /** Added to attack rolls with this item. */
   attackBonus: z.int(),
-  /** Passive armour while carried in the hotbar (best item counts). */
+  /** Passive armour while carried in the hotbar (best item counts). Wearables keep theirs in `wear` (M22). */
   armor: z.int().min(0),
   /** HP restored per use (consumables). */
   heal: z.int().min(0),
@@ -103,6 +112,21 @@ export type ItemAttributes = z.infer<typeof ItemAttributesSchema>
 
 export const AssetRefFieldSchema = z.string().min(1).nullable()
 
+/**
+ * M22: what a wearable does while worn: its body slot and the bonuses it adds to the player's
+ * stats (wear.ts effectiveStats). Clamped to the act's `wear` budget when the item is made
+ * (budgets.ts clampItem); bonuses are never negative.
+ */
+export const WearSchema = z.object({
+  slot: WearSlotSchema,
+  armor: z.int().min(0),
+  might: z.int().min(0),
+  agility: z.int().min(0),
+  wits: z.int().min(0),
+  maxHp: z.int().min(0),
+})
+export type Wear = z.infer<typeof WearSchema>
+
 export const ItemSchema = z.object({
   id: IdSchema,
   name: z.string().min(1).max(60),
@@ -116,6 +140,11 @@ export const ItemSchema = z.object({
   createdTurn: z.int().min(0),
   /** True if the rules engine reduced any proposed attribute to fit the act budget. */
   clamped: z.boolean(),
+  /**
+   * M22: present on wearables only (clothing, armour, accessories): the body slot and the bonuses
+   * while worn. Absent: not wearable (items made before M22 included).
+   */
+  wear: WearSchema.optional(),
 })
 export type Item = z.infer<typeof ItemSchema>
 
@@ -127,7 +156,10 @@ export const StatBlockSchema = z.object({
   might: z.int(),
   agility: z.int(),
   wits: z.int(),
-  /** Natural armour; defence = 10 + armor + agility (+ best hotbar armour for the player). */
+  /**
+   * Natural armour; defence = 10 + armor + agility (+ best hotbar armour for the player). For the
+   * player these are their own numbers; worn items add to them (M22 wear.ts effectiveStats).
+   */
   armor: z.int().min(0),
   /** Unarmed / natural attack. */
   damage: DiceSpecSchema,
@@ -388,6 +420,20 @@ export function compactHotbar<T>(hotbar: readonly (T | null)[]): (T | null)[] {
   return [...items, ...Array.from({ length: Math.max(0, hotbar.length - items.length) }, () => null)]
 }
 
+/**
+ * M22: what the player wears, one item (or null) per body slot. Worn items are not in the hotbar;
+ * only the player puts them on and takes them off (equipment.ts, the playerAction callable).
+ */
+export const EquipmentSchema = z.object({
+  head: ItemSchema.nullable(),
+  chest: ItemSchema.nullable(),
+  hands: ItemSchema.nullable(),
+  fingers: ItemSchema.nullable(),
+  legs: ItemSchema.nullable(),
+  feet: ItemSchema.nullable(),
+})
+export type Equipment = z.infer<typeof EquipmentSchema>
+
 export const PlayerSchema = z.object({
   name: z.string().min(1).max(40),
   stats: StatBlockSchema,
@@ -400,6 +446,12 @@ export const PlayerSchema = z.object({
   deaths: z.int().min(0),
   /** Earned growths, oldest first (M12; older saves: none). */
   growth: z.array(GrowthSchema).max(20).default([]),
+  /**
+   * M22: worn items per body slot. Absent on saves from before M22 (and until the first item is
+   * put on): nothing worn. `stats` stays the player's own (base) numbers; wear.ts effectiveStats
+   * adds what is worn.
+   */
+  equipment: EquipmentSchema.optional(),
 })
 export type Player = z.infer<typeof PlayerSchema>
 

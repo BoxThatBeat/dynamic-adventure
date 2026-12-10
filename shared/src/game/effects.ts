@@ -13,6 +13,7 @@ import type { CallOutcome, EventOf, PlayerStat } from './events'
 import { guardItemRemoval, isItemProtected, onActAdvanced, onAdventureEnded } from './objectives'
 import { checkAdvanceAct } from './pacing'
 import { PLAYER_ID, type Act, type Character, type EndingOutcome, type Item } from './state'
+import { carriedItems, effectiveStats } from './wear'
 import { currentRoom, currentSpriteTarget, firstFreeSlot, hotbarIndexOf, itemIconRequest, variantEditsLeft } from './world'
 
 /**
@@ -58,7 +59,12 @@ export function requirePresent(ctx: Ctx, id: string): Character {
 export function requireHotbarItem(ctx: Ctx, itemId: string): { item: Item; slot: number } {
   const slot = hotbarIndexOf(ctx.world, itemId)
   const item = slot >= 0 ? ctx.adv.player.hotbar[slot] : null
-  if (!item) reject('not_found', `"${itemId}" is not in the player's hotbar`)
+  if (!item) {
+    // M22: worn things are not in the hotbar; only the player takes them off (the You page).
+    const worn = carriedItems(ctx.adv.player).find((it) => it.id === itemId)
+    if (worn) reject('not_allowed', `${worn.name} is worn; only the player can take it off (and it must be taken off before it is used, given, sold or dropped)`)
+    reject('not_found', `"${itemId}" is not in the player's hotbar`)
+  }
   return { item, slot }
 }
 
@@ -80,7 +86,7 @@ export function giveToPlayer(
   const room = currentRoom(ctx.world)
   // M20: picking up, dropping, using and quest steps all find hotbar items by id: a second thing with
   // an id already carried gets a fresh one instead of shadowing the first.
-  if (ctx.adv.player.hotbar.some((it) => it?.id === item.id)) item.id = ctx.nextId('item', item.name)
+  if (carriedItems(ctx.adv.player).some((it) => it.id === item.id)) item.id = ctx.nextId('item', item.name)
   if (slot < 0 && room.groundItems.length >= MAX_GROUND_ITEMS) {
     reject('capacity', `hotbar is full (${HOTBAR_SIZE}) and there is no room on the ground`)
   }
@@ -152,15 +158,23 @@ type PlayerChangeKind = EventOf<'player_changed'>['kind']
 
 const STAT_WORDS: Record<PlayerStat, string> = { hp: 'health', maxHp: 'max health', gold: 'gold', might: 'might', agility: 'agility', wits: 'wits', armor: 'armour' }
 
+/**
+ * A player number as the player has it: gold, health, and (M22) max health and stats with what they
+ * wear (wear.ts effectiveStats). Every notice and the M12 audit work on these numbers.
+ */
 export function readPlayerStat(ctx: Ctx, stat: PlayerStat): number {
   const p = ctx.adv.player
-  return stat === 'gold' ? p.gold : p.stats[stat]
+  if (stat === 'gold') return p.gold
+  if (stat === 'hp') return p.stats.hp
+  return effectiveStats(p)[stat]
 }
 
 /**
  * The one way the engine changes the player's health, max health, gold or a stat (M12): sets the
  * value and emits `player_changed` with the cause the player reads in a notice. No event when
  * nothing changes. Returns the change applied. (The engine audits every call: engine.ts auditPlayer.)
+ * M22: `after` is the number as the player has it (readPlayerStat, worn bonuses included); a stat or
+ * max health moves the player's own number by the same amount.
  */
 export function setPlayerStat(ctx: Ctx, stat: PlayerStat, after: number, cause: string, kind: PlayerChangeKind): number {
   const p = ctx.adv.player
@@ -168,7 +182,8 @@ export function setPlayerStat(ctx: Ctx, stat: PlayerStat, after: number, cause: 
   const value = Math.round(after)
   if (value === before) return 0
   if (stat === 'gold') p.gold = value
-  else p.stats[stat] = value
+  else if (stat === 'hp') p.stats.hp = value
+  else p.stats[stat] += value - before
   const delta = value - before
   const why = cause.trim() || 'the story'
   ctx.emit({
@@ -193,11 +208,12 @@ export function changeGold(ctx: Ctx, delta: number, cause: string, kind: PlayerC
 
 export function healPlayer(ctx: Ctx, amount: number, source: string, kind: PlayerChangeKind = 'healing'): number {
   const s = ctx.adv.player.stats
-  const applied = Math.max(0, Math.min(amount, s.maxHp - s.hp))
+  const maxHp = effectiveStats(ctx.adv.player).maxHp
+  const applied = Math.max(0, Math.min(amount, maxHp - s.hp))
   setPlayerStat(ctx, 'hp', s.hp + applied, source, kind)
   ctx.emit({
     type: 'healed',
-    summary: `${ctx.adv.player.name} recovers ${applied} HP from ${source} (${s.hp}/${s.maxHp}).`,
+    summary: `${ctx.adv.player.name} recovers ${applied} HP from ${source} (${s.hp}/${maxHp}).`,
     targetId: PLAYER_ID,
     amount: applied,
     hpAfter: s.hp,
@@ -226,7 +242,7 @@ export function damagePlayer(ctx: Ctx, amount: number, cause: string, sourceId: 
   setPlayerStat(ctx, 'hp', Math.max(0, before - Math.max(0, amount)), cause, 'harm')
   ctx.emit({
     type: 'damaged',
-    summary: `${ctx.adv.player.name} takes ${before - s.hp} damage from ${cause} (${s.hp}/${s.maxHp}).`,
+    summary: `${ctx.adv.player.name} takes ${before - s.hp} damage from ${cause} (${s.hp}/${effectiveStats(ctx.adv.player).maxHp}).`,
     targetId: PLAYER_ID,
     sourceId,
     amount: before - s.hp,
@@ -430,7 +446,8 @@ export function playerDies(ctx: Ctx, cause: string, kind: 'died' | 'objective_lo
     endAdventure(ctx, 'defeat', kind === 'objective_lost' ? `The quest was lost for good: ${cause}.` : `${p.name} has fallen for the last time.`)
     return
   }
-  const cp = ctx.adv.checkpoint ?? { roomId: ctx.adv.currentRoomId, previousRoomId: ctx.adv.previousRoomId, turn: ctx.adv.turn, playerHp: p.stats.maxHp }
+  const maxHp = effectiveStats(p).maxHp
+  const cp = ctx.adv.checkpoint ?? { roomId: ctx.adv.currentRoomId, previousRoomId: ctx.adv.previousRoomId, turn: ctx.adv.turn, playerHp: maxHp }
   // M20: the player wakes in the room they came from (away from what felled them); in the first
   // room, with nowhere they came from, they wake where they are.
   const wakeRoomId = wakeRoomOf(ctx, cp.previousRoomId)
@@ -440,7 +457,7 @@ export function playerDies(ctx: Ctx, cause: string, kind: 'died' | 'objective_lo
   setPlayerStat(
     ctx,
     'hp',
-    Math.min(p.stats.maxHp, Math.max(cp.playerHp, Math.ceil(p.stats.maxHp / 2))),
+    Math.min(maxHp, Math.max(cp.playerHp, Math.ceil(maxHp / 2))),
     kind === 'objective_lost' ? `time turns back to ${place}` : `you wake in ${place}`,
     'restore',
   )

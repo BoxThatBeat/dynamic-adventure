@@ -75,11 +75,13 @@ import {
 import { TRADER_STATS, capFoeStats, nextEncounterKind, storyDebts, type CastRequest, type OwedCast } from './debts'
 import { checkEnd, placesNeeded, placesThisAct, turnsInAct } from './pacing'
 import { pickVoice } from './voices'
-import { PLAYER_ID, compactHotbar, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
+import { equipItem, unequipSlot } from './equipment'
+import { PLAYER_ID, WearSlotSchema, compactHotbar, type Character, type Item, type ItemTag, type Orientation, type StatName, type World } from './state'
 import { ItemProposalSchema, parseToolCall, type ItemProposal, type ToolArgs, type ToolCall, type ToolName } from './tools'
 import { TradeActionSchema, buyFrom, isTrader, sellTo } from './trade'
 import { applyTrustDelta, trustChangeSummary, trustEffects, trustTier } from './trust'
 import { clampInt, slugify } from './util'
+import { effectiveStats } from './wear'
 import {
   buildRoom,
   charactersInRoom,
@@ -158,6 +160,9 @@ export const PlayerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('craft'), itemIdA: z.string().min(1), itemIdB: z.string().min(1), result: ItemProposalSchema }),
   // M21: trading (the tradeItem callable; see trade.ts).
   ...TradeActionSchema.options,
+  // M22: putting on a hotbar wearable and taking off what is worn on a slot (equipment.ts).
+  z.object({ kind: z.literal('equip'), itemId: z.string().min(1) }),
+  z.object({ kind: z.literal('unequip'), slot: WearSlotSchema }),
 ])
 export type PlayerAction = z.infer<typeof PlayerActionSchema>
 
@@ -225,7 +230,8 @@ function skillCheck(ctx: Ctx, input: CheckInput): { success: boolean; margin: nu
   if (difficulty !== input.difficulty) ctx.clamp('difficulty', input.difficulty, difficulty, 'eased: the player has been stuck on the main quest')
   input = { ...input, difficulty }
   const dc = SKILL_DCS[input.difficulty]
-  const statValue = ctx.adv.player.stats[input.stat]
+  // M22: with what the player wears.
+  const statValue = effectiveStats(ctx.adv.player)[input.stat]
   const modifiers: { source: string; value: number }[] = [{ source: input.stat, value: statValue }]
   if (input.item) {
     const has = new Set(input.item.tags)
@@ -781,6 +787,12 @@ function applyPlayerActionTo(ctx: Ctx, action: PlayerAction): void {
     case 'sell':
       sellTo(ctx, action.traderId, action.itemId)
       return
+    case 'equip':
+      equipItem(ctx, action.itemId)
+      return
+    case 'unequip':
+      unequipSlot(ctx, action.slot)
+      return
     default: {
       const map: Record<string, CombatAction['kind']> = {
         combat_attack: 'attack',
@@ -821,13 +833,14 @@ function improvePlayer(ctx: Ctx, args: ToolArgs<'improve_player'>): void {
   let amount = clampInt(requested, 1, step)
   if (amount !== requested) ctx.clamp('amount', requested, amount, `at most ${step} per growth`)
   const cap = hp ? GROWTH.maxHpCap[adv.act] : GROWTH.statCap[adv.act]
+  // The caps are on the player's own numbers (M22: what they wear does not count against them).
   const current = hp ? p.stats.maxHp : p.stats[args.stat]
   if (current >= cap) reject('capacity', `${GROWTH_WORDS[args.stat]} is already as high as act ${adv.act} allows (${cap}); choose another stat or wait for a later act`)
   if (current + amount > cap) {
     ctx.clamp('amount', amount, cap - current, `act ${adv.act} cap ${cap}`)
     amount = cap - current
   }
-  setPlayerStat(ctx, args.stat, current + amount, reason, 'growth')
+  setPlayerStat(ctx, args.stat, readPlayerStat(ctx, args.stat) + amount, reason, 'growth')
   if (hp) setPlayerStat(ctx, 'hp', p.stats.hp + amount, reason, 'growth')
   p.growth.push({ turn: adv.turn, act: adv.act, stat: args.stat, amount, reason })
 }
@@ -857,7 +870,8 @@ function auditPlayer(ctx: Ctx, before: Record<PlayerStat, number>, fromEvent: nu
       else p.stats.hp = expected
       setPlayerStat(ctx, stat, now, 'the story', 'story')
     } else {
-      ctx.adv.player.stats[stat] = expected
+      // M22: the numbers are as the player has them (worn bonuses included); undo on their own number.
+      ctx.adv.player.stats[stat] -= now - expected
     }
   }
 }
@@ -1088,7 +1102,7 @@ function stageEncounter(ctx: Ctx): string | null {
   const adv = ctx.adv
   if (adv.turn >= rulesFor(adv).pacing.softTurnLimit) return null
   // Only a fit player is ambushed, and never on the last life: an engine fight must not end the story.
-  const hp = adv.player.stats
+  const hp = effectiveStats(adv.player)
   if (hp.hp * 4 < hp.maxHp * 3 || adv.player.deaths >= MAX_DEATHS - 1) return null
   const needed = neededCharacters(adv)
   const here = currentRoom(ctx.world)

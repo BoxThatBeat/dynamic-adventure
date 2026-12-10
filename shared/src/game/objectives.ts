@@ -13,6 +13,7 @@ import {
 import { budgetFor, clampItem } from './budgets'
 import { reject, type Ctx } from './context'
 import { changeGold, giveToPlayer, playerDies } from './effects'
+import { carriedItems } from './wear'
 import type { EventOf } from './events'
 import {
   PLAYER_ID,
@@ -247,7 +248,8 @@ function candidatesOf(world: World, kind: ObjectiveRef['kind']): Candidate[] {
       .map((c) => ({ id: c.id, name: c.name, rank: c.status === 'active' ? 0 : 1 }))
   }
   const out: Candidate[] = []
-  for (const it of adv.player.hotbar) if (it) out.push({ id: it.id, name: it.name, rank: 0 })
+  // M22: what the player wears is theirs too.
+  for (const it of carriedItems(adv.player)) out.push({ id: it.id, name: it.name, rank: 0 })
   for (const room of Object.values(world.rooms)) for (const it of room.groundItems) out.push({ id: it.id, name: it.name, rank: room.id === adv.currentRoomId ? 1 : 2 })
   for (const c of Object.values(world.characters)) for (const it of c.inventory) out.push({ id: it.id, name: it.name, rank: 3 })
   return out
@@ -297,7 +299,7 @@ export function gateMet(world: World, g: Gate): boolean {
   const c = g.character?.id ? world.characters[g.character.id] : undefined
   switch (g.type) {
     case 'has_item':
-      return !!g.item?.id && adv.player.hotbar.some((it) => it?.id === g.item!.id)
+      return !!g.item?.id && carriedItems(adv.player).some((it) => it.id === g.item!.id)
     case 'reach_room':
       return !!g.room?.id && adv.currentRoomId === g.room.id
     case 'meet_character':

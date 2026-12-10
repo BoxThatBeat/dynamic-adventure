@@ -52,7 +52,9 @@ describe('the owed-character call (M17)', () => {
     expect(placed).toMatchObject({ what: 'trader', summary: 'Merchant Tamsin has set out wares here, ready to buy and sell.' })
     const trader = Object.values(r.resolution.world.characters).find((c) => c.role === 'merchant')!
     expect(trader).toMatchObject({ name: 'Merchant Tamsin', hostile: false })
-    expect(trader.inventory.map((i) => i.name)).toEqual(['Herbal Salve', 'Hooded Lantern', 'Skinning Knife'])
+    expect(trader.inventory.map((i) => i.name)).toEqual(['Herbal Salve', 'Hooded Lantern', 'Skinning Knife', 'Padded Gloves'])
+    // M22: the worn ware keeps its slot and its bonus, inside the act's wear budget.
+    expect(trader.inventory.find((i) => i.name === 'Padded Gloves')).toMatchObject({ class: 'armor', wear: { slot: 'hands', armor: 1 }, attributes: { armor: 0 } })
     expect(traderDebt(r.resolution.world)).toBeNull()
     expect(JSON.stringify(r.resolution.events)).not.toMatch(/pedlar/i)
   })

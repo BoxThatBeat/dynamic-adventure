@@ -2,6 +2,7 @@ import {
   ITEM_CLASSES,
   ITEM_TAGS,
   TOOL_SCHEMAS,
+  WEAR_SLOTS,
   currentRoom,
   encounterFoeStats,
   normalizeToolArgs,
@@ -54,14 +55,23 @@ export type FoeReply = z.infer<typeof FoeReplySchema>
 export const WareReplySchema = z.object({
   name: str(60, 'Short item name'),
   description: str(300, 'One sentence'),
-  class: z.enum(ITEM_CLASSES).describe('weapon, tool, consumable, key or misc'),
+  class: z.enum(ITEM_CLASSES).describe('weapon, tool, consumable, key or misc; or something worn: armor, clothing or accessory'),
   tags: z.array(z.string()).describe(`Properties, from this list only: ${ITEM_TAGS.join(', ')}`),
   spritePrompt: str(300, 'What the object looks like on its own (no background)'),
   price: n('List price in gold'),
   heal: n('Consumables: health restored per use, else 0').optional(),
   damageDice: n('Weapons: number of damage dice, else 0').optional(),
   damageSides: n('Weapons: sides per damage die, else 0').optional(),
+  // M22: wearables (flat fields, like the rest: the schema goes to the model as is).
+  slot: z.enum(WEAR_SLOTS).optional().describe('Worn things (armor, clothing, accessory) only: head, chest, hands, fingers, legs or feet'),
+  armor: n('Armour: worn things only, else 0').optional(),
+  mightBonus: n('Worn things only: might while worn, else 0').optional(),
+  agilityBonus: n('Worn things only: agility while worn, else 0').optional(),
+  witsBonus: n('Worn things only: wits while worn, else 0').optional(),
+  maxHpBonus: n('Worn things only: max health while worn, else 0').optional(),
 })
+
+const WEARABLE = new Set<string>(['armor', 'clothing', 'accessory'])
 
 export const TraderReplySchema = z.object({
   name: str(60, 'A name for them, as the player would hear it'),
@@ -94,7 +104,8 @@ player, not its big fight: a modest threat the player can beat. Give modest numb
 ${request.act} fights are small, about ${encounterFoeStats(request.act).maxHp} hit points and one small damage die).`
       : `Create ONE new trader who is here now, in this room, ready to buy and sell: someone who fits this place and this story.
 Give 2 to 4 wares with honest list prices in gold (the game keeps prices and numbers inside the chapter's limits): at least
-one healing consumable and at least one useful tool or light, maybe a weapon.`
+one healing consumable and at least one useful tool or light, maybe a weapon or something to wear (armour, clothing or an
+accessory, with the one body slot it is worn on and a small bonus while worn).`
   return `You are the storyteller of a ${style.label} adventure game. Tone: ${style.tone}
 The game needs a new character. ${job}
 
@@ -202,6 +213,17 @@ export function parseTraderReply(text: string, world: World): Parsed<ToolArgs<'s
       value: w.price,
       ...(w.class === 'consumable' && w.heal ? { heal: w.heal, singleUse: true } : {}),
       ...(w.class === 'weapon' && w.damageDice && w.damageSides ? { damage: { count: w.damageDice, sides: w.damageSides } } : {}),
+      // M22: a worn ware keeps its slot and bonuses (the engine clamps them, and gives a slot if missing).
+      ...(WEARABLE.has(w.class)
+        ? {
+            ...(w.slot ? { slot: w.slot } : {}),
+            ...(w.armor ? { armor: w.armor } : {}),
+            ...(w.mightBonus ? { mightBonus: w.mightBonus } : {}),
+            ...(w.agilityBonus ? { agilityBonus: w.agilityBonus } : {}),
+            ...(w.witsBonus ? { witsBonus: w.witsBonus } : {}),
+            ...(w.maxHpBonus ? { maxHpBonus: w.maxHpBonus } : {}),
+          }
+        : {}),
     })),
   })
   return args.success ? { ok: true, value: args.data } : { ok: false, error: issues(args.error) }

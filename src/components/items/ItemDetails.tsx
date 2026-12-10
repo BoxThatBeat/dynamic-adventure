@@ -14,6 +14,9 @@ interface Props {
   aside?: ReactNode
 }
 
+/** How a class reads (M22: the armor class in the game's British spelling). */
+const CLASS_LABELS: Partial<Record<Item['class'], string>> = { armor: 'armour' }
+
 /**
  * What an item is (M21: one component wherever an item is described, so every place shows the
  * same numbers): icon, name, class and every stat it has (lib/hotbarSelection itemStats), tags and
@@ -32,7 +35,7 @@ export function ItemDetails({ item, variant = 'panel', aside }: Props) {
         <div className="min-w-0 flex-1">
           <h3 className={`truncate font-bold leading-tight text-amber-200 ${row ? 'text-sm' : 'text-base'}`}>{item.name}</h3>
           <p className="text-xs text-slate-400" data-testid="item-stats">
-            <span className="capitalize">{item.class}</span>
+            <span className="capitalize">{CLASS_LABELS[item.class] ?? item.class}</span>
             {stats.length > 0 && <span> · {stats.join(' · ')}</span>}
           </p>
           {row && item.description && <p className="truncate text-xs leading-snug text-slate-300">{item.description}</p>}

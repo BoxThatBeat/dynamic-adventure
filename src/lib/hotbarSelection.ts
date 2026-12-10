@@ -1,4 +1,4 @@
-import type { Item } from '@adventure/shared'
+import { WEAR_SLOT_LABELS, bonusPhrases, itemBonus, type Item } from '@adventure/shared'
 
 /**
  * Hotbar selection (M5), kept in GameScreen and passed down. Touch first, no drag needed:
@@ -65,10 +65,14 @@ export function consumeVerb(item: Item): string {
   return 'Use'
 }
 
-/** Short stat lines for the detail panel ("Damage 1d6+1", "Heals 5", …). */
+/**
+ * Short stat lines for the detail panel ("Damage 1d6+1", "Heals 5", …). M22: a wearable starts with
+ * where it is worn and what it adds while worn ("Worn on the head", "Armour +1").
+ */
 export function itemStats(item: Item): string[] {
   const a = item.attributes
   const out: string[] = []
+  if (item.wear) out.push(`Worn: ${WEAR_SLOT_LABELS[item.wear.slot].toLowerCase()}`, ...bonusPhrases(itemBonus(item)))
   if (a.damage) out.push(`Damage ${a.damage.count}d${a.damage.sides}${a.damage.bonus ? (a.damage.bonus > 0 ? `+${a.damage.bonus}` : a.damage.bonus) : ''}`)
   if (a.attackBonus) out.push(`Attack +${a.attackBonus}`)
   if (a.armor) out.push(`Armour ${a.armor}`)

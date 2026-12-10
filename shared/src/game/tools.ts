@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ENDING_OUTCOMES, GATE_TYPES, GROWTH_STATS, ITEM_CLASSES, ITEM_TAGS, ItemTagSchema, StatNameSchema, CharacterRoleSchema, TRUST_LEVELS } from './state'
+import { ENDING_OUTCOMES, GATE_TYPES, GROWTH_STATS, ITEM_CLASSES, ITEM_TAGS, ItemTagSchema, StatNameSchema, CharacterRoleSchema, TRUST_LEVELS, WEAR_SLOTS } from './state'
 import { SKILL_DCS } from './balance'
 
 /**
@@ -25,12 +25,22 @@ export const ItemProposalSchema = z
   .object({
     name: text(60, 'Short item name'),
     description: text(600, 'One or two sentences'),
-    class: z.enum(ITEM_CLASSES),
+    class: z
+      .enum(ITEM_CLASSES)
+      .describe('weapon, tool, consumable, key, misc; or a wearable: armor (protective gear), clothing (garments, hats, boots), accessory (rings, amulets, belts, bracelets)'),
     tags: z.array(ItemTagSchema).max(12).describe('Physical/magical properties used by skill checks and crafting'),
     spritePrompt: text(600, 'Visual description of the item alone, for its icon (no background or backdrop colour)'),
     damage: DiceArgSchema.optional(),
     attackBonus: num('Bonus to attack rolls (weapons)').optional(),
-    armor: num('Passive armour while carried').optional(),
+    armor: num('Armour: while worn (armor, clothing, accessory) or while carried (tools, misc)').optional(),
+    slot: z
+      .enum(WEAR_SLOTS)
+      .optional()
+      .describe('Wearables (armor, clothing, accessory) only: the one body slot it is worn on. head, chest (also cloaks, amulets), hands (gloves, bracers, shields), fingers (rings), legs (also belts), feet'),
+    mightBonus: num('Wearables only: added to might while worn').optional(),
+    agilityBonus: num('Wearables only: added to agility while worn').optional(),
+    witsBonus: num('Wearables only: added to wits while worn').optional(),
+    maxHpBonus: num('Wearables only: added to max health while worn').optional(),
     heal: num('HP restored per use (consumables)').optional(),
     uses: num('Uses before it is used up (consumables)').optional(),
     singleUse: z

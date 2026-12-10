@@ -6,6 +6,11 @@ import {
   PLAYER_ID,
   activeSecondaries,
   attitudeOf,
+  bonusPhrases,
+  effectiveStats,
+  itemBonus,
+  wornBonus,
+  wornItems,
   budgetFor,
   buyPrice,
   charactersInRoom,
@@ -61,6 +66,8 @@ export function describeItem(it: Item, withDescription = false): string {
   if (a.uses !== null) bits.push(`uses ${a.uses}`)
   if (a.keyId) bits.push(`key ${a.keyId}`)
   if (a.value) bits.push(`value ${a.value}`)
+  // M22: a wearable's slot and what it adds while worn.
+  if (it.wear) bits.push(`worn on ${it.wear.slot}${bonusPhrases(itemBonus(it)).length ? ` (${bonusPhrases(itemBonus(it)).join(', ').toLowerCase()})` : ''}`)
   const desc = withDescription && it.description ? ` — ${truncate(it.description, 160)}` : ''
   return `${it.id} "${it.name}" — ${bits.join('; ')}${desc}`
 }
@@ -427,12 +434,25 @@ export function buildTurnContext({ world, recent, startEvents = [], input, orien
   out.push(
     `Items: weapon damage avg ≤${b.item.weaponDamageAvgMax}, attack bonus ≤${b.item.attackBonusMax}, armour ≤${b.item.armorMax}, heal ≤${b.item.healMax}, value ≤${b.item.valueMax}. Hazard damage ≤${b.envDamageMax}, heal ≤${b.healMax}, gold per call ≤${b.goldMax}.`,
   )
+  out.push(
+    `Wearables (armor, clothing, accessory; one slot each): armour ≤${b.wear.armorMax}, might/agility/wits bonus ≤${b.wear.statMax} each, max health bonus ≤${b.wear.maxHpMax}, at most ${b.wear.pointsMax} bonus points in all (max health counts half).`,
+  )
 
   out.push('', '## Player')
+  // M22: the numbers with what the player wears (the engine rolls with these).
+  const eff = effectiveStats(p)
+  const worn = wornItems(p)
+  const fromWorn = bonusPhrases(wornBonus(p))
   out.push(
-    `player ${playerNameData(p.name)}: HP ${p.stats.hp}/${p.stats.maxHp}, might ${p.stats.might} agility ${p.stats.agility} wits ${p.stats.wits} armour ${p.stats.armor}, gold ${p.gold}, lives left ${Math.max(0, MAX_DEATHS - p.deaths)}.`,
+    `player ${playerNameData(p.name)}: HP ${eff.hp}/${eff.maxHp}, might ${eff.might} agility ${eff.agility} wits ${eff.wits} armour ${eff.armor}, gold ${p.gold}, lives left ${Math.max(0, MAX_DEATHS - p.deaths)}.${fromWorn.length ? ` (Worn things add: ${fromWorn.join(', ').toLowerCase()}.)` : ''}`,
   )
   out.push(growthLine(world))
+  out.push(
+    worn.length
+      ? 'Worn (only the player puts these on or takes them off; you cannot take, break or move them):'
+      : 'Worn: nothing (the player wears no armour, clothing or accessories from their hotbar yet).',
+  )
+  for (const w of worn) out.push(`- ${w.slot}: ${describeItem(w.item, true)}`)
   const held = p.hotbar.map((it, i) => (it ? `- slot ${i + 1}: ${describeItem(it, true)}` : null)).filter((l): l is string => !!l)
   out.push(held.length ? `Hotbar (${held.length}/${p.hotbar.length} slots used; class, tags and numbers are what use_item and crafting judge):` : 'Hotbar: empty.')
   out.push(...held)
@@ -570,7 +590,10 @@ export function buildNarratorContext({ world, input, events, refusals, via = nul
   const out: string[] = []
   out.push(`Setting: ${world.adventure.title}. The player (${playerNameData(p.name)}) is in ${room.name}: ${truncate(room.description, 300)}`)
   if (present.length) out.push(`Present: ${present.map((c) => `${c.name} (${c.hostile ? 'hostile' : c.role})`).join(', ')}.`)
-  out.push(`Player health (${EYES_ONLY}): ${p.stats.hp}/${p.stats.maxHp}, ${healthWord(p.stats.hp, p.stats.maxHp)}.`)
+  const maxHp = effectiveStats(p).maxHp
+  out.push(`Player health (${EYES_ONLY}): ${p.stats.hp}/${maxHp}, ${healthWord(p.stats.hp, maxHp)}.`)
+  const worn = wornItems(p)
+  if (worn.length) out.push(`The player wears: ${worn.map((w) => w.item.name).join(', ')}.`)
   const lead =
     via?.kind === 'reply'
       ? `The player said to ${via.character.name}:`

@@ -128,6 +128,8 @@ export function demoTrader(text: string): Record<string, unknown> {
       { name: 'Herbal Salve', description: 'A small tin of soothing salve.', class: 'consumable', tags: ['healing'], spritePrompt: 'a small tin of herbal salve', price: 5, heal: 3 },
       { name: 'Hooded Lantern', description: 'A lantern that keeps its flame out of the wind.', class: 'tool', tags: ['light_source', 'metal'], spritePrompt: 'a small hooded lantern', price: 6 },
       { name: 'Skinning Knife', description: 'Short, sharp and well kept.', class: 'weapon', tags: ['sharp', 'metal'], spritePrompt: 'a short skinning knife', price: 7, damageDice: 1, damageSides: 4 },
+      // M22: something to wear (armour for the hands).
+      { name: 'Padded Gloves', description: 'Thick quilted gloves that turn a glancing blow.', class: 'armor', tags: ['cloth'], spritePrompt: 'a pair of thick quilted padded gloves', price: 6, slot: 'hands', armor: 1 },
     ],
   }
 }
@@ -708,6 +710,8 @@ function firstRound(ctx: Parsed) {
       call('give_item', { fromCharacterId: giver.id, newItem: BANDAGE }),
     ]
   }
+  // M22: something to wear (an old chest of clothes): a cap and a hat for the head, a ring for a finger.
+  if (has(input, 'wardrobe', 'outfit', 'clothes', 'garments')) return WARDROBE.map((newItem) => call('give_item', { newItem }))
   if (has(input, 'trade', 'buy', 'shop', 'merchant', 'sell')) {
     const merchant = friendly.find((c) => c.role === 'merchant')
     // M21: the storyteller never sells or buys (the game's trade panel does): asked to, the trader
@@ -832,7 +836,11 @@ const LURKER = {
   personality: 'hungry',
   goal: 'drive intruders away',
   stats: { maxHp: 6, might: 0, agility: 0, wits: 0, armor: 0, damage: { count: 1, sides: 4 } },
-  inventory: [{ name: 'Lurker Fang', description: 'A long black tooth, cold as ice.', class: 'misc', tags: ['sharp', 'magic'], spritePrompt: 'a long curved black fang', value: 6 }],
+  inventory: [
+    { name: 'Lurker Fang', description: 'A long black tooth, cold as ice.', class: 'misc', tags: ['sharp', 'magic'], spritePrompt: 'a long curved black fang', value: 6 },
+    // M22: loot to wear.
+    { name: 'Shadow Hood', description: 'A ragged hood of something darker than cloth.', class: 'clothing', tags: ['cloth', 'magic'], spritePrompt: 'a ragged dark hood', agilityBonus: 1, value: 4 },
+  ],
 }
 
 // ---------------------------------------------------------------- endings (M7)
@@ -976,6 +984,13 @@ const FINDS = [
   { name: 'Rusty Hook', description: 'A bent iron hook on a short length of chain.', class: 'tool', tags: ['metal', 'sharp', 'climbing'], spritePrompt: 'a rusty iron grappling hook on a short chain', value: 4 },
   { name: 'Oily Rag', description: 'A rag soaked in lamp oil. It would burn nicely.', class: 'misc', tags: ['cloth', 'flammable'], spritePrompt: 'a crumpled oily cloth rag', value: 1 },
   { name: 'Glass Vial', description: 'An empty vial of thin glass with a cork.', class: 'misc', tags: ['fragile', 'container'], spritePrompt: 'a small empty glass vial with a cork stopper', value: 2 },
+]
+
+/** M22: wearables for the demo (and e2e): two for the head (so one can swap the other) and a ring. */
+const WARDROBE = [
+  { name: 'Leather Cap', description: 'A snug cap of boiled leather.', class: 'armor', tags: ['cloth'], spritePrompt: 'a snug cap of brown boiled leather', slot: 'head', armor: 1, value: 5 },
+  { name: 'Felt Hat', description: 'A wide-brimmed hat that keeps the rain off and the mind clear.', class: 'clothing', tags: ['cloth'], spritePrompt: 'a wide-brimmed grey felt hat', slot: 'head', witsBonus: 1, value: 3 },
+  { name: 'Copper Ring', description: 'A plain copper ring, warm to the touch.', class: 'accessory', tags: ['metal', 'shiny'], spritePrompt: 'a plain copper ring', slot: 'fingers', maxHpBonus: 2, value: 6 },
 ]
 
 const BANDAGE = {
